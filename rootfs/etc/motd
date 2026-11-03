@@ -1,0 +1,4 @@
+   _  _
+  (o)(o)    Benvenuto su Frog OS!
+ (  __  )   Questo file sta in /etc/motd, dentro l'initramfs,
+  `----'    e lo stai leggendo attraverso il filesystem in RAM.

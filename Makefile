@@ -16,9 +16,9 @@ QFLAGS   = -kernel build/frog.bin -initrd $(INITRD) -m $(MEM)
 
 all: build/frog.bin $(INITRD)
 
-build/%.o: src/%.asm
+build/%.o: src/%.asm src/vfs.inc
 	@mkdir -p build
-	$(ASM) -f elf64 -w+all $< -o $@
+	$(ASM) -f elf64 -w+all -I src/ $< -o $@
 
 # frog.elf conserva i simboli (per il debug); frog.bin e' l'immagine che si
 # avvia: binario piatto caricato a 1 MiB grazie all'header Multiboot.
@@ -31,7 +31,7 @@ build/frog.bin: build/frog.elf
 # Programmi utente: normali eseguibili Linux statici
 build/rootfs/bin/%: user/%.c
 	@mkdir -p $(dir $@)
-	gcc -static -O2 -o $@ $<
+	gcc -static -O2 -Wno-unused-result -o $@ $<
 	strip $@
 
 # la stessa ciao, ma static-pie (ELF ET_DYN): verifica il caricamento rilocato
@@ -45,7 +45,12 @@ build/rootfs/bin/%: user/%.asm
 	$(ASM) -f elf64 $< -o build/user/$*.o
 	$(LD) -o $@ build/user/$*.o
 
-$(INITRD): $(PROGS) tools/mkinitramfs.py
+# Albero dell'initramfs: programmi compilati + file fissi da rootfs/ + link
+ROOTFS_FILES = $(shell find rootfs -type f)
+
+$(INITRD): $(PROGS) $(ROOTFS_FILES) tools/mkinitramfs.py
+	cp -r rootfs/. build/rootfs/
+	ln -sfn ciao build/rootfs/bin/saluta
 	python3 tools/mkinitramfs.py build/rootfs $@
 
 run: all

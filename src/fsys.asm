@@ -1,0 +1,1552 @@
+; =============================================================================
+;  Frog OS - fsys.asm
+;  Chiamate di sistema sui file, con semantica Linux. Ogni gestore e' una
+;  funzione SysV (rdi, rsi, rdx, rcx, r8, r9) che restituisce un valore o
+;  -errno; i registri rbx, rbp, r12-r15 sono preservati.
+; =============================================================================
+bits 64
+%include "vfs.inc"
+
+extern copy_to_user, copy_from_user, tty_read, tty_write, tty_ioctl, sys_getrandom
+extern namei, now_sec, strlen, is_dot, inode_new, inode_put, dir_lookup, dir_add
+extern dir_remove, file_new, file_put, fd_get, fd_alloc, at_start, get_user_path
+extern lookup_parent, resolve_path, file_reserve, set_cwd, build_path
+extern kmalloc, kfree
+extern cwd_inode, root_inode, fd_table, fd_cloexec, umask_val
+extern upath, upath2, statbuf, zero_buf, cwd_buf
+
+section .bss
+name_save:  resb 256
+dent:       resb 288                ; un record linux_dirent64 in costruzione
+
+section .text
+global vfs_read, vfs_write, vfs_ioctl, vfs_mmap_file
+global sys_open, sys_openat, sys_creat, sys_close, sys_lseek, sys_pread64, sys_pwrite64
+global sys_readv, sys_getdents64, sys_stat, sys_fstat, sys_lstat, sys_newfstatat
+global sys_access, sys_faccessat, sys_readlink, sys_readlinkat
+global sys_mkdir, sys_mkdirat, sys_rmdir, sys_unlink, sys_unlinkat
+global sys_rename, sys_renameat, sys_renameat2, sys_link, sys_linkat
+global sys_symlink, sys_symlinkat, sys_chdir, sys_fchdir, sys_getcwd
+global sys_dup, sys_dup2, sys_dup3, sys_fcntl, sys_truncate, sys_ftruncate
+global sys_chmod, sys_fchmod, sys_fchmodat, sys_umask
+
+ret_ebadf:
+    mov rax, -EBADF
+    ret
+ret_einval:
+    mov rax, -EINVAL
+    ret
+
+; inode_type: rdi = inode -> eax = tipo (S_IFMT)
+%macro TYPE 2                   ; registro di destinazione (32 bit), inode
+    mov %1, [%2 + I_MODE]
+    and %1, S_IFMT
+%endmacro
+
+; ============================================================================
+;  open / close
+; ============================================================================
+sys_open:                       ; open(path, flags, mode)
+    mov rcx, rdx
+    mov edx, esi
+    mov rsi, rdi
+    mov edi, AT_FDCWD
+    jmp sys_openat
+sys_creat:                      ; creat(path, mode)
+    mov rcx, rsi
+    mov edx, O_CREAT | O_WRONLY | O_TRUNC
+    mov rsi, rdi
+    mov edi, AT_FDCWD
+
+; openat(dirfd, path, flags, mode)
+sys_openat:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12d, edx               ; flag
+    mov r13d, ecx               ; permessi per O_CREAT
+    test r12d, O_CREAT
+    jz .plain
+    mov rdx, upath
+    call lookup_parent
+    IFERR .out
+    mov rbx, rax                ; directory
+    mov r14, rdx                ; nome
+    mov r15, rcx                ; lunghezza
+    mov rsi, rdx
+    mov rdx, rcx
+    call is_dot
+    mov rax, -EISDIR
+    jc .out
+    mov rdi, rbx
+    mov rsi, r14
+    mov rdx, r15
+    call dir_lookup
+    test rax, rax
+    jz .create
+    test r12d, O_EXCL
+    jnz .exist
+    TYPE ecx, rax
+    cmp ecx, S_IFLNK            ; esiste ed e' un link: va seguito
+    jne .have
+    test r12d, O_NOFOLLOW
+    jnz .eloop
+    mov rdi, upath
+    mov rsi, rbx
+    mov edx, NF_FOLLOW
+    call namei
+    IFERR .out
+    jmp .have
+.create:
+    mov edi, r13d
+    and edi, 0o7777
+    mov rax, [umask_val]
+    not eax
+    and edi, eax
+    or edi, S_IFREG
+    call inode_new
+    test rax, rax
+    jz .nomem
+    mov r13, rax
+    mov rdi, rbx
+    mov rsi, r14
+    mov rdx, r15
+    mov rcx, rax
+    call dir_add
+    test rax, rax
+    jz .created
+    mov rdi, r13
+    call kfree
+    jmp .nomem
+.created:
+    mov rax, r13
+    jmp .have
+.plain:
+    mov edx, NF_FOLLOW
+    test r12d, O_NOFOLLOW
+    jz .resolve
+    xor edx, edx
+.resolve:
+    mov rcx, upath
+    call resolve_path
+    IFERR .out
+.have:
+    mov rbx, rax                ; inode
+    TYPE ecx, rbx
+    cmp ecx, S_IFLNK
+    je .eloop                   ; O_NOFOLLOW su un link
+    mov edx, r12d
+    and edx, O_ACCMODE
+    cmp ecx, S_IFDIR
+    jne .notdir
+    test edx, edx
+    jnz .eisdir
+    jmp .checked
+.notdir:
+    test r12d, O_DIRECTORY
+    jnz .enotdir
+    cmp ecx, S_IFREG
+    jne .checked
+    test r12d, O_TRUNC
+    jz .checked
+    test edx, edx
+    jz .checked
+    mov qword [rbx + I_SIZE], 0
+.checked:
+    mov rdi, rbx
+    mov esi, r12d
+    call file_new
+    test rax, rax
+    jz .nomem
+    mov r13, rax
+    mov rdi, rax
+    xor esi, esi
+    call fd_alloc
+    IFERR .full
+    test r12d, O_CLOEXEC
+    jz .out
+    mov byte [fd_cloexec + rax], 1
+    jmp .out
+.full:
+    push rax
+    mov rdi, r13
+    call file_put
+    pop rax
+    jmp .out
+.exist:
+    mov rax, -EEXIST
+    jmp .out
+.eloop:
+    mov rax, -ELOOP
+    jmp .out
+.eisdir:
+    mov rax, -EISDIR
+    jmp .out
+.enotdir:
+    mov rax, -ENOTDIR
+    jmp .out
+.nomem:
+    mov rax, -ENOMEM
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+sys_close:
+    call fd_get
+    test rax, rax
+    jz ret_ebadf
+    mov qword [fd_table + rdi*8], 0
+    mov byte [fd_cloexec + rdi], 0
+    mov rdi, rax
+    call file_put
+    xor eax, eax
+    ret
+
+; ============================================================================
+;  read / write
+; ============================================================================
+; vfs_read(fd, buf, count)
+vfs_read:
+    call fd_get
+    test rax, rax
+    jz ret_ebadf
+    mov r8, rax
+    mov ecx, [r8 + F_FLAGS]
+    and ecx, O_ACCMODE
+    cmp ecx, O_WRONLY
+    je ret_ebadf
+    mov r9, [r8 + F_INODE]
+    TYPE eax, r9
+    cmp eax, S_IFDIR
+    je .eisdir
+    cmp eax, S_IFCHR
+    je .dev
+    cmp eax, S_IFREG
+    jne ret_einval
+    mov rax, [r8 + F_POS]
+    mov rcx, [r9 + I_SIZE]
+    cmp rax, rcx
+    jae .zero                   ; fine del file
+    sub rcx, rax
+    cmp rdx, rcx
+    jbe .n
+    mov rdx, rcx
+.n:
+    push r8
+    push rdx
+    mov rdi, rsi
+    mov rsi, [r9 + I_DATA]
+    add rsi, rax
+    call copy_to_user
+    pop rdx
+    pop r8
+    test rax, rax
+    jnz .ret
+    add [r8 + F_POS], rdx
+    mov rax, rdx
+.ret:
+    ret
+.zero:
+    xor eax, eax
+    ret
+.eisdir:
+    mov rax, -EISDIR
+    ret
+.dev:
+    mov rax, [r9 + I_DEV]
+    cmp eax, DEV_CONSOLE
+    je .tty
+    cmp eax, DEV_ZERO
+    je .devzero
+    cmp eax, DEV_RANDOM
+    je .rand
+    xor eax, eax                ; /dev/null: sempre fine file
+    ret
+.tty:
+    xor edi, edi
+    jmp tty_read
+.rand:
+    mov rdi, rsi
+    mov rsi, rdx
+    xor edx, edx
+    jmp sys_getrandom
+.devzero:
+    push rbx
+    push r12
+    push r13
+    mov r12, rsi
+    mov r13, rdx
+    xor ebx, ebx
+.zchunk:
+    cmp rbx, r13
+    jae .zdone
+    mov rdx, r13
+    sub rdx, rbx
+    cmp rdx, 512
+    jbe .zn
+    mov edx, 512
+.zn:
+    lea rdi, [r12 + rbx]
+    mov rsi, zero_buf
+    push rdx
+    call copy_to_user
+    pop rdx
+    test rax, rax
+    jnz .zout
+    add rbx, rdx
+    jmp .zchunk
+.zdone:
+    mov rax, r13
+.zout:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; vfs_write(fd, buf, count)
+vfs_write:
+    call fd_get
+    test rax, rax
+    jz ret_ebadf
+    mov r8, rax
+    mov ecx, [r8 + F_FLAGS]
+    and ecx, O_ACCMODE
+    jz ret_ebadf                ; aperto in sola lettura
+    mov r9, [r8 + F_INODE]
+    TYPE eax, r9
+    cmp eax, S_IFCHR
+    je .dev
+    cmp eax, S_IFREG
+    jne ret_einval
+    test rdx, rdx
+    jz .zero
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, r8                 ; file
+    mov r12, r9                 ; inode
+    mov r13, rsi                ; buffer utente
+    mov r14, rdx                ; byte
+    mov r15, [rbx + F_POS]
+    test dword [rbx + F_FLAGS], O_APPEND
+    jz .pos
+    mov r15, [r12 + I_SIZE]
+.pos:
+    mov rsi, r15
+    add rsi, r14
+    jc .efbig
+    cmp rsi, FILE_MAX
+    ja .efbig
+    mov rdi, r12
+    call file_reserve
+    test rax, rax
+    jnz .out
+    mov rcx, r15                ; scrittura oltre la fine: il buco vale zero
+    sub rcx, [r12 + I_SIZE]
+    jbe .copy
+    mov rdi, [r12 + I_DATA]
+    add rdi, [r12 + I_SIZE]
+    xor eax, eax
+    rep stosb
+.copy:
+    mov rdi, [r12 + I_DATA]
+    add rdi, r15
+    mov rsi, r13
+    mov rdx, r14
+    call copy_from_user
+    test rax, rax
+    jnz .out
+    add r15, r14
+    mov [rbx + F_POS], r15
+    cmp r15, [r12 + I_SIZE]
+    jbe .time
+    mov [r12 + I_SIZE], r15
+.time:
+    call now_sec
+    mov [r12 + I_MTIME], rax
+    mov rax, r14
+    jmp .out
+.efbig:
+    mov rax, -EFBIG
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.dev:
+    mov rax, [r9 + I_DEV]
+    cmp eax, DEV_CONSOLE
+    jne .sink
+    mov edi, 1
+    jmp tty_write
+.sink:
+    mov rax, rdx                ; null, zero, random: accettano tutto
+    ret
+.zero:
+    xor eax, eax
+    ret
+
+; readv(fd, iov, iovcnt)
+sys_readv:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rdi
+    mov r13, rsi
+    mov r14, rdx
+    xor ebx, ebx
+.vec:
+    test r14, r14
+    jz .done
+    sub rsp, 16
+    mov rdi, rsp
+    mov rsi, r13
+    mov edx, 16
+    call copy_from_user
+    pop rsi                     ; iov_base
+    pop rdx                     ; iov_len
+    test rax, rax
+    jnz .err
+    push rdx
+    mov rdi, r12
+    call vfs_read
+    pop rdx
+    test rax, rax
+    js .err
+    add rbx, rax
+    cmp rax, rdx                ; lettura corta: basta cosi'
+    jb .done
+    add r13, 16
+    dec r14
+    jmp .vec
+.err:
+    test rbx, rbx
+    jnz .done
+    mov rbx, rax
+.done:
+    mov rax, rbx
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; pread64(fd, buf, count, offset) / pwrite64: non spostano l'offset del file
+sys_pread64:
+    mov r8, vfs_read
+    jmp pio
+sys_pwrite64:
+    mov r8, vfs_write
+pio:
+    test rcx, rcx
+    js ret_einval
+    call fd_get
+    test rax, rax
+    jz ret_ebadf
+    mov r9, [rax + F_INODE]
+    TYPE r10d, r9
+    cmp r10d, S_IFREG
+    je .ok
+    mov rax, -ESPIPE
+    cmp r10d, S_IFDIR
+    jne .ret
+    mov rax, -EISDIR
+.ret:
+    ret
+.ok:
+    push rbx
+    push r12
+    mov rbx, rax
+    mov r12, [rbx + F_POS]
+    mov [rbx + F_POS], rcx
+    call r8
+    mov [rbx + F_POS], r12
+    pop r12
+    pop rbx
+    ret
+
+; lseek(fd, offset, whence)
+sys_lseek:
+    call fd_get
+    test rax, rax
+    jz ret_ebadf
+    mov r8, rax
+    mov r9, [r8 + F_INODE]
+    TYPE eax, r9
+    cmp eax, S_IFCHR
+    jne .seek
+    cmp qword [r9 + I_DEV], DEV_CONSOLE
+    je .espipe
+    xor eax, eax
+    ret
+.seek:
+    mov rax, rsi
+    cmp edx, 0                  ; SEEK_SET
+    je .set
+    mov rax, [r8 + F_POS]
+    add rax, rsi
+    cmp edx, 1                  ; SEEK_CUR
+    je .set
+    mov rax, [r9 + I_SIZE]
+    add rax, rsi
+    cmp edx, 2                  ; SEEK_END
+    jne ret_einval
+.set:
+    test rax, rax
+    js ret_einval
+    mov [r8 + F_POS], rax
+    ret
+.espipe:
+    mov rax, -ESPIPE
+    ret
+
+; ============================================================================
+;  getdents64(fd, buf, count): "." e "..", poi le voci della directory.
+;  L'offset del file e' l'indice della prossima voce.
+; ============================================================================
+sys_getdents64:
+    call fd_get
+    test rax, rax
+    jz ret_ebadf
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rax                ; file
+    mov r12, rsi                ; buffer utente
+    mov r13, rdx                ; spazio disponibile
+    xor r14d, r14d              ; byte scritti
+    mov rbp, [rbx + F_INODE]
+    TYPE eax, rbp
+    cmp eax, S_IFDIR
+    mov rax, -ENOTDIR
+    jne .out
+    mov r15, [rbx + F_POS]
+.next:
+    cmp r15, 1
+    ja .child
+    mov rsi, dot2 + 1           ; indice 0: ".", indice 1: ".."
+    mov r9, rbp
+    je .dotdot
+    jmp .have
+.dotdot:
+    mov rsi, dot2
+    mov r9, [rbp + I_PARENT]
+    jmp .have
+.child:
+    mov rcx, r15
+    sub rcx, 2
+    mov rdx, [rbp + I_CHILDREN]
+.walk:
+    test rdx, rdx
+    jz .done
+    test rcx, rcx
+    jz .found
+    mov rdx, [rdx + D_NEXT]
+    dec rcx
+    jmp .walk
+.found:
+    lea rsi, [rdx + D_NAME]
+    mov r9, [rdx + D_INODE]
+.have:
+    mov rdi, rsi
+    call strlen
+    lea r10, [rax + 19 + 1 + 7]
+    and r10, -8                 ; lunghezza del record, allineata a 8
+    lea rcx, [r14 + r10]
+    cmp rcx, r13
+    jbe .fits
+    test r14, r14
+    jnz .done
+    mov rax, -EINVAL            ; buffer troppo piccolo anche per una voce
+    jmp .out
+.fits:
+    push rsi
+    push rax
+    mov rdi, dent
+    xor eax, eax
+    mov ecx, 288 / 8
+    rep stosq
+    mov rax, [r9 + I_INO]
+    mov [dent], rax             ; d_ino
+    lea rax, [r15 + 1]
+    mov [dent + 8], rax         ; d_off
+    mov [dent + 16], r10w       ; d_reclen
+    TYPE eax, r9
+    shr eax, 12                 ; DT_* = tipo >> 12 (DIR 4, REG 8, LNK 10, CHR 2)
+    mov [dent + 18], al
+    pop rcx
+    pop rsi
+    lea rdi, [dent + 19]
+    rep movsb
+    lea rdi, [r12 + r14]
+    mov rsi, dent
+    mov rdx, r10
+    push r10
+    call copy_to_user
+    pop r10
+    test rax, rax
+    jnz .out
+    add r14, r10
+    inc r15
+    jmp .next
+.done:
+    mov [rbx + F_POS], r15
+    mov rax, r14
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+section .rodata
+dot2:   db "..", 0
+section .text
+
+; ============================================================================
+;  stat
+; ============================================================================
+; fill_stat: rdi = inode -> statbuf (struct stat di x86-64, 144 byte)
+fill_stat:
+    push rdi
+    mov rdi, statbuf
+    xor eax, eax
+    mov ecx, 144 / 8
+    rep stosq
+    pop rdi
+    mov qword [statbuf + 0], 1              ; st_dev
+    mov rax, [rdi + I_INO]
+    mov [statbuf + 8], rax                  ; st_ino
+    mov eax, [rdi + I_NLINK]
+    TYPE ecx, rdi
+    cmp ecx, S_IFDIR
+    jne .nl
+    mov eax, 2
+.nl:
+    mov [statbuf + 16], rax                 ; st_nlink
+    mov eax, [rdi + I_MODE]
+    mov [statbuf + 24], eax                 ; st_mode
+    mov rax, [rdi + I_RDEV]
+    mov [statbuf + 40], rax                 ; st_rdev
+    xor eax, eax
+    cmp ecx, S_IFCHR
+    je .size
+    mov eax, 4096
+    cmp ecx, S_IFDIR
+    je .size
+    mov rax, [rdi + I_SIZE]
+.size:
+    mov [statbuf + 48], rax                 ; st_size
+    mov qword [statbuf + 56], 4096          ; st_blksize
+    add rax, 511
+    shr rax, 9
+    mov [statbuf + 64], rax                 ; st_blocks
+    mov rax, [rdi + I_MTIME]
+    mov [statbuf + 72], rax                 ; atime
+    mov [statbuf + 88], rax                 ; mtime
+    mov [statbuf + 104], rax                ; ctime
+    ret
+
+; stat_out: rdi = inode, rsi = buffer utente
+stat_out:
+    push rsi
+    call fill_stat
+    pop rdi
+    mov rsi, statbuf
+    mov edx, 144
+    jmp copy_to_user
+
+sys_fstat:                      ; fstat(fd, buf)
+    call fd_get
+    test rax, rax
+    jz ret_ebadf
+    mov rdi, [rax + F_INODE]
+    jmp stat_out
+
+sys_stat:                       ; stat(path, buf)
+    xor ecx, ecx
+    jmp stat_path
+sys_lstat:
+    mov ecx, AT_SYMLINK_NOFOLLOW
+stat_path:
+    mov rdx, rsi
+    mov rsi, rdi
+    mov edi, AT_FDCWD
+
+; newfstatat(dirfd, path, buf, flags)
+sys_newfstatat:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov ebx, edi
+    mov r12, rsi
+    mov r13, rdx
+    mov r14d, ecx
+    mov rdi, upath
+    mov rsi, r12
+    call get_user_path
+    IFERR .out
+    test rax, rax
+    jnz .path
+    mov rax, -ENOENT
+    test r14d, AT_EMPTY_PATH    ; percorso vuoto: stat del dirfd stesso
+    jz .out
+    mov edi, ebx
+    call at_start
+    IFERR .out
+    jmp .stat
+.path:
+    mov edi, ebx
+    mov rsi, r12
+    mov edx, NF_FOLLOW
+    test r14d, AT_SYMLINK_NOFOLLOW
+    jz .r
+    xor edx, edx
+.r:
+    mov rcx, upath
+    call resolve_path
+    IFERR .out
+.stat:
+    mov rdi, rax
+    mov rsi, r13
+    call stat_out
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; access(path, mode) / faccessat(dirfd, path, mode, flags)
+sys_access:
+    mov rdx, rsi
+    mov rsi, rdi
+    mov edi, AT_FDCWD
+sys_faccessat:
+    push rbx
+    mov ebx, edx
+    mov edx, NF_FOLLOW
+    mov rcx, upath
+    call resolve_path
+    IFERR .out
+    test ebx, 1                 ; X_OK: serve almeno un bit di esecuzione
+    jz .ok
+    TYPE ecx, rax
+    cmp ecx, S_IFDIR
+    je .ok
+    test dword [rax + I_MODE], 0o111
+    jnz .ok
+    mov rax, -EACCES
+    jmp .out
+.ok:
+    xor eax, eax
+.out:
+    pop rbx
+    ret
+
+; readlink(path, buf, size) / readlinkat(dirfd, path, buf, size)
+sys_readlink:
+    mov rcx, rdx
+    mov rdx, rsi
+    mov rsi, rdi
+    mov edi, AT_FDCWD
+sys_readlinkat:
+    push rbx
+    push r12
+    mov rbx, rdx
+    mov r12, rcx
+    xor edx, edx
+    mov rcx, upath
+    call resolve_path
+    IFERR .out
+    TYPE ecx, rax
+    cmp ecx, S_IFLNK
+    jne .inval
+    test r12d, r12d
+    jle .inval
+    movsxd rdx, r12d
+    cmp rdx, [rax + I_SIZE]
+    jbe .n
+    mov rdx, [rax + I_SIZE]
+.n:
+    push rdx
+    mov rdi, rbx
+    mov rsi, [rax + I_DATA]
+    call copy_to_user
+    pop rdx
+    test rax, rax
+    jnz .out
+    mov rax, rdx
+    jmp .out
+.inval:
+    mov rax, -EINVAL
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; ============================================================================
+;  Creazione e rimozione di nomi
+; ============================================================================
+; parent_new: edi = dirfd, rsi = percorso -> rax = directory, rdx = nome,
+; rcx = lunghezza; errore se il nome e' "."/".." o esiste gia' (-EEXIST)
+parent_new:
+    push rbx
+    push r12
+    push r13
+    mov rdx, upath
+    call lookup_parent
+    IFERR .out
+    mov rbx, rax
+    mov r12, rdx
+    mov r13, rcx
+    mov rsi, rdx
+    mov rdx, rcx
+    call is_dot
+    jc .exist
+    mov rdi, rbx
+    mov rsi, r12
+    mov rdx, r13
+    call dir_lookup
+    test rax, rax
+    jnz .exist
+    mov rax, rbx
+    mov rdx, r12
+    mov rcx, r13
+    jmp .out
+.exist:
+    mov rax, -EEXIST
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; add_new: rdi = inode nuovo, rax/rdx/rcx = risultato di parent_new
+; -> rax = 0, oppure -ENOMEM (e l'inode viene liberato)
+add_new:
+    push rbx
+    mov rbx, rdi
+    mov rdi, rax
+    mov rsi, rdx
+    mov rdx, rcx
+    mov rcx, rbx
+    call dir_add
+    test rax, rax
+    jz .out
+    cmp qword [rbx + I_CAP], 0
+    je .free
+    mov rdi, [rbx + I_DATA]
+    call kfree
+.free:
+    mov rdi, rbx
+    call kfree
+    mov rax, -ENOMEM
+.out:
+    pop rbx
+    ret
+
+sys_mkdir:                      ; mkdir(path, mode)
+    mov rdx, rsi
+    mov rsi, rdi
+    mov edi, AT_FDCWD
+sys_mkdirat:                    ; mkdirat(dirfd, path, mode)
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r14d, edx
+    call parent_new
+    IFERR .out
+    mov rbx, rax
+    mov r12, rdx
+    mov r13, rcx
+    mov edi, r14d
+    and edi, 0o7777
+    mov rax, [umask_val]
+    not eax
+    and edi, eax
+    or edi, S_IFDIR
+    call inode_new
+    test rax, rax
+    jz .nomem
+    mov [rax + I_PARENT], rbx
+    mov rdi, rax
+    mov rax, rbx
+    mov rdx, r12
+    mov rcx, r13
+    call add_new
+    jmp .out
+.nomem:
+    mov rax, -ENOMEM
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+sys_symlink:                    ; symlink(target, path)
+    mov rdx, rsi
+    mov esi, AT_FDCWD
+sys_symlinkat:                  ; symlinkat(target, dirfd, path)
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov ebx, esi
+    mov r12, rdx
+    mov rsi, rdi
+    mov rdi, upath2
+    call get_user_path
+    IFERR .out
+    test rax, rax
+    jz .noent
+    mov r15, rax                ; lunghezza della destinazione
+    mov edi, ebx
+    mov rsi, r12
+    call parent_new
+    IFERR .out
+    mov rbx, rax
+    mov r12, rdx
+    mov r13, rcx
+    lea rdi, [r15 + 1]
+    call kmalloc
+    test rax, rax
+    jz .nomem
+    mov r14, rax
+    mov rdi, rax
+    mov rsi, upath2
+    lea rcx, [r15 + 1]
+    rep movsb
+    mov edi, S_IFLNK | 0o777
+    call inode_new
+    test rax, rax
+    jz .nomem_data
+    mov [rax + I_DATA], r14
+    mov [rax + I_SIZE], r15
+    lea rcx, [r15 + 1]
+    mov [rax + I_CAP], rcx
+    mov rdi, rax
+    mov rax, rbx
+    mov rdx, r12
+    mov rcx, r13
+    call add_new
+    jmp .out
+.nomem_data:
+    mov rdi, r14
+    call kfree
+.nomem:
+    mov rax, -ENOMEM
+    jmp .out
+.noent:
+    mov rax, -ENOENT
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+sys_link:                       ; link(old, new)
+    mov rcx, rsi
+    mov rsi, rdi
+    mov edi, AT_FDCWD
+    mov edx, AT_FDCWD
+    xor r8d, r8d
+sys_linkat:                     ; linkat(olddirfd, old, newdirfd, new, flags)
+    push rbx
+    push r12
+    push r13
+    mov r12d, edx
+    mov r13, rcx
+    xor edx, edx
+    test r8d, AT_SYMLINK_FOLLOW
+    jz .r
+    mov edx, NF_FOLLOW
+.r:
+    mov rcx, upath2
+    call resolve_path
+    IFERR .out
+    mov rbx, rax
+    TYPE ecx, rbx
+    cmp ecx, S_IFDIR
+    mov rax, -EPERM             ; niente hard link alle directory
+    je .out
+    mov edi, r12d
+    mov rsi, r13
+    call parent_new
+    IFERR .out
+    mov rdi, rax
+    mov rsi, rdx
+    mov rdx, rcx
+    mov rcx, rbx
+    call dir_add
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+sys_unlink:                     ; unlink(path)
+    mov rsi, rdi
+    mov edi, AT_FDCWD
+    xor edx, edx
+    jmp sys_unlinkat
+sys_rmdir:                      ; rmdir(path)
+    mov rsi, rdi
+    mov edi, AT_FDCWD
+    mov edx, AT_REMOVEDIR
+
+; unlinkat(dirfd, path, flags)
+sys_unlinkat:
+    push rbx
+    push r12
+    push r13
+    mov r13d, edx
+    mov rdx, upath
+    call lookup_parent
+    IFERR .out
+    mov rbx, rax
+    mov r12, rdx
+    push rcx
+    mov rsi, rdx
+    mov rdx, rcx
+    call is_dot
+    pop rdx
+    jc .dot
+    mov rdi, rbx
+    mov rsi, r12
+    call dir_lookup
+    test rax, rax
+    jz .noent
+    mov r12, rcx                ; voce
+    TYPE edx, rax
+    test r13d, AT_REMOVEDIR
+    jz .file
+    cmp edx, S_IFDIR
+    jne .notdir
+    cmp qword [rax + I_CHILDREN], 0
+    jne .notempty
+    jmp .remove
+.file:
+    cmp edx, S_IFDIR
+    je .isdir
+.remove:
+    mov rdi, rbx
+    mov rsi, r12
+    call dir_remove
+    mov rdi, rax
+    call inode_put
+    xor eax, eax
+    jmp .out
+.dot:
+    mov rax, -EINVAL
+    test r13d, AT_REMOVEDIR
+    jnz .out
+.isdir:
+    mov rax, -EISDIR
+    jmp .out
+.notdir:
+    mov rax, -ENOTDIR
+    jmp .out
+.notempty:
+    mov rax, -ENOTEMPTY
+    jmp .out
+.noent:
+    mov rax, -ENOENT
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
+sys_rename:                     ; rename(old, new)
+    mov rcx, rsi
+    mov rsi, rdi
+    mov edi, AT_FDCWD
+    mov edx, AT_FDCWD
+    xor r8d, r8d
+    jmp sys_renameat2
+sys_renameat:                   ; renameat(olddirfd, old, newdirfd, new)
+    xor r8d, r8d
+
+; renameat2(olddirfd, old, newdirfd, new, flags) - flags: RENAME_NOREPLACE
+sys_renameat2:
+    test r8d, ~1
+    jnz ret_einval
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    push r8                     ; [rsp] = flag
+    mov r14d, edx               ; newdirfd
+    mov r15, rcx                ; newpath
+    mov rdx, upath
+    call lookup_parent
+    IFERR .out
+    mov rbx, rax                ; directory di origine
+    mov r13, rcx                ; lunghezza del nome di origine
+    mov rsi, rdx
+    mov rdx, rcx
+    call is_dot
+    jc .inval
+    mov rdi, name_save          ; il prossimo namei sovrascrivera' i buffer
+    mov rcx, r13
+    rep movsb
+    mov rdi, rbx
+    mov rsi, name_save
+    mov rdx, r13
+    call dir_lookup
+    test rax, rax
+    jz .noent
+    mov rbp, rax                ; inode da spostare
+    mov edi, r14d
+    mov rsi, r15
+    mov rdx, upath2
+    call lookup_parent
+    IFERR .out
+    mov r12, rax                ; directory di destinazione
+    mov r14, rdx                ; nome
+    mov r15, rcx                ; lunghezza
+    mov rsi, rdx
+    mov rdx, rcx
+    call is_dot
+    jc .inval
+    TYPE eax, rbp               ; una directory non puo' finire dentro se stessa
+    cmp eax, S_IFDIR
+    jne .target
+    mov rax, r12
+.anc:
+    cmp rax, rbp
+    je .inval
+    cmp rax, [root_inode]
+    je .target
+    mov rax, [rax + I_PARENT]
+    jmp .anc
+.target:
+    mov rdi, r12
+    mov rsi, r14
+    mov rdx, r15
+    call dir_lookup
+    test rax, rax
+    jz .move
+    cmp rax, rbp
+    je .ok                      ; stesso file: niente da fare
+    test qword [rsp], 1
+    jnz .exist
+    TYPE edx, rax
+    TYPE r8d, rbp
+    cmp r8d, S_IFDIR
+    jne .over_file
+    cmp edx, S_IFDIR
+    jne .notdir
+    cmp qword [rax + I_CHILDREN], 0
+    jne .notempty
+    jmp .replace
+.over_file:
+    cmp edx, S_IFDIR
+    je .isdir
+.replace:
+    mov rdi, r12
+    mov rsi, rcx
+    call dir_remove
+    mov rdi, rax
+    call inode_put
+.move:
+    mov rdi, r12                ; prima il nome nuovo (puo' fallire), poi via il vecchio
+    mov rsi, r14
+    mov rdx, r15
+    mov rcx, rbp
+    call dir_add
+    test rax, rax
+    jnz .out
+    mov rdi, rbx
+    mov rsi, name_save
+    mov rdx, r13
+    call dir_lookup
+    mov rdi, rbx
+    mov rsi, rcx
+    call dir_remove
+    TYPE eax, rbp
+    cmp eax, S_IFDIR
+    jne .ok
+    mov [rbp + I_PARENT], r12
+.ok:
+    xor eax, eax
+    jmp .out
+.inval:
+    mov rax, -EINVAL
+    jmp .out
+.noent:
+    mov rax, -ENOENT
+    jmp .out
+.exist:
+    mov rax, -EEXIST
+    jmp .out
+.notdir:
+    mov rax, -ENOTDIR
+    jmp .out
+.isdir:
+    mov rax, -EISDIR
+    jmp .out
+.notempty:
+    mov rax, -ENOTEMPTY
+.out:
+    pop r8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; ============================================================================
+;  Directory corrente
+; ============================================================================
+sys_chdir:                      ; chdir(path)
+    mov rsi, rdi
+    mov edi, AT_FDCWD
+    mov edx, NF_FOLLOW
+    mov rcx, upath
+    call resolve_path
+    IFERR .out
+    jmp chdir_inode
+.out:
+    ret
+sys_fchdir:                     ; fchdir(fd)
+    call fd_get
+    test rax, rax
+    jz ret_ebadf
+    mov rax, [rax + F_INODE]
+chdir_inode:
+    TYPE ecx, rax
+    cmp ecx, S_IFDIR
+    jne .notdir
+    mov rdi, rax
+    call set_cwd
+    xor eax, eax
+    ret
+.notdir:
+    mov rax, -ENOTDIR
+    ret
+
+sys_getcwd:                     ; getcwd(buf, size) -> lunghezza con NUL
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rsi
+    mov rdi, [cwd_inode]
+    call build_path
+    IFERR .out
+    lea rdx, [rax + 1]
+    cmp rdx, r12
+    ja .range
+    push rdx
+    mov rdi, rbx
+    mov rsi, cwd_buf
+    call copy_to_user
+    pop rdx
+    test rax, rax
+    jnz .out
+    mov rax, rdx
+    jmp .out
+.range:
+    mov rax, -ERANGE
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; ============================================================================
+;  File descriptor
+; ============================================================================
+sys_dup:                        ; dup(fd)
+    call fd_get
+    test rax, rax
+    jz ret_ebadf
+    push rax
+    mov rdi, rax
+    xor esi, esi
+    call fd_alloc
+    pop rdx
+    IFERR .out
+    inc qword [rdx + F_REFS]
+.out:
+    ret
+
+sys_dup2:                       ; dup2(old, new)
+    call fd_get
+    test rax, rax
+    jz ret_ebadf
+    xor edx, edx                ; dup2 non ha flag: niente O_CLOEXEC
+    cmp rdi, rsi
+    jne dup_to
+    mov rax, rsi
+    ret
+sys_dup3:                       ; dup3(old, new, flags)
+    cmp rdi, rsi
+    je ret_einval
+    call fd_get
+    test rax, rax
+    jz ret_ebadf
+; dup_to: rax = file, rsi = fd di destinazione, edx = flag (O_CLOEXEC)
+dup_to:
+    cmp rsi, FD_MAX
+    jae ret_ebadf
+    push rbx
+    push r12
+    push r13
+    mov rbx, rax
+    mov r12, rsi
+    mov r13d, edx
+    inc qword [rbx + F_REFS]
+    mov rdi, [fd_table + r12*8]
+    mov [fd_table + r12*8], rbx
+    test rdi, rdi
+    jz .set
+    call file_put
+.set:
+    xor eax, eax
+    test r13d, O_CLOEXEC
+    setnz al
+    mov [fd_cloexec + r12], al
+    mov rax, r12
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; fcntl(fd, cmd, arg)
+sys_fcntl:
+    call fd_get
+    test rax, rax
+    jz ret_ebadf
+    cmp esi, 0                  ; F_DUPFD
+    je .dupfd
+    cmp esi, 1030               ; F_DUPFD_CLOEXEC
+    je .dupfd
+    cmp esi, 1                  ; F_GETFD
+    je .getfd
+    cmp esi, 2                  ; F_SETFD
+    je .setfd
+    cmp esi, 3                  ; F_GETFL
+    je .getfl
+    cmp esi, 4                  ; F_SETFL
+    je .setfl
+    jmp ret_einval
+.dupfd:
+    cmp rdx, FD_MAX
+    jae ret_einval
+    push rbx
+    push r12
+    mov rbx, rax
+    mov r12d, esi
+    mov rdi, rax
+    mov rsi, rdx
+    call fd_alloc
+    IFERR .dup_out
+    inc qword [rbx + F_REFS]
+    cmp r12d, 1030
+    jne .dup_out
+    mov byte [fd_cloexec + rax], 1
+.dup_out:
+    pop r12
+    pop rbx
+    ret
+.getfd:
+    movzx eax, byte [fd_cloexec + rdi]
+    ret
+.setfd:
+    and edx, 1
+    mov [fd_cloexec + rdi], dl
+    xor eax, eax
+    ret
+.getfl:
+    mov rax, [rax + F_FLAGS]
+    and eax, ~O_CLOEXEC
+    ret
+.setfl:
+    mov rcx, [rax + F_FLAGS]
+    and ecx, ~(O_APPEND | O_NONBLOCK)
+    and edx, O_APPEND | O_NONBLOCK
+    or ecx, edx
+    mov [rax + F_FLAGS], rcx
+    xor eax, eax
+    ret
+
+; ============================================================================
+;  Dimensione, permessi, umask
+; ============================================================================
+; do_truncate: rdi = inode, rsi = nuova dimensione
+do_truncate:
+    TYPE eax, rdi
+    cmp eax, S_IFDIR
+    je .isdir
+    cmp eax, S_IFREG
+    jne ret_einval
+    test rsi, rsi
+    js ret_einval
+    cmp rsi, FILE_MAX
+    ja .fbig
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rsi
+    cmp r12, [rbx + I_SIZE]
+    jbe .set
+    call file_reserve           ; si allunga: la parte nuova vale zero
+    test rax, rax
+    jnz .out
+    mov rdi, [rbx + I_DATA]
+    add rdi, [rbx + I_SIZE]
+    mov rcx, r12
+    sub rcx, [rbx + I_SIZE]
+    xor eax, eax
+    rep stosb
+.set:
+    mov [rbx + I_SIZE], r12
+    call now_sec
+    mov [rbx + I_MTIME], rax
+    xor eax, eax
+.out:
+    pop r12
+    pop rbx
+    ret
+.isdir:
+    mov rax, -EISDIR
+    ret
+.fbig:
+    mov rax, -EFBIG
+    ret
+
+sys_truncate:                   ; truncate(path, length)
+    push rbx
+    mov rbx, rsi
+    mov rsi, rdi
+    mov edi, AT_FDCWD
+    mov edx, NF_FOLLOW
+    mov rcx, upath
+    call resolve_path
+    IFERR .out
+    mov rdi, rax
+    mov rsi, rbx
+    call do_truncate
+.out:
+    pop rbx
+    ret
+
+sys_ftruncate:                  ; ftruncate(fd, length)
+    call fd_get
+    test rax, rax
+    jz ret_ebadf
+    test dword [rax + F_FLAGS], O_ACCMODE
+    jz ret_einval               ; aperto in sola lettura
+    mov rdi, [rax + F_INODE]
+    jmp do_truncate
+
+sys_chmod:                      ; chmod(path, mode)
+    mov rdx, rsi
+    mov rsi, rdi
+    mov edi, AT_FDCWD
+sys_fchmodat:                   ; fchmodat(dirfd, path, mode)
+    push rbx
+    mov ebx, edx
+    mov edx, NF_FOLLOW
+    mov rcx, upath
+    call resolve_path
+    IFERR .out
+    mov edx, ebx
+    call set_mode
+.out:
+    pop rbx
+    ret
+sys_fchmod:                     ; fchmod(fd, mode)
+    call fd_get
+    test rax, rax
+    jz ret_ebadf
+    mov rax, [rax + F_INODE]
+    mov edx, esi
+; set_mode: rax = inode, edx = permessi
+set_mode:
+    mov ecx, [rax + I_MODE]
+    and ecx, ~0o7777
+    and edx, 0o7777
+    or ecx, edx
+    mov [rax + I_MODE], ecx
+    xor eax, eax
+    ret
+
+sys_umask:                      ; umask(mask) -> vecchia maschera
+    mov rax, [umask_val]
+    and edi, 0o777
+    mov [umask_val], rdi
+    ret
+
+; ioctl(fd, req, arg): solo i terminali rispondono
+vfs_ioctl:
+    call fd_get
+    test rax, rax
+    jz ret_ebadf
+    mov rax, [rax + F_INODE]
+    TYPE ecx, rax
+    cmp ecx, S_IFCHR
+    jne .notty
+    cmp qword [rax + I_DEV], DEV_CONSOLE
+    jne .notty
+    xor edi, edi
+    jmp tty_ioctl
+.notty:
+    mov rax, -ENOTTY
+    ret
+
+; vfs_mmap_file: rdi = fd -> rax = inode del file da copiare nella mappatura,
+; 0 per /dev/zero (memoria anonima), oppure -errno
+vfs_mmap_file:
+    call fd_get
+    test rax, rax
+    jz ret_ebadf
+    mov rcx, [rax + F_FLAGS]
+    and ecx, O_ACCMODE
+    cmp ecx, O_WRONLY
+    je .acces
+    mov rax, [rax + F_INODE]
+    TYPE ecx, rax
+    cmp ecx, S_IFREG
+    je .ok
+    cmp ecx, S_IFCHR
+    jne .nodev
+    cmp qword [rax + I_DEV], DEV_ZERO
+    jne .nodev
+    xor eax, eax
+.ok:
+    ret
+.acces:
+    mov rax, -EACCES
+    ret
+.nodev:
+    mov rax, -ENODEV
+    ret

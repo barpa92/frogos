@@ -20,9 +20,15 @@ assembly). `make` li compila in `build/rootfs/bin/` e li impacchetta in
 `build/initramfs.cpio` (formato cpio newc, come Linux), che QEMU passa al
 kernel come modulo. Dalla shell di Frog:
 
-    ls                  # file dell'initramfs
+    ls /bin             # elenca una cartella (anche: cat, cd, pwd)
     ciao uno due        # esegue /bin/ciao con due argomenti
+    saluta              # /bin/saluta e' un link simbolico a ciao
+    fstest /tmp         # prova il filesystem (stesso output che su Linux)
     strace hello        # mostra le chiamate di sistema
+
+All'avvio l'initramfs diventa un filesystem in RAM modificabile (come il
+rootfs di Linux), con /dev (null, zero, console, tty, random, urandom) e
+/tmp. I file in `rootfs/` finiscono cosi' come sono nell'initramfs.
 
 Per provarne uno tuo: mettilo in `user/` (oppure copia un binario statico in
 `build/rootfs/bin/`) e rilancia `make run`.

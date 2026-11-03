@@ -1,0 +1,96 @@
+; =============================================================================
+;  Frog OS - vfs.inc: strutture e costanti condivise del filesystem
+; =============================================================================
+
+; --- inode (96 byte, nell'heap del kernel) -----------------------------------
+I_MODE      equ 0           ; dword: tipo + permessi (come st_mode)
+I_NLINK     equ 4           ; dword: voci di directory che lo nominano
+I_INO       equ 8
+I_SIZE      equ 16
+I_DATA      equ 24          ; file: contenuto; link: destinazione (con NUL)
+I_CAP       equ 32          ; byte allocati; 0 = dati nell'initramfs (sola lettura)
+I_PARENT    equ 40          ; directory: genitore ("..")
+I_DEV       equ 48          ; dispositivo a caratteri: tipo (DEV_*)
+I_MTIME     equ 56
+I_REFS      equ 64          ; riferimenti da file aperti e cwd
+I_RDEV      equ 72
+I_CHILDREN  equ 80          ; directory: prima voce
+I_SIZEOF    equ 96
+
+; --- voce di directory -------------------------------------------------------
+D_NEXT      equ 0           ; deve restare a 0: un puntatore alla voce e' anche
+D_INODE     equ 8           ; l'indirizzo del suo campo "next"
+D_NAME      equ 16
+
+; --- file aperto ("open file description", condivisa da dup) ----------------
+F_INODE     equ 0
+F_POS       equ 8
+F_FLAGS     equ 16
+F_REFS      equ 24
+F_SIZEOF    equ 32
+
+FD_MAX      equ 64
+PATH_MAX    equ 1024
+FILE_MAX    equ 256 << 20
+
+S_IFMT      equ 0xF000
+S_IFDIR     equ 0x4000
+S_IFREG     equ 0x8000
+S_IFLNK     equ 0xA000
+S_IFCHR     equ 0x2000
+
+DEV_NULL    equ 1
+DEV_ZERO    equ 2
+DEV_CONSOLE equ 3
+DEV_RANDOM  equ 4
+
+O_ACCMODE   equ 3
+O_RDONLY    equ 0
+O_WRONLY    equ 1
+O_RDWR      equ 2
+O_CREAT     equ 0x40
+O_EXCL      equ 0x80
+O_TRUNC     equ 0x200
+O_APPEND    equ 0x400
+O_NONBLOCK  equ 0x800
+O_DIRECTORY equ 0x10000
+O_NOFOLLOW  equ 0x20000
+O_CLOEXEC   equ 0x80000
+
+AT_FDCWD            equ -100
+AT_SYMLINK_NOFOLLOW equ 0x100
+AT_REMOVEDIR        equ 0x200
+AT_SYMLINK_FOLLOW   equ 0x400
+AT_EMPTY_PATH       equ 0x1000
+
+NF_FOLLOW   equ 1           ; namei: segui il link simbolico finale
+NF_PARENT   equ 2           ; namei: fermati alla directory che contiene l'ultimo nome
+
+EPERM       equ 1
+ENOENT      equ 2
+EBADF       equ 9
+ENOMEM      equ 12
+EACCES      equ 13
+EFAULT      equ 14
+EBUSY       equ 16
+EEXIST      equ 17
+ENODEV      equ 19
+ENOTDIR     equ 20
+EISDIR      equ 21
+EINVAL      equ 22
+EMFILE      equ 24
+ENOTTY      equ 25
+EFBIG       equ 27
+ESPIPE      equ 29
+ERANGE      equ 34
+ENAMETOOLONG equ 36
+ENOTEMPTY   equ 39
+ELOOP       equ 40
+
+HHDM        equ 0xFFFF800000000000
+
+; salta a %1 se rax contiene un errore (-4095..-1), come IS_ERR di Linux
+%macro IFERR 1
+    cmp rax, -4095
+    jae %1
+%endmacro

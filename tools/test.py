@@ -5,7 +5,7 @@ Avvia il kernel, invia comandi sulla seriale (IRQ4) e sulla tastiera PS/2
 virtuale (IRQ1, tramite il monitor di QEMU), verifica l'output e salva le
 schermate VGA in build/.
 """
-import os, socket, subprocess, sys, time
+import difflib, os, shutil, socket, subprocess, sys, tempfile, time
 
 QEMU = os.environ.get("QEMU", "qemu-system-x86_64")
 KERNEL = "build/frog.bin"
@@ -128,6 +128,15 @@ def free_used(vm):
     return -1
 
 
+def heap_used(vm):
+    vm.send("free")
+    out, _ = vm.read_until("frog# ", 5)
+    for line in out.splitlines():
+        if line.startswith("Heap kernel:"):
+            return int(line.split()[2])
+    return -1
+
+
 def run_on_linux(prog, args, stdin):
     r = subprocess.run([prog] + args, executable=f"build/rootfs/bin/{prog}",
                        input=stdin, capture_output=True, timeout=10)
@@ -166,11 +175,12 @@ def main():
 
     cmd(vm, "help", "crash")
     cmd(vm, "echo ciao rana", "ciao rana")
-    cmd(vm, "uname -a", "6.1.0-frog-0.4")
+    cmd(vm, "uname -a", "6.1.0-frog-0.5")
     cmd(vm, "mem", "RAM utilizzabile: 127 MiB")
-    cmd(vm, "free", "Heap kernel: 0 byte in uso, 0 KiB mappati")
+    heap_boot = heap_used(vm)              # l'albero del filesystem vive nell'heap
     cmd(vm, "memtest", "memtest: OK", 30)
-    cmd(vm, "free", "Heap kernel: 0 byte in uso, 0 KiB mappati")
+    check("memtest restituisce tutto l'heap", heap_used(vm) == heap_boot,
+          f"-> {heap_boot} byte (inode e voci del filesystem) prima e dopo")
     cmd(vm, "cpu", "Produttore")
     cmd(vm, "pippo", "comando non trovato: pippo")
     cmd(vm, "uptime", "tick del timer")
@@ -224,7 +234,43 @@ def main():
     print("\n--- programmi Linux ---")
     vm = VM()
     vm.read_until("frog# ", 10)
-    cmd(vm, "ls", "6 file nell'initramfs")
+    cmd(vm, "ls /bin", "saluta -> ciao")
+    cmd(vm, "ls /dev", "crw-------        0  console")
+    cmd(vm, "cat /etc/motd", "Benvenuto su Frog OS!")
+    cmd(vm, "cd /etc", "")
+    cmd(vm, "pwd", "/etc\r\n")
+    cmd(vm, "cd ..", "")
+    cmd(vm, "cat /etc/nonesiste", "file o cartella inesistente")
+
+    # filesystem: stesso programma, stesso risultato di Linux
+    tmp = os.path.realpath(tempfile.mkdtemp())
+    shutil.copy("rootfs/etc/motd", tmp + ".motd")
+    linux = subprocess.run(["build/rootfs/bin/fstest", tmp, tmp + ".motd"],
+                           capture_output=True, timeout=20).stdout.decode()
+    vm.send("fstest /tmp /etc/motd")
+    out, _ = vm.read_until("frog# ", 20)
+    frog = out.replace("\r\n", "\n").split("\n", 1)[1].rsplit("frog# ", 1)[0]
+    righe = len(linux.strip().splitlines())
+    check("fstest: output identico a Linux", frog.strip() == linux.strip(),
+          f"-> {righe} righe, {linux.count(' ok')} verifiche")
+    if frog.strip() != linux.strip():
+        for l in difflib.unified_diff(linux.splitlines(), frog.splitlines(), lineterm=""):
+            print("   ", l)
+    cmd(vm, "cat /etc/motd", "riga aggiunta da fstest")
+    heap0 = heap_used(vm)
+    for i in range(5):
+        vm.send("fstest /tmp")
+        vm.read_until("frog# ", 20)
+    check("filesystem senza perdite", heap_used(vm) == heap0,
+          f"-> heap del kernel {heap0} byte prima e dopo 5 esecuzioni di fstest")
+    run_on_frog(vm, "saluta", [], b"x\n")
+    vm.send("saluta")
+    out, found = vm.read_until("Sono saluta", 10)
+    vm.read_until("chiami? ", 10)
+    vm.p.stdin.write(b"Rana\r")
+    vm.p.stdin.flush()
+    vm.read_until("frog# ", 10)
+    check("esecuzione tramite link simbolico", found, "-> /bin/saluta -> ciao")
     free0 = free_used(vm)
 
     # stesso binario, stesso input: l'output deve essere identico a Linux

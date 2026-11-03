@@ -137,7 +137,7 @@ mb_magic:       dq 0
 
 ; ----------------------------------------------------------------------------
 section .text
-extern cpu_init, console_init, mem_init, idt_init, kbd_init, syscall_init, shell_main
+extern cpu_init, console_init, mem_init, idt_init, kbd_init, syscall_init, vfs_init, shell_main
 
 higher_half:
     mov rsp, stack_top
@@ -163,6 +163,7 @@ higher_half:
     call idt_init               ; prima le eccezioni: un errore dopo e' leggibile
     call mem_init
     call syscall_init
+    call vfs_init               ; l'initramfs diventa un filesystem in RAM
     call kbd_init
     sti
     call shell_main

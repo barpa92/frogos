@@ -26,12 +26,16 @@ def main():
         if rel != ".":
             entry(out, ino, rel, stat.S_IFDIR | 0o755)
             ino += 1
-        for f in sorted(filenames):
+        for f in sorted(filenames + [d for d in dirnames
+                                     if os.path.islink(os.path.join(dirpath, d))]):
             path = os.path.join(dirpath, f)
             name = os.path.normpath(os.path.join(rel, f))
-            mode = stat.S_IFREG | (os.stat(path).st_mode & 0o777)
-            with open(path, "rb") as fh:
-                entry(out, ino, name, mode, fh.read())
+            st = os.lstat(path)
+            if stat.S_ISLNK(st.st_mode):        # link simbolico: i dati sono la destinazione
+                entry(out, ino, name, stat.S_IFLNK | 0o777, os.readlink(path).encode())
+            else:
+                with open(path, "rb") as fh:
+                    entry(out, ino, name, stat.S_IFREG | (st.st_mode & 0o777), fh.read())
             ino += 1
     entry(out, 0, "TRAILER!!!", 0)
     out += b"\0" * (-len(out) % 512)

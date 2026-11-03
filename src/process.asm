@@ -15,7 +15,7 @@ bits 64
 
 extern putc, puts, put_dec, put_dec_w, put_hex
 extern pmm_alloc_zero, pmm_free, vmm_map, vmm_lookup
-extern initrd_phys, initrd_size, kernel_cr3, tty_reset
+extern initrd_phys, initrd_size, kernel_cr3, tty_reset, vfs_proc_start, vfs_proc_exit
 
 HHDM        equ 0xFFFF800000000000
 PHYS_MASK   equ 0x000FFFFFFFFFF000
@@ -86,15 +86,13 @@ f_addr:     db ", indirizzo ", 0
 f_end:      db ")", 10, 0
 f_colon:    db ": ", 0
 nl:         db 10, 0
-ls_none:    db "Nessun initramfs: avvia QEMU con -initrd build/initramfs.cpio", 10, 0
-ls_total:   db " file nell'initramfs", 10, 0
 
 ; ============================================================================
 ;  initramfs (cpio newc)
 ;  Header da 110 byte in ASCII esadecimale; nome e dati allineati a 4 byte.
 ; ============================================================================
 section .text
-global cpio_find, cmd_ls, proc_exec, proc_exit, proc_fault, proc_free_space, rand64
+global cpio_entry, skip_root, proc_exec, proc_exit, proc_fault, proc_free_space, rand64
 
 ; hex8: rsi -> eax = valore di 8 cifre esadecimali ASCII
 hex8:
@@ -191,144 +189,6 @@ skip_root:
     add rsi, 2
     jmp skip_root
 .out:
-    ret
-
-; cpio_find: rdi = percorso -> rax = dati (0 se non c'e'), rdx = dimensione,
-; rcx = mode. Trova solo file regolari.
-cpio_find:
-    push rbx
-    push r12
-    mov rsi, rdi
-    call skip_root
-    mov r12, rsi
-    mov rbx, [initrd_phys]
-    test rbx, rbx
-    jz .none
-    mov rax, HHDM
-    add rbx, rax
-.next:
-    mov rsi, rbx
-    call cpio_entry
-    jc .none
-    mov rbx, r9
-    mov rsi, rax
-    push rdx
-    push rcx
-    push r8
-    call skip_root
-    mov rdi, r12
-    call streq
-    pop r8
-    pop rcx
-    pop rdx
-    jne .next
-    mov eax, r8d
-    and eax, 0xF000
-    cmp eax, 0x8000             ; S_IFREG
-    jne .next
-    mov rax, rdx
-    mov rdx, rcx
-    mov ecx, r8d
-    pop r12
-    pop rbx
-    ret
-.none:
-    xor eax, eax
-    pop r12
-    pop rbx
-    ret
-
-; cmd_ls: elenca i file dell'initramfs, stile "ls -l"
-cmd_ls:
-    push rbx
-    push r12
-    push r13
-    mov rbx, [initrd_phys]
-    test rbx, rbx
-    jz .none
-    mov rax, HHDM
-    add rbx, rax
-    xor r13d, r13d
-.next:
-    mov rsi, rbx
-    call cpio_entry
-    jc .done
-    mov rbx, r9
-    mov rsi, rax
-    call skip_root
-    cmp byte [rsi], 0           ; la voce "." stessa
-    je .next
-    mov r12, rsi
-    push rcx
-    mov edi, r8d
-    call print_mode
-    pop rdi
-    mov esi, 9
-    call put_dec_w
-    mov edi, ' '
-    call putc
-    mov edi, ' '
-    call putc
-    mov rsi, r12
-    call puts
-    mov edi, 10
-    call putc
-    inc r13
-    jmp .next
-.done:
-    mov rdi, r13
-    call put_dec
-    mov rsi, ls_total
-    call puts
-    jmp .out
-.none:
-    mov rsi, ls_none
-    call puts
-.out:
-    pop r13
-    pop r12
-    pop rbx
-    ret
-
-; print_mode: edi = mode -> "drwxr-xr-x"
-print_mode:
-    push rbx
-    push r12
-    mov ebx, edi
-    mov eax, ebx
-    and eax, 0xF000
-    mov edi, '-'
-    cmp eax, 0x4000
-    jne .t1
-    mov edi, 'd'
-.t1:
-    cmp eax, 0xA000
-    jne .t2
-    mov edi, 'l'
-.t2:
-    call putc
-    mov r12d, 8                 ; bit 8..0: rwxrwxrwx
-.bit:
-    mov eax, 8
-    sub eax, r12d
-    xor edx, edx
-    mov ecx, 3
-    div ecx                     ; edx = 0 r, 1 w, 2 x
-    mov edi, '-'
-    bt ebx, r12d
-    jnc .put
-    mov edi, 'r'
-    cmp edx, 1
-    jb .put
-    mov edi, 'w'
-    je .put
-    mov edi, 'x'
-.put:
-    call putc
-    dec r12d
-    jns .bit
-    pop r12
-    pop rbx
     ret
 
 ; ============================================================================
@@ -602,6 +462,9 @@ proc_exec:
     ; --- via! ----------------------------------------------------------------
     inc qword [proc_pid]
     call tty_reset
+    push r8
+    call vfs_proc_start         ; fd 0, 1, 2 = /dev/console
+    pop r8
     mov [proc_saved_rsp], rsp           ; "setjmp": proc_exit tornera' qui
     cli
     push USER_DS                        ; SS
@@ -741,6 +604,7 @@ proc_exit:
     xor edx, edx
     wrmsr
     call proc_free_space
+    call vfs_proc_exit          ; chiude i file, ripristina cwd e umask
     sti
     mov rax, [proc_exit_code]
 proc_return:

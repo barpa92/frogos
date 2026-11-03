@@ -18,6 +18,15 @@ extern pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap
 extern kstack_top, uaccess_fixup, ticks
 extern proc_exit, proc_pid, proc_brk_start, proc_brk, proc_brk_mapped
 extern proc_mmap_next, rand64
+extern vfs_read, vfs_write, vfs_ioctl, vfs_mmap_file
+extern sys_open, sys_openat, sys_creat, sys_close, sys_lseek, sys_pread64, sys_pwrite64
+extern sys_readv, sys_getdents64, sys_stat, sys_fstat, sys_lstat, sys_newfstatat
+extern sys_access, sys_faccessat, sys_readlink, sys_readlinkat
+extern sys_mkdir, sys_mkdirat, sys_rmdir, sys_unlink, sys_unlinkat
+extern sys_rename, sys_renameat, sys_renameat2, sys_link, sys_linkat
+extern sys_symlink, sys_symlinkat, sys_chdir, sys_fchdir, sys_getcwd
+extern sys_dup, sys_dup2, sys_dup3, sys_fcntl, sys_truncate, sys_ftruncate
+extern sys_chmod, sys_fchmod, sys_fchmodat, sys_umask
 
 USER_TOP    equ 0x0000800000000000
 MMAP_LIMIT  equ 0x00007FFF00000000      ; sotto la zona dello stack
@@ -25,7 +34,7 @@ BRK_MAX     equ 0x40000000              ; 1 GiB di heap per processo
 PAGE_SIZE   equ 4096
 PTE_W       equ 2
 PTE_U       equ 4
-NR_MAX      equ 335
+NR_MAX      equ 440
 
 EPERM       equ 1
 ENOENT      equ 2
@@ -55,67 +64,181 @@ section .rodata
 align 8
 ; (numero, gestore) - riempie la tabella all'avvio. Tutto il resto: -ENOSYS.
 sys_list:
-    dq 0,   sys_read
-    dq 1,   sys_write
-    dq 3,   sys_close
-    dq 5,   sys_fstat
-    dq 9,   sys_mmap
-    dq 10,  sys_zero                ; mprotect: per ora tutto e' RWX
-    dq 11,  sys_munmap
-    dq 12,  sys_brk
-    dq 13,  sys_rt_sigaction
-    dq 14,  sys_rt_sigprocmask
-    dq 16,  sys_ioctl
-    dq 20,  sys_writev
-    dq 21,  sys_enoent              ; access
-    dq 2,   sys_enoent              ; open: ancora nessun filesystem
-    dq 24,  sys_zero                ; sched_yield
-    dq 35,  sys_nanosleep
-    dq 39,  sys_getpid
-    dq 60,  sys_exit
-    dq 63,  sys_uname
-    dq 79,  sys_getcwd
-    dq 89,  sys_enoent              ; readlink
-    dq 96,  sys_gettimeofday
-    dq 102, sys_zero                ; getuid
-    dq 104, sys_zero                ; getgid
-    dq 107, sys_zero                ; geteuid
-    dq 108, sys_zero                ; getegid
-    dq 110, sys_zero                ; getppid
+    dq 0, vfs_read
+    dq 1, vfs_write
+    dq 2, sys_open
+    dq 3, sys_close
+    dq 4, sys_stat
+    dq 5, sys_fstat
+    dq 6, sys_lstat
+    dq 8, sys_lseek
+    dq 9, sys_mmap
+    dq 10, sys_zero
+    dq 11, sys_munmap
+    dq 12, sys_brk
+    dq 13, sys_rt_sigaction
+    dq 14, sys_rt_sigprocmask
+    dq 16, vfs_ioctl
+    dq 17, sys_pread64
+    dq 18, sys_pwrite64
+    dq 19, sys_readv
+    dq 20, sys_writev
+    dq 21, sys_access
+    dq 24, sys_zero
+    dq 32, sys_dup
+    dq 33, sys_dup2
+    dq 35, sys_nanosleep
+    dq 39, sys_getpid
+    dq 60, sys_exit
+    dq 63, sys_uname
+    dq 72, sys_fcntl
+    dq 74, sys_zero
+    dq 75, sys_zero
+    dq 76, sys_truncate
+    dq 77, sys_ftruncate
+    dq 79, sys_getcwd
+    dq 80, sys_chdir
+    dq 81, sys_fchdir
+    dq 82, sys_rename
+    dq 83, sys_mkdir
+    dq 84, sys_rmdir
+    dq 85, sys_creat
+    dq 86, sys_link
+    dq 87, sys_unlink
+    dq 88, sys_symlink
+    dq 89, sys_readlink
+    dq 90, sys_chmod
+    dq 91, sys_fchmod
+    dq 92, sys_zero
+    dq 93, sys_zero
+    dq 94, sys_zero
+    dq 95, sys_umask
+    dq 96, sys_gettimeofday
+    dq 102, sys_zero
+    dq 104, sys_zero
+    dq 107, sys_zero
+    dq 108, sys_zero
+    dq 110, sys_zero
     dq 158, sys_arch_prctl
-    dq 186, sys_getpid              ; gettid
+    dq 186, sys_getpid
     dq 201, sys_time
-    dq 218, sys_getpid              ; set_tid_address
+    dq 217, sys_getdents64
+    dq 218, sys_getpid
     dq 228, sys_clock_gettime
-    dq 231, sys_exit                ; exit_group
-    dq 257, sys_enoent              ; openat
+    dq 231, sys_exit
+    dq 257, sys_openat
+    dq 258, sys_mkdirat
+    dq 260, sys_zero
     dq 262, sys_newfstatat
-    dq 267, sys_enoent              ; readlinkat
-    dq 269, sys_enoent              ; faccessat
-    dq 273, sys_zero                ; set_robust_list
+    dq 263, sys_unlinkat
+    dq 264, sys_renameat
+    dq 265, sys_linkat
+    dq 266, sys_symlinkat
+    dq 267, sys_readlinkat
+    dq 268, sys_fchmodat
+    dq 269, sys_faccessat
+    dq 273, sys_zero
+    dq 280, sys_zero
+    dq 292, sys_dup3
     dq 302, sys_prlimit64
+    dq 316, sys_renameat2
     dq 318, sys_getrandom
+    dq 439, sys_faccessat
     dq -1
 
 ; nomi per strace
 sys_names:
-    dq 0, n_read, 1, n_write, 2, n_open, 3, n_close, 5, n_fstat, 9, n_mmap
-    dq 10, n_mprotect, 11, n_munmap, 12, n_brk, 13, n_rt_sigaction
-    dq 14, n_rt_sigprocmask, 16, n_ioctl, 20, n_writev, 21, n_access
-    dq 24, n_sched_yield, 35, n_nanosleep, 39, n_getpid, 60, n_exit
-    dq 63, n_uname, 79, n_getcwd, 89, n_readlink, 96, n_gettimeofday
-    dq 102, n_getuid, 104, n_getgid, 107, n_geteuid, 108, n_getegid
-    dq 110, n_getppid, 158, n_arch_prctl, 186, n_gettid, 201, n_time
-    dq 218, n_set_tid_address, 228, n_clock_gettime, 231, n_exit_group
-    dq 257, n_openat, 262, n_newfstatat, 267, n_readlinkat, 269, n_faccessat
-    dq 273, n_set_robust_list, 302, n_prlimit64, 318, n_getrandom
+    dq 0, n_read
+    dq 1, n_write
+    dq 2, n_open
+    dq 3, n_close
+    dq 4, n_stat
+    dq 5, n_fstat
+    dq 6, n_lstat
+    dq 8, n_lseek
+    dq 9, n_mmap
+    dq 10, n_mprotect
+    dq 11, n_munmap
+    dq 12, n_brk
+    dq 13, n_rt_sigaction
+    dq 14, n_rt_sigprocmask
+    dq 16, n_ioctl
+    dq 17, n_pread64
+    dq 18, n_pwrite64
+    dq 19, n_readv
+    dq 20, n_writev
+    dq 21, n_access
+    dq 24, n_sched_yield
+    dq 32, n_dup
+    dq 33, n_dup2
+    dq 35, n_nanosleep
+    dq 39, n_getpid
+    dq 60, n_exit
+    dq 63, n_uname
+    dq 72, n_fcntl
+    dq 74, n_fsync
+    dq 75, n_fdatasync
+    dq 76, n_truncate
+    dq 77, n_ftruncate
+    dq 79, n_getcwd
+    dq 80, n_chdir
+    dq 81, n_fchdir
+    dq 82, n_rename
+    dq 83, n_mkdir
+    dq 84, n_rmdir
+    dq 85, n_creat
+    dq 86, n_link
+    dq 87, n_unlink
+    dq 88, n_symlink
+    dq 89, n_readlink
+    dq 90, n_chmod
+    dq 91, n_fchmod
+    dq 92, n_chown
+    dq 93, n_fchown
+    dq 94, n_lchown
+    dq 95, n_umask
+    dq 96, n_gettimeofday
+    dq 102, n_getuid
+    dq 104, n_getgid
+    dq 107, n_geteuid
+    dq 108, n_getegid
+    dq 110, n_getppid
+    dq 158, n_arch_prctl
+    dq 186, n_gettid
+    dq 201, n_time
+    dq 217, n_getdents64
+    dq 218, n_set_tid_address
+    dq 228, n_clock_gettime
+    dq 231, n_exit_group
+    dq 257, n_openat
+    dq 258, n_mkdirat
+    dq 260, n_fchownat
+    dq 262, n_newfstatat
+    dq 263, n_unlinkat
+    dq 264, n_renameat
+    dq 265, n_linkat
+    dq 266, n_symlinkat
+    dq 267, n_readlinkat
+    dq 268, n_fchmodat
+    dq 269, n_faccessat
+    dq 273, n_set_robust_list
+    dq 280, n_utimensat
+    dq 292, n_dup3
+    dq 302, n_prlimit64
+    dq 316, n_renameat2
+    dq 318, n_getrandom
+    dq 332, n_statx
     dq 334, n_rseq
+    dq 439, n_faccessat2
     dq -1
 n_read: db "read", 0
 n_write: db "write", 0
 n_open: db "open", 0
 n_close: db "close", 0
+n_stat: db "stat", 0
 n_fstat: db "fstat", 0
+n_lstat: db "lstat", 0
+n_lseek: db "lseek", 0
 n_mmap: db "mmap", 0
 n_mprotect: db "mprotect", 0
 n_munmap: db "munmap", 0
@@ -123,15 +246,40 @@ n_brk: db "brk", 0
 n_rt_sigaction: db "rt_sigaction", 0
 n_rt_sigprocmask: db "rt_sigprocmask", 0
 n_ioctl: db "ioctl", 0
+n_pread64: db "pread64", 0
+n_pwrite64: db "pwrite64", 0
+n_readv: db "readv", 0
 n_writev: db "writev", 0
 n_access: db "access", 0
 n_sched_yield: db "sched_yield", 0
+n_dup: db "dup", 0
+n_dup2: db "dup2", 0
 n_nanosleep: db "nanosleep", 0
 n_getpid: db "getpid", 0
 n_exit: db "exit", 0
 n_uname: db "uname", 0
+n_fcntl: db "fcntl", 0
+n_fsync: db "fsync", 0
+n_fdatasync: db "fdatasync", 0
+n_truncate: db "truncate", 0
+n_ftruncate: db "ftruncate", 0
 n_getcwd: db "getcwd", 0
+n_chdir: db "chdir", 0
+n_fchdir: db "fchdir", 0
+n_rename: db "rename", 0
+n_mkdir: db "mkdir", 0
+n_rmdir: db "rmdir", 0
+n_creat: db "creat", 0
+n_link: db "link", 0
+n_unlink: db "unlink", 0
+n_symlink: db "symlink", 0
 n_readlink: db "readlink", 0
+n_chmod: db "chmod", 0
+n_fchmod: db "fchmod", 0
+n_chown: db "chown", 0
+n_fchown: db "fchown", 0
+n_lchown: db "lchown", 0
+n_umask: db "umask", 0
 n_gettimeofday: db "gettimeofday", 0
 n_getuid: db "getuid", 0
 n_getgid: db "getgid", 0
@@ -141,17 +289,30 @@ n_getppid: db "getppid", 0
 n_arch_prctl: db "arch_prctl", 0
 n_gettid: db "gettid", 0
 n_time: db "time", 0
+n_getdents64: db "getdents64", 0
 n_set_tid_address: db "set_tid_address", 0
 n_clock_gettime: db "clock_gettime", 0
 n_exit_group: db "exit_group", 0
 n_openat: db "openat", 0
+n_mkdirat: db "mkdirat", 0
+n_fchownat: db "fchownat", 0
 n_newfstatat: db "newfstatat", 0
+n_unlinkat: db "unlinkat", 0
+n_renameat: db "renameat", 0
+n_linkat: db "linkat", 0
+n_symlinkat: db "symlinkat", 0
 n_readlinkat: db "readlinkat", 0
+n_fchmodat: db "fchmodat", 0
 n_faccessat: db "faccessat", 0
 n_set_robust_list: db "set_robust_list", 0
+n_utimensat: db "utimensat", 0
+n_dup3: db "dup3", 0
 n_prlimit64: db "prlimit64", 0
+n_renameat2: db "renameat2", 0
 n_getrandom: db "getrandom", 0
+n_statx: db "statx", 0
 n_rseq: db "rseq", 0
+n_faccessat2: db "faccessat2", 0
 
 st_prefix:  db "[strace] ", 0
 st_sys:     db "syscall_", 0
@@ -165,8 +326,8 @@ ctrl_c:     db "^C", 10, 0
 ; Linux perche' glibc e altri programmi la leggono come tale.
 uts_sys:    db "Frog", 0
 uts_node:   db "frog", 0
-uts_rel:    db "6.1.0-frog-0.4", 0
-uts_ver:    db "#4 Frog OS 0.4", 0
+uts_rel:    db "6.1.0-frog-0.5", 0
+uts_ver:    db "#5 Frog OS 0.5", 0
 uts_mach:   db "x86_64", 0
 uts_dom:    db "(none)", 0
 align 8
@@ -174,7 +335,7 @@ uts_fields: dq uts_sys, uts_node, uts_rel, uts_ver, uts_mach, uts_dom
 
 ; ============================================================================
 section .text
-global syscall_entry, syscall_init, tty_reset
+global syscall_entry, syscall_init, tty_reset, tty_read, tty_write, tty_ioctl, sys_getrandom
 global copy_from_user, copy_to_user
 
 syscall_init:
@@ -350,18 +511,13 @@ sys_getpid:
 sys_exit:
     jmp proc_exit               ; edi = codice
 
-sys_close:
-    cmp rdi, 2
-    ja ebadf
-    xor eax, eax
-    ret
 ebadf:
     mov rax, -EBADF
     ret
 
 ; ----------------------------------------------------------------------------
-; write(fd, buf, count): solo stdout e stderr, sulla console
-sys_write:
+; tty_write(fd, buf, count): il driver della console (chiamato dal VFS)
+tty_write:
     cmp rdi, 1
     jb ebadf
     cmp rdi, 2
@@ -436,7 +592,7 @@ sys_writev:
     test rax, rax
     jnz .err
     mov rdi, r12
-    call sys_write
+    call vfs_write
     test rax, rax
     js .err
     add rbx, rax
@@ -465,7 +621,7 @@ tty_reset:
     mov byte [tty_eof], 0
     ret
 
-sys_read:
+tty_read:
     test rdi, rdi
     jnz ebadf
     test rdx, rdx
@@ -636,13 +792,31 @@ MAP_FIXED     equ 0x10
 MAP_ANONYMOUS equ 0x20
 
 sys_mmap:
-    test ecx, MAP_ANONYMOUS
-    jz .nodev
     test rsi, rsi
     jz .inval
     push rbx
     push r12
     push r13
+    push r14
+    push r15
+    xor r14d, r14d              ; inode da copiare (0 = memoria anonima)
+    mov r15, r9                 ; offset nel file
+    test ecx, MAP_ANONYMOUS
+    jnz .anon
+    test r15, PAGE_SIZE - 1
+    jnz .inval_pop
+    push rdi
+    push rsi
+    push rcx
+    mov rdi, r8
+    call vfs_mmap_file
+    pop rcx
+    pop rsi
+    pop rdi
+    cmp rax, -4095
+    jae .out
+    mov r14, rax
+.anon:
     lea r13, [rsi + PAGE_SIZE - 1]
     and r13, -PAGE_SIZE         ; lunghezza in pagine intere
     jz .nomem_pop
@@ -687,6 +861,20 @@ sys_mmap:
     add r12, PAGE_SIZE
     jmp .page
 .ok:
+    test r14, r14               ; mappatura di un file: copia del contenuto
+    jz .done                    ; (MAP_PRIVATE: le scritture restano private)
+    mov rcx, [r14 + 16]         ; I_SIZE
+    sub rcx, r15
+    jbe .done
+    cmp rcx, r13
+    jbe .n
+    mov rcx, r13
+.n:
+    mov rdi, rbx
+    mov rsi, [r14 + 24]         ; I_DATA
+    add rsi, r15
+    rep movsb
+.done:
     mov rax, rbx
     jmp .out
 .undo_free:
@@ -701,12 +889,11 @@ sys_mmap:
 .inval_pop:
     mov rax, -EINVAL
 .out:
+    pop r15
+    pop r14
     pop r13
     pop r12
     pop rbx
-    ret
-.nodev:
-    mov rax, -ENODEV
     ret
 .inval:
     mov rax, -EINVAL
@@ -821,36 +1008,8 @@ sys_uname:
     pop rbx
     jmp copy_to_user
 
-; ----------------------------------------------------------------------------
-; fstat(fd, buf): 0, 1 e 2 sono un terminale (dispositivo a caratteri)
-sys_fstat:
-    cmp rdi, 2
-    ja ebadf
-    push rsi
-    mov ecx, 144
-    call clear_kbuf
-    mov qword [kbuf + 8], 1             ; st_ino
-    mov qword [kbuf + 16], 1            ; st_nlink
-    mov dword [kbuf + 24], 0o20620      ; st_mode: S_IFCHR | rw--w----
-    mov qword [kbuf + 40], 0x8800       ; st_rdev: 136:0, come /dev/pts/0
-    mov qword [kbuf + 56], 1024         ; st_blksize
-    pop rdi
-    mov rsi, kbuf
-    mov edx, 144
-    jmp copy_to_user
-
-; newfstatat(dirfd, path, buf, flags): solo la forma fstat (AT_EMPTY_PATH)
-sys_newfstatat:
-    test ecx, 0x1000
-    jz .noent
-    mov rsi, rdx
-    jmp sys_fstat
-.noent:
-    mov rax, -ENOENT
-    ret
-
-; ioctl(fd, req, arg)
-sys_ioctl:
+; tty_ioctl(fd, req, arg): ioctl del terminale (chiamato dal VFS)
+tty_ioctl:
     cmp rdi, 2
     ja ebadf
     cmp esi, 0x5401             ; TCGETS
@@ -937,23 +1096,6 @@ sys_prlimit64:
     jmp copy_to_user
 .ok:
     xor eax, eax
-    ret
-
-; getcwd(buf, size)
-sys_getcwd:
-    cmp rsi, 2
-    jb .range
-    mov word [kbuf], '/'
-    mov rsi, kbuf
-    mov edx, 2
-    call copy_to_user
-    test rax, rax
-    jnz .out
-    mov eax, 2
-.out:
-    ret
-.range:
-    mov rax, -ERANGE
     ret
 
 ; getrandom(buf, len, flags)

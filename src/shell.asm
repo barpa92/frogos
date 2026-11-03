@@ -6,7 +6,7 @@
 bits 64
 
 extern putc, puts, put_dec, put_hex, cls, set_color, getc
-extern ticks, cmd_mem, cmd_free, cmd_memtest, cmd_ls, cpio_find, proc_exec, strace_on
+extern ticks, cmd_mem, cmd_free, cmd_memtest, cmd_ls, cmd_cat, cmd_cd, cmd_pwd, exec_lookup, proc_exec, strace_on
 
 LINE_MAX equ 256
 
@@ -19,7 +19,7 @@ cpubuf:     resb 64
 section .rodata
 banner:
     db 10
-    db "   _  _     Frog OS 0.4 - x86_64", 10
+    db "   _  _     Frog OS 0.5 - x86_64", 10
     db "  (o)(o)    kernel Unix-like in assembly", 10
     db " (  __  )   compatibile (presto) con l'ABI Linux", 10
     db "  `----'    scrivi 'help' per i comandi", 10, 10, 0
@@ -41,14 +41,16 @@ help_text:
     db "  sleep N       attende N secondi", 10
     db "  int3          prova un'eccezione recuperabile", 10
     db "  crash         provoca un page fault (panico)", 10
-    db "  ls            file dell'initramfs", 10
+    db "  ls [PERCORSO] elenca file e cartelle", 10
+    db "  cat FILE      mostra il contenuto di un file", 10
+    db "  cd [CARTELLA] cambia cartella; pwd la mostra", 10
     db "  run PROG ARG  esegue un programma Linux (basta anche PROG ARG)", 10
     db "  strace PROG   esegue PROG mostrando le chiamate di sistema", 10
     db "  reboot        riavvia", 10
     db "  halt          spegne la macchina", 10, 0
 
 uname_s:    db "Frog", 10, 0
-uname_a:    db "Frog frog 6.1.0-frog-0.4 #4 Frog OS 0.4 x86_64 Frog", 10, 0
+uname_a:    db "Frog frog 6.1.0-frog-0.5 #5 Frog OS 0.5 x86_64 Frog", 10, 0
 cpu_vendor: db "Produttore: ", 0
 cpu_brand:  db "Modello:    ", 0
 halt_msg:   db "Sistema arrestato. Ciao!", 10, 0
@@ -69,6 +71,10 @@ s_sleep:    db "sleep", 0
 s_int3:     db "int3", 0
 s_crash:    db "crash", 0
 s_ls:       db "ls", 0
+s_cat:      db "cat", 0
+s_cd:       db "cd", 0
+s_pwd:      db "pwd", 0
+run_acces:  db ": permesso negato", 10, 0
 s_run:      db "run", 0
 s_strace:   db "strace", 0
 bin_prefix: db "bin/", 0
@@ -105,6 +111,9 @@ cmd_table:
     dq s_int3,   cmd_int3
     dq s_crash,  cmd_crash
     dq s_ls,     cmd_ls
+    dq s_cat,    cmd_cat
+    dq s_cd,     cmd_cd
+    dq s_pwd,    cmd_pwd
     dq s_run,    cmd_run
     dq s_strace, cmd_strace
     dq 0, 0
@@ -460,38 +469,16 @@ run_line:
     test ebx, ebx
     jz .out
     mov rdi, [argv]
-    call cpio_find
-    test rax, rax
-    jnz .found
-    mov rsi, [argv]             ; nome senza '/': prova in bin/
-.slash:
-    lodsb
-    test al, al
-    jz .try_bin
-    cmp al, '/'
-    jne .slash
-    jmp .notfound
-.try_bin:
-    mov rdi, pathbuf
-    mov rsi, bin_prefix
-    mov ecx, 4
-    rep movsb
-    mov rsi, [argv]
-.cp:
-    lodsb
-    stosb
-    test al, al
-    jnz .cp
-    mov rdi, pathbuf
-    call cpio_find
-    test rax, rax
-    jnz .found
-.notfound:
-    mov rax, -2
-    jmp .out
+    call exec_lookup            ; nome senza '/': cercato in /bin
+    cmp rax, -2
+    je .out                     ; -ENOENT: lo dice il chiamante
+    cmp rax, -4095
+    jb .found
+    mov r12, rax
+    jmp .error
 .found:
-    mov rdi, rax
-    mov rsi, rdx
+    mov rdi, [rax + 24]         ; I_DATA
+    mov rsi, [rax + 16]         ; I_SIZE
     mov rdx, argv
     mov rcx, rbx
     call proc_exec
@@ -520,6 +507,9 @@ run_line:
     je .msg
     mov rsi, run_nomem
     cmp r12, -12
+    je .msg
+    mov rsi, run_acces
+    cmp r12, -13
     je .msg
     mov rsi, run_err
     call puts
