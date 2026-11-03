@@ -46,6 +46,7 @@ bitmap_phys:        resq 1
 mmap_table:         resq 3 * MAX_MMAP   ; base, lunghezza, tipo
 mmap_count:         resq 1
 pmm_bitmap:         resq 1              ; indirizzo virtuale della bitmap
+pmm_refs:           resq 1              ; contatori: altri proprietari oltre al primo
 pmm_bitmap_qwords:  resq 1
 pmm_total_frames:   resq 1              ; frame coperti dalla bitmap (fino al max fisico)
 pmm_usable_frames:  resq 1              ; frame di RAM utilizzabile
@@ -67,6 +68,7 @@ msg_nl:         db 10, 0
 ; ============================================================================
 section .text
 global mem_init, pmm_alloc, pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap, vmm_lookup, kmalloc, kfree
+global pmm_refs, pmm_share, vmm_pte, cow_fault
 
 ; ----------------------------------------------------------------------------
 mem_init:
@@ -171,7 +173,13 @@ mem_init:
     mov [pmm_bitmap], rdi
     mov rax, -1
     rep stosq
-    mov r13, rdi                ; fine della bitmap (virtuale)
+    mov [pmm_refs], rdi         ; subito dopo: un contatore a 16 bit per frame,
+    mov rcx, [pmm_total_frames] ; per le pagine condivise dal copy-on-write
+    xor eax, eax
+    rep stosw
+    add rdi, 7
+    and rdi, -8
+    mov r13, rdi                ; fine di bitmap + contatori (virtuale)
 
     ; --- 3. libera i frame delle zone di RAM (tipo 1) ------------------------
     xor r14d, r14d
@@ -318,6 +326,12 @@ pmm_free:
     shr rax, 12
     cmp rax, [pmm_total_frames]
     jae .bad
+    mov r8, [pmm_refs]          ; frame condiviso (copy-on-write): si toglie
+    cmp word [r8 + rax*2], 0    ; solo un proprietario
+    je .last
+    dec word [r8 + rax*2]
+    ret
+.last:
     mov r8, [pmm_bitmap]
     btr [r8], rax
     jnc .bad
@@ -336,6 +350,118 @@ pmm_free:
     call put_hex
     mov rsi, msg_nl
     jmp puts
+
+; pmm_share: rdi = indirizzo fisico -> un proprietario in piu' (CF=1 se pieno)
+pmm_share:
+    mov rax, rdi
+    shr rax, 12
+    mov r8, [pmm_refs]
+    cmp word [r8 + rax*2], 0xFFFF
+    je .full
+    inc word [r8 + rax*2]
+    clc
+    ret
+.full:
+    stc
+    ret
+
+; vmm_pte: rdi = virtuale -> rax = puntatore (virtuale) alla PTE da 4 KiB
+; nelle tabelle correnti, 0 se le tabelle non ci sono
+vmm_pte:
+    mov rdx, cr3
+    and rdx, ~0xFFF
+    mov ecx, 39
+    mov r9, PHYS_MASK
+.level:
+    mov rax, rdi
+    shr rax, cl
+    and eax, 511
+    mov r8, HHDM
+    add r8, rdx
+    lea r8, [r8 + rax*8]
+    cmp ecx, 12
+    je .leaf
+    mov rax, [r8]
+    test al, PTE_P
+    jz .none
+    test al, PTE_PS
+    jnz .none
+    mov rdx, rax
+    and rdx, r9
+    sub ecx, 9
+    jmp .level
+.leaf:
+    mov rax, r8
+    ret
+.none:
+    xor eax, eax
+    ret
+
+; cow_fault: rdi = indirizzo della scrittura fallita -> rax = 1 se era una
+; pagina copy-on-write (ora scrivibile: l'istruzione si ripete), 0 altrimenti
+PTE_COW equ 1 << 9              ; bit libero della PTE: "scrivibile, ma condivisa"
+cow_fault:
+    push rbx
+    push r12
+    mov r12, rdi
+    and r12, -PAGE_SIZE
+    mov rdi, r12
+    call vmm_pte
+    test rax, rax
+    jz .no
+    mov rbx, rax
+    mov rax, [rbx]
+    test al, PTE_P
+    jz .no
+    test eax, PTE_COW
+    jz .no
+    mov rdi, rax
+    mov rcx, PHYS_MASK
+    and rdi, rcx                ; frame condiviso
+    mov rcx, rdi
+    shr rcx, 12
+    mov r8, [pmm_refs]
+    cmp word [r8 + rcx*2], 0
+    jne .copy
+    and qword [rbx], ~PTE_COW   ; unico rimasto: basta renderla scrivibile
+    or qword [rbx], PTE_W
+    jmp .done
+.copy:
+    push rdi
+    call pmm_alloc
+    pop rsi
+    test rax, rax
+    jz .no                      ; memoria finita: il processo ricevera' SIGSEGV
+    mov rdx, HHDM
+    lea rdi, [rax + rdx]
+    add rsi, rdx
+    mov ecx, PAGE_SIZE / 8
+    rep movsq
+    sub rsi, PAGE_SIZE
+    sub rsi, rdx
+    push rax
+    mov rdi, rsi
+    call pmm_free               ; un proprietario in meno per il frame vecchio
+    pop rax
+    mov rcx, [rbx]
+    mov rdx, PHYS_MASK
+    not rdx
+    and rcx, rdx                ; flag (NX compreso)
+    and rcx, ~PTE_COW
+    or rcx, PTE_W
+    or rax, rcx
+    mov [rbx], rax
+.done:
+    invlpg [r12]
+    mov eax, 1
+    pop r12
+    pop rbx
+    ret
+.no:
+    xor eax, eax
+    pop r12
+    pop rbx
+    ret
 
 ; ----------------------------------------------------------------------------
 ; vmm_map: rdi = virtuale, rsi = fisico, rdx = flag (PTE_W, PTE_U...)

@@ -19,7 +19,7 @@ extern cur_task, cur_kstack_top, tty_fg_pgrp, fx_clean, child_entry
 extern task_new, task_link, do_exit, sig_reset_on_exec
 extern namei, get_user_path, file_new, file_put, copy_from_user
 extern cwd_inode, umask_val, fd_table, fd_cloexec, upath
-extern kfree
+extern kfree, vmm_pte, nx_mask
 
 PHYS_MASK   equ 0x000FFFFFFFFFF000
 PAGE_SIZE   equ 4096
@@ -363,6 +363,7 @@ load_image:
     test rax, rax
     mov rax, -ENOEXEC
     jz .fail                            ; nessun segmento caricabile
+    call protect_segments               ; W^X secondo i flag dei segmenti
 
     ; --- stack ---------------------------------------------------------------
     mov r12, STACK_TOP - STACK_SIZE
@@ -372,7 +373,8 @@ load_image:
     jz .nomem
     mov rsi, rax
     mov rdi, r12
-    mov edx, PTE_W | PTE_U
+    mov rdx, [nx_mask]                  ; stack: dati, mai codice
+    or rdx, PTE_W | PTE_U
     push rsi
     call vmm_map
     pop rdi
@@ -523,6 +525,79 @@ load_image:
     pop rbx
     ret
 
+; protect_segments: applica i permessi dei PT_LOAD alle pagine appena caricate.
+; Primo giro: tutto in sola lettura e non eseguibile. Secondo giro: W e X dove
+; un segmento li chiede (una pagina condivisa da due segmenti li prende entrambi).
+PF_X equ 1
+PF_W equ 2
+protect_segments:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    xor r15d, r15d              ; giro
+.pass:
+    xor r13d, r13d
+.ph:
+    cmp r13, [ex_phnum]
+    jae .next_pass
+    mov rbx, [ex_data]
+    add rbx, [ex_phoff]
+    imul rax, r13, 56
+    add rbx, rax
+    cmp dword [rbx], PT_LOAD
+    jne .next_ph
+    mov r12, [rbx + 16]
+    add r12, [ex_bias]
+    lea r14, [r12 + PAGE_SIZE - 1]
+    add r14, [rbx + 40]
+    and r14, -PAGE_SIZE         ; fine
+    and r12, -PAGE_SIZE         ; inizio
+.page:
+    cmp r12, r14
+    jae .next_ph
+    mov rdi, r12
+    call vmm_pte
+    test rax, rax
+    jz .next_page
+    mov rcx, [rax]
+    test r15d, r15d
+    jnz .grant
+    and rcx, ~PTE_W
+    or rcx, [nx_mask]
+    jmp .store
+.grant:
+    test dword [rbx + 4], PF_W
+    jz .x
+    or rcx, PTE_W
+.x:
+    test dword [rbx + 4], PF_X
+    jz .store
+    mov rdx, [nx_mask]
+    not rdx
+    and rcx, rdx
+.store:
+    mov [rax], rcx
+.next_page:
+    add r12, PAGE_SIZE
+    jmp .page
+.next_ph:
+    inc r13
+    jmp .ph
+.next_pass:
+    inc r15d
+    cmp r15d, 2
+    jb .pass
+    mov rax, cr3                ; permessi cambiati: svuota il TLB
+    mov cr3, rax
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 ; push_string: rsi = stringa (kernel) -> copiata sotto r15, r15 = indirizzo
 push_string:
     mov rdi, rsi
@@ -578,7 +653,7 @@ load_segment:
     jz .nomem
     mov rsi, rax
     mov rdi, r12
-    mov edx, PTE_W | PTE_U              ; TODO: rispettare R/X con NX (W^X)
+    mov edx, PTE_W | PTE_U              ; scrivibile solo durante il caricamento
     push rsi
     call vmm_map
     pop rdi
@@ -1009,6 +1084,10 @@ proc_fault:
     mov r12, sig_trap
     mov r13d, 5                         ; SIGTRAP
 .f3:
+    mov rax, [cur_task]         ; il messaggio lo scrive il kernel solo per i
+    mov rax, [rax + T_PARENT]   ; programmi lanciati dalla sua shell; sotto
+    cmp qword [rax + T_PID], 0  ; una shell vera lo fa lei, come su Linux
+    jne .end_msg
     mov rsi, [cur_task]
     add rsi, T_NAME
     call puts
@@ -1029,5 +1108,6 @@ proc_fault:
 .end:
     mov rsi, f_end
     call puts
+.end_msg:
     mov edi, r13d
     jmp do_exit

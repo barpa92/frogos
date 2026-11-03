@@ -54,6 +54,9 @@ tss_ist1:   dq 0
 TSS_SIZE equ $ - tss
 
 mxcsr_default: dd 0x1F80        ; tutte le eccezioni SSE mascherate
+global nx_mask, cpu_smep
+nx_mask:    dq 0                ; 1 << 63 se la CPU ha NX (pagine non eseguibili)
+cpu_smep:   db 0
 
 section .bss
 align 16
@@ -119,6 +122,31 @@ cpu_init:
     ldmxcsr [mxcsr_default]
 
     ; --- syscall/sysret ------------------------------------------------------
+    mov eax, 0x80000001                 ; NX: pagine non eseguibili
+    push rbx
+    cpuid
+    pop rbx
+    mov ecx, MSR_EFER
+    test edx, 1 << 20
+    jz .no_nx
+    rdmsr
+    or eax, 1 << 11                     ; EFER.NXE
+    wrmsr
+    mov rax, 1 << 63
+    mov [nx_mask], rax
+.no_nx:
+    xor ecx, ecx                        ; SMEP: il kernel non esegue mai
+    mov eax, 7                          ; codice delle pagine utente
+    push rbx
+    cpuid
+    pop rbx
+    test ebx, 1 << 7
+    jz .no_smep
+    mov rax, cr4
+    or rax, 1 << 20
+    mov cr4, rax
+    mov byte [cpu_smep], 1
+.no_smep:
     mov ecx, MSR_EFER
     rdmsr
     or eax, 1                           ; SCE

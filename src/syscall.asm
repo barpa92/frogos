@@ -18,7 +18,8 @@ extern pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap
 extern cur_kstack_top, uaccess_fixup, ticks, cur_task, timer_chan, tty_fg_pgrp
 extern do_exit, getc, kbd_avail, sleep_on, wakeup, signal_pending, signal_deliver, isr_return
 extern sys_rt_sigprocmask, sys_rt_sigreturn, sys_rt_sigsuspend, sys_pause, sys_rt_sigtimedwait
-extern pmm_usable_frames, pmm_free_frames, task_list
+extern pmm_usable_frames, pmm_free_frames, task_list, nx_mask, vmm_pte, pmm_refs
+extern epoch_now, boot_epoch
 extern proc_exit, proc_pid, proc_brk_start, proc_brk, proc_brk_mapped
 extern proc_mmap_next, rand64
 extern vfs_read, vfs_write, vfs_ioctl, vfs_mmap_file
@@ -29,7 +30,7 @@ extern sys_mkdir, sys_mkdirat, sys_rmdir, sys_unlink, sys_unlinkat
 extern sys_rename, sys_renameat, sys_renameat2, sys_link, sys_linkat
 extern sys_symlink, sys_symlinkat, sys_chdir, sys_fchdir, sys_getcwd
 extern sys_dup, sys_dup2, sys_dup3, sys_fcntl, sys_truncate, sys_ftruncate
-extern sys_chmod, sys_fchmod, sys_fchmodat, sys_umask
+extern sys_chmod, sys_fchmod, sys_fchmodat, sys_umask, sys_utimensat
 extern sys_wait4, sys_clone, sys_fork, sys_vfork, sys_kill, sys_tgkill, sys_tkill
 extern sys_getppid, sys_getpgid, sys_setpgid, sys_getpgrp, sys_setsid, sys_getsid
 extern sys_rt_sigaction, sys_execve, sys_pipe, sys_pipe2, sys_poll, sys_ppoll
@@ -67,6 +68,7 @@ user_rsp_tmp:   resq 1
 cur_sysno:      resq 1
 kbuf:           resb 512            ; appoggio per i dati copiati da/verso l'utente
 tty_buf:        resb 256
+mmap_prot:      resq 1
 tty_len:        resq 1
 tty_pos:        resq 1
 global strace_on, tty_lflag
@@ -122,7 +124,7 @@ sys_list:
     dq 6, sys_lstat
     dq 8, sys_lseek
     dq 9, sys_mmap
-    dq 10, sys_zero
+    dq 10, sys_mprotect
     dq 11, sys_munmap
     dq 12, sys_brk
     dq 13, sys_rt_sigaction
@@ -189,7 +191,7 @@ sys_list:
     dq 268, sys_fchmodat
     dq 269, sys_faccessat
     dq 273, sys_zero
-    dq 280, sys_zero
+    dq 280, sys_utimensat
     dq 292, sys_dup3
     dq 302, sys_prlimit64
     dq 316, sys_renameat2
@@ -452,8 +454,8 @@ st_noret:   db ") = ?", 10, 0
 ; Linux perche' glibc e altri programmi la leggono come tale.
 uts_sys:    db "Frog", 0
 uts_node:   db "frog", 0
-uts_rel:    db "6.1.0-frog-0.7", 0
-uts_ver:    db "#7 Frog OS 0.7", 0
+uts_rel:    db "6.1.0-frog-0.8", 0
+uts_ver:    db "#8 Frog OS 0.8", 0
 uts_mach:   db "x86_64", 0
 uts_dom:    db "(none)", 0
 align 8
@@ -981,7 +983,8 @@ sys_brk:
     jz .fail
     mov rsi, rax
     mov rdi, [proc_brk_mapped]
-    mov edx, PTE_W | PTE_U
+    mov rdx, [nx_mask]          ; heap: dati, mai codice
+    or rdx, PTE_W | PTE_U
     push rsi
     call vmm_map
     pop rdi
@@ -1030,6 +1033,7 @@ sys_mmap:
     push r15
     xor r14d, r14d              ; inode da copiare (0 = memoria anonima)
     mov r15, r9                 ; offset nel file
+    mov [mmap_prot], rdx
     test ecx, MAP_ANONYMOUS
     jnz .anon
     test r15, PAGE_SIZE - 1
@@ -1081,7 +1085,7 @@ sys_mmap:
     jz .undo
     mov rsi, rax
     lea rdi, [rbx + r12]
-    mov edx, PTE_W | PTE_U
+    mov edx, PTE_W | PTE_U      ; i permessi veri li mette apply_prot
     push rsi
     call vmm_map
     pop rdi
@@ -1104,6 +1108,10 @@ sys_mmap:
     add rsi, r15
     rep movsb
 .done:
+    mov rdi, rbx                ; ora i permessi chiesti (PROT_*)
+    mov rsi, r13
+    mov rdx, [mmap_prot]
+    call apply_prot
     mov rax, rbx
     jmp .out
 .undo_free:
@@ -1126,6 +1134,86 @@ sys_mmap:
     ret
 .inval:
     mov rax, -EINVAL
+    ret
+
+; mprotect(addr, len, prot)
+sys_mprotect:
+    test rdi, PAGE_SIZE - 1
+    jnz .inval
+    push rdi
+    push rdx
+    lea rsi, [rsi + PAGE_SIZE - 1]
+    and rsi, -PAGE_SIZE
+    push rsi
+    call user_range
+    pop rsi
+    pop rdx
+    pop rdi
+    jc .nomem
+    call apply_prot
+    xor eax, eax
+    ret
+.inval:
+    mov rax, -EINVAL
+    ret
+.nomem:
+    mov rax, -ENOMEM
+    ret
+
+; apply_prot: rdi = inizio (pagina), rsi = lunghezza, rdx = PROT_* sulle
+; pagine presenti. PROT_NONE toglie il bit U (nessun accesso dal ring 3).
+; Una pagina condivisa dal copy-on-write non diventa mai W: diventa COW.
+apply_prot:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    lea r13, [rdi + rsi]
+    mov ebx, edx
+.page:
+    cmp r12, r13
+    jae .out
+    mov rdi, r12
+    call vmm_pte
+    test rax, rax
+    jz .next
+    mov rcx, [rax]
+    test cl, 1
+    jz .next
+    and rcx, ~(PTE_W | PTE_U | (1 << 9))
+    mov rdx, [nx_mask]
+    not rdx
+    and rcx, rdx
+    test ebx, ebx
+    jz .store                   ; PROT_NONE
+    or rcx, PTE_U
+    test ebx, 4                 ; PROT_EXEC
+    jnz .w
+    or rcx, [nx_mask]
+.w:
+    test ebx, 2                 ; PROT_WRITE
+    jz .store
+    mov rdx, rcx                ; frame condiviso? allora COW, non W
+    mov r8, 0x000FFFFFFFFFF000
+    and rdx, r8
+    shr rdx, 12
+    mov r8, [pmm_refs]
+    cmp word [r8 + rdx*2], 0
+    jne .cow
+    or rcx, PTE_W
+    jmp .store
+.cow:
+    or rcx, 1 << 9
+.store:
+    mov [rax], rcx
+    invlpg [r12]
+.next:
+    add r12, PAGE_SIZE
+    jmp .page
+.out:
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 ; munmap(addr, len)
@@ -1500,9 +1588,28 @@ split_ticks:
     div rcx
     ret
 
+; orologi "realtime" (0, 5 COARSE, 8 ALARM, 11 TAI): ora Unix dall'RTC;
+; tutti gli altri (MONOTONIC, BOOTTIME...): tempo dall'avvio
+is_realtime:                    ; edi = orologio -> ZF = 1 se realtime
+    cmp edi, 0
+    je .r
+    cmp edi, 5
+    je .r
+    cmp edi, 8
+    je .r
+    cmp edi, 11
+.r:
+    ret
+
 sys_clock_gettime:
     push rsi
+    call is_realtime
+    jne .mono
+    call epoch_now
+    jmp .have
+.mono:
     call split_ticks
+.have:
     mov [kbuf], rax
     imul rdx, rdx, 10000000
     mov [kbuf + 8], rdx
@@ -1515,7 +1622,7 @@ sys_gettimeofday:
     test rdi, rdi
     jz .ok
     push rdi
-    call split_ticks
+    call epoch_now
     mov [kbuf], rax
     imul rdx, rdx, 10000
     mov [kbuf + 8], rdx
@@ -1529,7 +1636,7 @@ sys_gettimeofday:
 
 sys_time:
     push rdi
-    call split_ticks
+    call epoch_now
     pop rdi
     test rdi, rdi
     jz .out
@@ -1549,10 +1656,15 @@ sys_time:
 ; clock_nanosleep(clock, flags, req, rem): glibc implementa nanosleep() con
 ; questa. Tutti gli orologi contano dall'avvio; TIMER_ABSTIME = tempo assoluto.
 sys_clock_nanosleep:
+    xor r9d, r9d                ; assoluto: non si somma il tempo attuale...
+    call is_realtime
+    jne .mono
+    mov r9, [boot_epoch]        ; ...ma l'ora Unix va riportata ai tick
+    imul r9, r9, -100
+.mono:
     mov rdi, rdx
     test esi, 1
     jz sys_nanosleep
-    xor r9d, r9d                ; assoluto: non si somma il tempo attuale
     jmp sleep_req
 
 ; nanosleep(req, rem)

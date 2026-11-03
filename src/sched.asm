@@ -14,7 +14,7 @@ bits 64
 %include "vfs.inc"
 %include "task.inc"
 
-extern kmalloc, kfree, pmm_alloc, pmm_alloc_zero, pmm_free, file_put, inode_put
+extern kmalloc, kfree, pmm_alloc, pmm_alloc_zero, pmm_free, file_put, inode_put, pmm_share
 extern copy_to_user, copy_from_user, putc, puts
 extern proc_cr3, proc_pid, proc_brk_start, proc_brk, proc_brk_mapped, proc_mmap_next
 extern cwd_inode, umask_val, fd_table, fd_cloexec, kernel_cr3
@@ -879,17 +879,23 @@ copy_table:
     push rdx
     cmp r12d, 1
     jne .down
-    call pmm_alloc              ; pagina utente: copia dei 4 KiB
+    ; pagina utente: condivisa, non copiata (copy-on-write). Se era
+    ; scrivibile lo diventa solo "logicamente" (bit COW), in entrambi i
+    ; processi: la prima scrittura fara' la copia (cow_fault).
+    mov rdi, PHYS_MASK
+    and rdi, rdx
+    push rdi
+    call pmm_share
+    pop rax
     pop rdx
-    test rax, rax
-    jz .fail
-    mov rsi, PHYS_MASK
-    and rsi, rdx
-    mov rcx, HHDM
-    add rsi, rcx
-    lea rdi, [rax + rcx]
-    mov ecx, 512
-    rep movsq
+    jc .fail                    ; troppi proprietari: caso estremo
+    test dl, 2                  ; PTE_W
+    jz .store
+    and rdx, ~2
+    or rdx, 1 << 9              ; PTE_COW
+    mov rcx, HHDM               ; anche nel padre
+    add rcx, rbx
+    mov [rcx + r14*8], rdx
     jmp .store
 .down:
     mov rdi, PHYS_MASK
@@ -987,6 +993,8 @@ sys_clone:
     test rax, rax
     jz .nomem_task
     mov [rbx + T_CR3], rax
+    mov rax, cr3                ; il padre ha perso i permessi di scrittura:
+    mov cr3, rax                ; svuota il TLB
     xor ecx, ecx                ; i file aperti ora sono condivisi
 .fd:
     mov rax, [rbx + T_FDS + rcx*8]

@@ -7,7 +7,7 @@ bits 64
 
 extern putc, puts, put_hex, put_dec, set_color, proc_fault
 extern wakeup, preempt, check_kill, timer_chan, poll_chan, signal_deliver
-extern cur_task, in_idle, cpu_user, cpu_sys, cpu_idle
+extern cur_task, in_idle, cpu_user, cpu_sys, cpu_idle, cow_fault
 
 KERNEL_CS   equ 0x08
 PIC1_CMD    equ 0x20
@@ -227,6 +227,24 @@ isr_dispatch:
     ret
 
 .exception:
+    cmp rax, 14                 ; scrittura su una pagina copy-on-write?
+    jne .not_cow                ; (dal programma o dal kernel che scrive
+    mov rcx, [rbx + F_ERR]      ;  nella sua memoria, es. un frame di segnale)
+    and ecx, 3
+    cmp ecx, 3                  ; presente + scrittura
+    jne .not_cow
+    mov rdi, cr2
+    mov rcx, 0x0000800000000000
+    cmp rdi, rcx
+    jae .not_cow
+    call cow_fault
+    test rax, rax
+    jz .cow_failed
+    pop rbx
+    ret                         ; si ripete l'istruzione
+.cow_failed:
+    mov rax, [rbx + F_VEC]
+.not_cow:
     test byte [rbx + F_CS], 3   ; dal ring 3? muore solo il processo
     jz .kernel_exc
     mov rdi, rbx

@@ -175,7 +175,7 @@ def main():
 
     cmd(vm, "help", "crash")
     cmd(vm, "echo ciao rana", "ciao rana")
-    cmd(vm, "uname -a", "6.1.0-frog-0.7")
+    cmd(vm, "uname -a", "6.1.0-frog-0.8")
     cmd(vm, "mem", "RAM utilizzabile: 127 MiB")
     heap_boot = heap_used(vm)              # l'albero del filesystem vive nell'heap
     cmd(vm, "memtest", "memtest: OK", 30)
@@ -407,6 +407,34 @@ def main():
         check("processi senza perdite", heap1 == heap0,
               f"-> heap del kernel {heap0} byte prima e {heap1} dopo ~130 processi")
         vm.kill()
+
+    # --- memoria: copy-on-write, W^X, mprotect; ora reale ---
+    print("\n--- protezione della memoria e ora ---")
+    vm = VM()
+    vm.read_until("frog# ", 10)
+    linux = subprocess.run(["build/rootfs/bin/memprot"], capture_output=True, timeout=20).stdout.decode()
+    vm.send("memprot")
+    out, _ = vm.read_until("frog# ", 30)
+    frog = "\n".join(l for l in out.replace("\r\n", "\n").split("\n")[1:-1]
+                     if not l.startswith("memprot: Segmentation fault"))
+    check("memprot: identico a Linux", frog.strip() == linux.strip(),
+          f"-> {linux.count(' ok')} ok e {linux.count('SIGSEGV')} SIGSEGV attesi (COW, W^X, mprotect)")
+    if frog.strip() != linux.strip():
+        for l in difflib.unified_diff(linux.splitlines(), frog.splitlines(), lineterm=""):
+            print("   ", l)
+    used0 = free_used(vm)
+    vm.send("memprot")
+    vm.read_until("frog# ", 30)
+    check("copy-on-write senza perdite", free_used(vm) == used0, f"-> {used0} KiB prima e dopo")
+    if os.path.exists("build/rootfs/bin/busybox"):
+        vm.send("busybox date -u +%s")
+        out, _ = vm.read_until("frog# ", 10)
+        try:
+            t = int(out.split("\r\n")[1])
+        except (ValueError, IndexError):
+            t = 0
+        check("ora reale (RTC)", abs(t - time.time()) < 120, f"-> {t} contro {int(time.time())} dell'host")
+    vm.kill()
 
     # --- avvio normale: /sbin/init (BusyBox) come processo 1, /proc ---
     if os.path.exists("build/rootfs/bin/busybox"):

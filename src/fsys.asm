@@ -29,7 +29,7 @@ global sys_mkdir, sys_mkdirat, sys_rmdir, sys_unlink, sys_unlinkat
 global sys_rename, sys_renameat, sys_renameat2, sys_link, sys_linkat
 global sys_symlink, sys_symlinkat, sys_chdir, sys_fchdir, sys_getcwd
 global sys_dup, sys_dup2, sys_dup3, sys_fcntl, sys_truncate, sys_ftruncate
-global sys_chmod, sys_fchmod, sys_fchmodat, sys_umask
+global sys_chmod, sys_fchmod, sys_fchmodat, sys_umask, sys_utimensat
 
 ret_ebadf:
     mov rax, -EBADF
@@ -1576,4 +1576,58 @@ vfs_mmap_file:
     ret
 .nodev:
     mov rax, -ENODEV
+    ret
+
+; utimensat(dirfd, path, times, flags): cambia l'ora di modifica. Con path
+; NULL agisce sul dirfd (futimens). Il file deve esistere: touch ci conta.
+UTIME_NOW  equ (1 << 30) - 1
+UTIME_OMIT equ (1 << 30) - 2
+extern resolve_path
+sys_utimensat:
+    push rbx
+    push r12
+    mov r12, rdx                ; times (o NULL = adesso)
+    mov ebx, ecx
+    test rsi, rsi
+    jnz .path
+    call at_start
+    IFERR .out
+    jmp .have
+.path:
+    mov edx, NF_FOLLOW
+    test ebx, AT_SYMLINK_NOFOLLOW
+    jz .r
+    xor edx, edx
+.r:
+    mov rcx, upath
+    call resolve_path
+    IFERR .out
+.have:
+    mov rbx, rax
+    test r12, r12
+    jz .now
+    sub rsp, 32
+    mov rdi, rsp
+    mov rsi, r12
+    mov edx, 32
+    call copy_from_user
+    mov rcx, [rsp + 16]         ; times[1] = modifica
+    mov rdx, [rsp + 24]
+    add rsp, 32
+    test rax, rax
+    jnz .out
+    cmp rdx, UTIME_OMIT
+    je .ok
+    cmp rdx, UTIME_NOW
+    je .now
+    mov [rbx + I_MTIME], rcx
+    jmp .ok
+.now:
+    call now_sec
+    mov [rbx + I_MTIME], rax
+.ok:
+    xor eax, eax
+.out:
+    pop r12
+    pop rbx
     ret

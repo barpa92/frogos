@@ -13,7 +13,7 @@
 bits 64
 %include "vfs.inc"
 
-extern kmalloc, kfree, putc, puts, put_dec, put_dec_w, ticks
+extern kmalloc, kfree, putc, puts, put_dec, put_dec_w, ticks, boot_epoch
 extern cpio_entry, skip_root, initrd_phys, pipe_release, proc_init, proc_self_target
 
 ; ----------------------------------------------------------------------------
@@ -80,11 +80,12 @@ global exec_lookup
 global cmd_ls, cmd_cat, cmd_cd, cmd_pwd, print_errmsg
 
 ; now_sec: rax = secondi (dall'avvio, finche' non c'e' l'RTC)
-now_sec:
+now_sec:                        ; ora Unix: tempi di modifica dei file
     mov rax, [ticks]
     xor edx, edx
     mov ecx, 100
     div rcx
+    add rax, [boot_epoch]
     ret
 
 ; strlen: rdi -> rax. Non tocca altri registri.

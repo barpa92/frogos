@@ -137,7 +137,7 @@ mb_magic:       dq 0
 
 ; ----------------------------------------------------------------------------
 section .text
-extern cpu_init, console_init, mem_init, idt_init, kbd_init, syscall_init, vfs_init, sched_init, shell_main
+extern rtc_init, cpu_init, console_init, mem_init, idt_init, kbd_init, syscall_init, vfs_init, sched_init, shell_main
 
 higher_half:
     mov rsp, stack_top
@@ -162,6 +162,7 @@ higher_half:
     call console_init
     call idt_init               ; prima le eccezioni: un errore dopo e' leggibile
     call mem_init
+    call rtc_init               ; ora reale dall'orologio CMOS
     call syscall_init
     call vfs_init               ; l'initramfs diventa un filesystem in RAM
     call sched_init             ; la shell del kernel diventa il task 0
