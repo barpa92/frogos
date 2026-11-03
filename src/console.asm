@@ -5,7 +5,7 @@
 ; =============================================================================
 bits 64
 
-VGA         equ 0xB8000
+VGA         equ 0xFFFF8000000B8000    ; 0xB8000 visto dalla mappa diretta
 VGA_COLS    equ 80
 VGA_ROWS    equ 25
 COM1        equ 0x3F8
@@ -20,7 +20,7 @@ section .bss
 numbuf:     resb 32
 
 section .text
-global console_init, putc, puts, put_dec, put_hex, cls, set_color
+global console_init, putc, puts, put_dec, put_dec_w, put_hex, cls, set_color
 
 ; ----------------------------------------------------------------------------
 console_init:
@@ -94,7 +94,8 @@ putc:
     imul rbx, VGA_COLS
     add rbx, [cur_x]
     mov ah, [color]
-    mov [VGA + rbx*2], ax
+    mov rdx, VGA
+    mov [rdx + rbx*2], ax
     inc qword [cur_x]
     cmp qword [cur_x], VGA_COLS
     jb .done
@@ -215,6 +216,34 @@ put_dec:
     mov [rsi], dl
     test rax, rax
     jnz .digit
+    jmp puts
+
+; ----------------------------------------------------------------------------
+; put_dec_w: rdi = numero, esi = larghezza minima (allineato a destra)
+put_dec_w:
+    mov r8d, esi
+    mov rax, rdi
+    lea rsi, [numbuf + 31]
+    mov byte [rsi], 0
+    mov rcx, 10
+.digit:
+    xor edx, edx
+    div rcx
+    add dl, '0'
+    dec rsi
+    mov [rsi], dl
+    test rax, rax
+    jnz .digit
+    lea rax, [numbuf + 31]
+    sub rax, rsi                ; cifre scritte
+    sub r8, rax
+    jle .print
+.pad:
+    dec rsi
+    mov byte [rsi], ' '
+    dec r8
+    jnz .pad
+.print:
     jmp puts
 
 ; ----------------------------------------------------------------------------

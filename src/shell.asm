@@ -6,7 +6,7 @@
 bits 64
 
 extern putc, puts, put_dec, put_hex, cls, set_color, getc
-extern mb_info_ptr, ticks
+extern ticks, cmd_mem, cmd_free, cmd_memtest
 
 LINE_MAX equ 256
 
@@ -17,7 +17,7 @@ cpubuf:     resb 64
 section .rodata
 banner:
     db 10
-    db "   _  _     Frog OS 0.2 - x86_64", 10
+    db "   _  _     Frog OS 0.3 - x86_64", 10
     db "  (o)(o)    kernel Unix-like in assembly", 10
     db " (  __  )   compatibile (presto) con l'ABI Linux", 10
     db "  `----'    scrivi 'help' per i comandi", 10, 10, 0
@@ -31,7 +31,9 @@ help_text:
     db "  echo TESTO    stampa TESTO", 10
     db "  clear         pulisce lo schermo", 10
     db "  uname [-a]    informazioni sul sistema", 10
-    db "  mem           memoria rilevata", 10
+    db "  mem           mappa della memoria fisica", 10
+    db "  free          memoria usata e libera", 10
+    db "  memtest       verifica allocatore e heap", 10
     db "  cpu           informazioni sulla CPU", 10
     db "  uptime        tempo dall'avvio", 10
     db "  sleep N       attende N secondi", 10
@@ -41,12 +43,7 @@ help_text:
     db "  halt          spegne la macchina", 10, 0
 
 uname_s:    db "Frog", 10, 0
-uname_a:    db "Frog frog 0.2.0 #2 SMP x86_64 Frog", 10, 0
-mem_kb1:    db "Memoria bassa: ", 0
-mem_kb2:    db " KiB, memoria alta: ", 0
-mem_kb3:    db " KiB (totale ~", 0
-mem_mb:     db " MiB)", 10, 0
-mem_na:     db "Il bootloader non ha fornito informazioni sulla memoria.", 10, 0
+uname_a:    db "Frog frog 0.3.0 #3 SMP x86_64 Frog", 10, 0
 cpu_vendor: db "Produttore: ", 0
 cpu_brand:  db "Modello:    ", 0
 halt_msg:   db "Sistema arrestato. Ciao!", 10, 0
@@ -57,6 +54,8 @@ s_echo:     db "echo", 0
 s_clear:    db "clear", 0
 s_uname:    db "uname", 0
 s_mem:      db "mem", 0
+s_free:     db "free", 0
+s_memtest:  db "memtest", 0
 s_cpu:      db "cpu", 0
 s_reboot:   db "reboot", 0
 s_halt:     db "halt", 0
@@ -69,7 +68,7 @@ up_sec:     db " secondi (", 0
 up_ticks:   db " tick del timer a 100 Hz)", 10, 0
 sleep_usage: db "uso: sleep N  (secondi, 1-3600)", 10, 0
 int3_after: db "...e la shell e' ancora viva.", 10, 0
-crash_msg:  db "Leggo l'indirizzo 0x40000000 (oltre il primo GiB mappato)...", 10, 0
+crash_msg:  db "Leggo l'indirizzo 0x40000000 (meta' bassa: dei processi, vuota)...", 10, 0
 
 align 8
 cmd_table:
@@ -78,6 +77,8 @@ cmd_table:
     dq s_clear,  cmd_clear
     dq s_uname,  cmd_uname
     dq s_mem,    cmd_mem
+    dq s_free,   cmd_free
+    dq s_memtest, cmd_memtest
     dq s_cpu,    cmd_cpu
     dq s_reboot, cmd_reboot
     dq s_halt,   cmd_halt
@@ -247,37 +248,6 @@ cmd_uname:
 .all:
     mov rsi, uname_a
     jmp puts
-
-cmd_mem:
-    push rbx
-    mov ebx, [mb_info_ptr]
-    test ebx, ebx
-    jz .na
-    test dword [rbx], 1         ; flag 0: mem_lower/mem_upper validi
-    jz .na
-    mov rsi, mem_kb1
-    call puts
-    mov edi, [rbx + 4]
-    call put_dec
-    mov rsi, mem_kb2
-    call puts
-    mov edi, [rbx + 8]
-    call put_dec
-    mov rsi, mem_kb3
-    call puts
-    mov edi, [rbx + 8]
-    add rdi, 1024
-    shr rdi, 10
-    call put_dec
-    mov rsi, mem_mb
-    call puts
-    pop rbx
-    ret
-.na:
-    mov rsi, mem_na
-    call puts
-    pop rbx
-    ret
 
 cmd_cpu:
     push rbx

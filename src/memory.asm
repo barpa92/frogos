@@ -1,0 +1,1000 @@
+; =============================================================================
+;  Frog OS - memory.asm
+;  Gestione della memoria:
+;    - mappa fisica ricevuta dal bootloader (copiata subito: il bootloader la
+;      lascia in RAM che poi diventa libera)
+;    - allocatore di frame fisici da 4 KiB a bitmap (1 bit per frame)
+;    - mappa diretta di tutta la RAM a HHDM (0xFFFF800000000000)
+;    - vmm_map: mappa una pagina da 4 KiB creando le tabelle mancanti
+;    - heap del kernel (kmalloc/kfree) a 0xFFFFC00000000000, first-fit con
+;      unione dei blocchi liberi adiacenti
+; =============================================================================
+bits 64
+
+extern mb_info_ptr, _kernel_end
+extern putc, puts, put_dec, put_dec_w, put_hex
+
+HHDM        equ 0xFFFF800000000000
+KERNEL_VMA  equ 0xFFFFFFFF80000000
+HEAP_BASE   equ 0xFFFFC00000000000
+HEAP_MAX    equ 0x40000000              ; 1 GiB di spazio virtuale per l'heap
+PAGE_SIZE   equ 4096
+PHYS_MASK   equ 0x000FFFFFFFFFF000
+MAX_PHYS    equ 0x8000000000            ; 512 GiB: quanto copre un PDPT della mappa diretta
+MAX_MMAP    equ 32
+
+PTE_P       equ 1
+PTE_W       equ 2
+PTE_U       equ 4
+PTE_PS      equ 0x80
+
+HDR         equ 16                      ; header di un blocco dell'heap
+MAGIC_FREE  equ 0x4545524647_4F5246     ; "FROGFREE"
+MAGIC_USED  equ 0x4445535547_4F5246     ; "FROGUSED"
+
+; ----------------------------------------------------------------------------
+section .bss
+global mmap_table, mmap_count
+global pmm_total_frames, pmm_usable_frames, pmm_free_frames, pmm_reserved_frames
+global heap_in_use
+mmap_table:         resq 3 * MAX_MMAP   ; base, lunghezza, tipo
+mmap_count:         resq 1
+pmm_bitmap:         resq 1              ; indirizzo virtuale della bitmap
+pmm_bitmap_qwords:  resq 1
+pmm_total_frames:   resq 1              ; frame coperti dalla bitmap (fino al max fisico)
+pmm_usable_frames:  resq 1              ; frame di RAM utilizzabile
+pmm_free_frames:    resq 1
+pmm_reserved_frames: resq 1             ; kernel, bitmap, primo MiB
+pmm_hint:           resq 1              ; nessun bit libero prima di questa qword
+heap_brk:           resq 1              ; fine dell'ultimo blocco
+heap_mapped:        resq 1              ; fine della zona già mappata
+heap_in_use:        resq 1              ; byte in blocchi allocati (header compresi)
+mt_ptrs:            resq 1              ; usato da memtest
+
+section .rodata
+msg_no_mmap:    db "Frog: il bootloader non ha fornito la mappa della memoria.", 10, 0
+msg_dfree:      db "pmm_free: frame non allocato ", 0
+msg_badfree:    db "kfree: puntatore non valido ", 0
+msg_corrupt:    db 10, "*** PANICO: heap del kernel corrotto al blocco ", 0
+msg_nl:         db 10, 0
+
+; ============================================================================
+section .text
+global mem_init, pmm_alloc, pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap, kmalloc, kfree
+
+; ----------------------------------------------------------------------------
+mem_init:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+
+    ; --- 1. copia la mappa della memoria -------------------------------------
+    mov rbx, [mb_info_ptr]
+    test dword [rbx], 1 << 6
+    jz .no_mmap
+    mov rax, HHDM
+    mov r12d, [rbx + 48]        ; mmap_addr (fisico)
+    add r12, rax
+    mov r13d, [rbx + 44]        ; mmap_length
+    add r13, r12
+    xor r14d, r14d              ; voci copiate
+    xor r15d, r15d              ; fine della RAM utilizzabile più alta
+.entry:
+    cmp r12, r13
+    jae .copied
+    cmp r14, MAX_MMAP
+    jae .copied
+    mov rax, [r12 + 4]          ; base
+    mov rcx, [r12 + 12]         ; lunghezza
+    mov edx, [r12 + 20]         ; tipo
+    imul r8, r14, 24
+    mov [mmap_table + r8], rax
+    mov [mmap_table + r8 + 8], rcx
+    mov [mmap_table + r8 + 16], rdx
+    inc r14
+    cmp edx, 1
+    jne .next_entry
+    add rax, rcx
+    cmp rax, r15
+    jbe .next_entry
+    mov r15, rax
+.next_entry:
+    mov eax, [r12]              ; size non include se stesso
+    lea r12, [r12 + rax + 4]
+    jmp .entry
+.copied:
+    mov [mmap_count], r14
+    mov qword [mb_info_ptr], 0  ; da qui in poi quella memoria non è più sua
+
+    ; --- 2. bitmap: subito dopo il kernel, tutta a 1 (= occupato) ------------
+    mov rax, MAX_PHYS
+    cmp r15, rax
+    jbe .cap_ok
+    mov r15, rax
+.cap_ok:
+    shr r15, 12
+    mov [pmm_total_frames], r15
+    lea rcx, [r15 + 63]
+    shr rcx, 6
+    mov [pmm_bitmap_qwords], rcx
+    mov rdi, _kernel_end
+    mov [pmm_bitmap], rdi
+    mov rax, -1
+    rep stosq
+    mov r13, rdi                ; fine della bitmap (virtuale)
+
+    ; --- 3. libera i frame delle zone di RAM (tipo 1) ------------------------
+    xor r14d, r14d
+.free_loop:
+    cmp r14, [mmap_count]
+    jae .reserve
+    imul r8, r14, 24
+    cmp qword [mmap_table + r8 + 16], 1
+    jne .free_next
+    mov rdi, [mmap_table + r8]
+    mov rsi, [mmap_table + r8 + 8]
+    add rsi, rdi
+    call pmm_range_free
+.free_next:
+    inc r14
+    jmp .free_loop
+
+    ; --- 4. riserva [0, fine bitmap): primo MiB, kernel, bitmap --------------
+.reserve:
+    mov rax, [pmm_free_frames]
+    mov [pmm_reserved_frames], rax
+    xor edi, edi
+    mov rsi, KERNEL_VMA
+    sub r13, rsi                ; fine della bitmap in fisico
+    mov rsi, r13
+    call pmm_range_used
+    mov rax, [pmm_reserved_frames]
+    sub rax, [pmm_free_frames]
+    mov [pmm_reserved_frames], rax
+
+    ; --- 5. mappa diretta oltre il primo GiB, 6. heap ------------------------
+    call hhdm_extend
+    call heap_init
+
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+.no_mmap:
+    mov rsi, msg_no_mmap
+    call puts
+.hang:
+    cli
+    hlt
+    jmp .hang
+
+; ----------------------------------------------------------------------------
+; pmm_range_free: rdi = inizio, rsi = fine (byte fisici). Solo frame interi.
+pmm_range_free:
+    add rdi, PAGE_SIZE - 1
+    shr rdi, 12
+    shr rsi, 12
+    cmp rsi, [pmm_total_frames]
+    jbe .ok
+    mov rsi, [pmm_total_frames]
+.ok:
+    mov r8, [pmm_bitmap]
+.loop:
+    cmp rdi, rsi
+    jae .done
+    btr [r8], rdi               ; bitstring: rdi può superare i 64 bit
+    jnc .skip                   ; era già libero (zone sovrapposte)
+    inc qword [pmm_usable_frames]
+    inc qword [pmm_free_frames]
+.skip:
+    inc rdi
+    jmp .loop
+.done:
+    ret
+
+; pmm_range_used: rdi = inizio, rsi = fine. Include i frame parziali.
+pmm_range_used:
+    shr rdi, 12
+    add rsi, PAGE_SIZE - 1
+    shr rsi, 12
+    cmp rsi, [pmm_total_frames]
+    jbe .ok
+    mov rsi, [pmm_total_frames]
+.ok:
+    mov r8, [pmm_bitmap]
+.loop:
+    cmp rdi, rsi
+    jae .done
+    bts [r8], rdi
+    jc .skip
+    dec qword [pmm_free_frames]
+.skip:
+    inc rdi
+    jmp .loop
+.done:
+    ret
+
+; ----------------------------------------------------------------------------
+; pmm_alloc: rax = indirizzo fisico di un frame libero, 0 se la RAM è finita.
+; Il frame 0 è sempre riservato, quindi 0 non è mai un risultato valido.
+pmm_alloc:
+    mov r8, [pmm_bitmap]
+    mov rcx, [pmm_hint]
+    mov rdx, [pmm_bitmap_qwords]
+.scan:
+    cmp rcx, rdx
+    jae .none
+    mov rax, [r8 + rcx*8]
+    not rax                     ; bit a 1 = frame libero
+    test rax, rax
+    jnz .found
+    inc rcx
+    jmp .scan
+.found:
+    mov [pmm_hint], rcx
+    bsf rax, rax
+    shl rcx, 6
+    add rax, rcx
+    bts [r8], rax
+    dec qword [pmm_free_frames]
+    shl rax, 12
+    ret
+.none:
+    mov [pmm_hint], rcx
+    xor eax, eax
+    ret
+
+; pmm_alloc_zero: come pmm_alloc, ma il frame è azzerato
+pmm_alloc_zero:
+    call pmm_alloc
+    test rax, rax
+    jz .out
+    push rax
+    mov rdi, HHDM
+    add rdi, rax
+    xor eax, eax
+    mov ecx, PAGE_SIZE / 8
+    rep stosq
+    pop rax
+.out:
+    ret
+
+; pmm_free: rdi = indirizzo fisico del frame
+pmm_free:
+    mov rax, rdi
+    shr rax, 12
+    cmp rax, [pmm_total_frames]
+    jae .bad
+    mov r8, [pmm_bitmap]
+    btr [r8], rax
+    jnc .bad
+    inc qword [pmm_free_frames]
+    shr rax, 6
+    cmp rax, [pmm_hint]
+    jae .done
+    mov [pmm_hint], rax
+.done:
+    ret
+.bad:
+    push rdi
+    mov rsi, msg_dfree
+    call puts
+    pop rdi
+    call put_hex
+    mov rsi, msg_nl
+    jmp puts
+
+; ----------------------------------------------------------------------------
+; vmm_map: rdi = virtuale, rsi = fisico, rdx = flag (PTE_W, PTE_U...)
+; Mappa una pagina da 4 KiB nelle tabelle correnti. rax = 0 ok, -1 errore.
+vmm_map:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rdi
+    mov r13, rsi
+    mov r14, rdx
+    mov rbx, cr3
+    and rbx, ~0xFFF
+    mov ecx, 39                 ; PML4 -> PDPT -> PD -> PT
+.level:
+    mov rax, r12
+    shr rax, cl
+    and eax, 511
+    mov r8, HHDM
+    add r8, rbx
+    lea r8, [r8 + rax*8]        ; voce nella tabella di questo livello
+    mov rax, [r8]
+    test al, PTE_P
+    jnz .present
+    push rcx
+    push r8
+    call pmm_alloc_zero
+    pop r8
+    pop rcx
+    test rax, rax
+    jz .fail
+    or rax, PTE_P | PTE_W
+    mov [r8], rax
+.present:
+    test al, PTE_PS             ; pagina grande: qui non si può scendere
+    jnz .fail
+    mov rdx, r14
+    and edx, PTE_U              ; una pagina utente richiede U anche sopra
+    or [r8], rdx
+    mov rbx, rax
+    mov rax, PHYS_MASK
+    and rbx, rax
+    sub ecx, 9
+    cmp ecx, 12
+    jne .level
+
+    mov rax, r12
+    shr rax, 12
+    and eax, 511
+    mov r8, HHDM
+    add r8, rbx
+    mov rdx, r13
+    or rdx, r14
+    or rdx, PTE_P
+    mov [r8 + rax*8], rdx
+    invlpg [r12]
+    xor eax, eax
+    jmp .out
+.fail:
+    mov rax, -1
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; hhdm_extend: la mappa diretta copre già il primo GiB (dal boot); qui si
+; aggiunge un PD con pagine da 2 MiB per ogni GiB successivo fino alla RAM
+; più alta. Le tabelle arrivano dal pmm, che parte dal basso: stanno quindi
+; nel primo GiB, già raggiungibile.
+hhdm_extend:
+    push rbx
+    push r12
+    mov rax, cr3
+    and rax, ~0xFFF
+    mov rdx, HHDM
+    mov rbx, [rax + rdx + 256*8]
+    mov rax, PHYS_MASK
+    and rbx, rax
+    add rbx, rdx                ; rbx = PDPT della mappa diretta (virtuale)
+    mov r12d, 1
+.gib:
+    mov rax, [pmm_total_frames]
+    add rax, (1 << 18) - 1      ; frame in un GiB = 2^18
+    shr rax, 18
+    cmp r12, rax
+    jae .done
+    call pmm_alloc_zero
+    test rax, rax
+    jz .done
+    mov rdi, HHDM
+    add rdi, rax
+    mov rdx, r12
+    shl rdx, 30
+    or rdx, PTE_P | PTE_W | PTE_PS
+    mov ecx, 512
+.fill:
+    mov [rdi], rdx
+    add rdi, 8
+    add rdx, 1 << 21
+    loop .fill
+    or rax, PTE_P | PTE_W
+    mov [rbx + r12*8], rax
+    inc r12
+    jmp .gib
+.done:
+    mov rax, cr3
+    mov cr3, rax
+    pop r12
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
+heap_init:
+    mov rax, HEAP_BASE
+    mov [heap_brk], rax
+    mov [heap_mapped], rax
+    mov qword [heap_in_use], 0
+    ret
+
+; kmalloc: rdi = byte richiesti -> rax = puntatore (allineato a 16) o 0
+kmalloc:
+    test rdi, rdi
+    jz .fail
+    cmp rdi, HEAP_MAX
+    ja .fail
+    add rdi, HDR + 15
+    and rdi, -16                ; rdi = dimensione del blocco
+    mov rsi, HEAP_BASE
+    xor r10d, r10d              ; blocco libero finale, se c'è
+.walk:
+    cmp rsi, [heap_brk]
+    jae .grow
+    mov rax, [rsi + 8]
+    mov r9, MAGIC_USED
+    cmp rax, r9
+    je .next
+    mov r9, MAGIC_FREE
+    cmp rax, r9
+    jne .corrupt
+.coalesce:                      ; unisci i liberi che seguono
+    mov r8, rsi
+    add r8, [rsi]
+    cmp r8, [heap_brk]
+    jae .fit
+    cmp [r8 + 8], r9
+    jne .fit
+    mov rax, [r8]
+    add [rsi], rax
+    mov qword [r8 + 8], 0
+    jmp .coalesce
+.fit:
+    mov rax, [rsi]
+    cmp rax, rdi
+    jae .take
+    lea r8, [rsi + rax]
+    cmp r8, [heap_brk]
+    jne .next
+    mov r10, rsi                ; libero ma piccolo, ed è l'ultimo
+.next:
+    add rsi, [rsi]
+    jmp .walk
+
+.take:
+    mov rcx, rax
+    sub rcx, rdi
+    cmp rcx, 32
+    jb .mark
+    mov [rsi], rdi              ; dividi: il resto torna libero
+    lea r8, [rsi + rdi]
+    mov [r8], rcx
+    mov r9, MAGIC_FREE
+    mov [r8 + 8], r9
+.mark:
+    mov r9, MAGIC_USED
+    mov [rsi + 8], r9
+    mov rax, [rsi]
+    add [heap_in_use], rax
+    lea rax, [rsi + HDR]
+    ret
+
+.grow:
+    test r10, r10               ; riusa il blocco libero in coda, se c'è
+    jz .append
+    mov rsi, r10
+.append:
+    lea r8, [rsi + rdi]
+    mov rax, HEAP_BASE + HEAP_MAX
+    cmp r8, rax
+    ja .fail
+.map:
+    cmp [heap_mapped], r8
+    jae .mapped
+    push rsi
+    push rdi
+    push r8
+    call pmm_alloc
+    test rax, rax
+    jz .nomem
+    mov rsi, rax
+    mov rdi, [heap_mapped]
+    mov edx, PTE_W
+    call vmm_map
+    test rax, rax
+    jnz .nomem
+    add qword [heap_mapped], PAGE_SIZE
+    pop r8
+    pop rdi
+    pop rsi
+    jmp .map
+.mapped:
+    mov [heap_brk], r8
+    mov [rsi], rdi
+    jmp .mark
+.nomem:
+    pop r8
+    pop rdi
+    pop rsi
+.fail:
+    xor eax, eax
+    ret
+.corrupt:
+    mov rdi, rsi
+    mov rsi, msg_corrupt
+    push rdi
+    call puts
+    pop rdi
+    call put_hex
+.hang:
+    cli
+    hlt
+    jmp .hang
+
+; kfree: rdi = puntatore restituito da kmalloc (0 è ammesso e ignorato)
+kfree:
+    test rdi, rdi
+    jz .done
+    lea rsi, [rdi - HDR]
+    mov rax, HEAP_BASE
+    cmp rsi, rax
+    jb .bad
+    cmp rsi, [heap_brk]
+    jae .bad
+    mov rax, MAGIC_USED
+    cmp [rsi + 8], rax
+    jne .bad
+    mov rax, [rsi]
+    sub [heap_in_use], rax
+    mov rdx, MAGIC_FREE
+    mov [rsi + 8], rdx
+    add rax, rsi
+    cmp rax, [heap_brk]         ; era l'ultimo blocco? restituisci le pagine
+    je heap_trim
+.done:
+    ret
+.bad:
+    push rdi
+    mov rsi, msg_badfree
+    call puts
+    pop rdi
+    call put_hex
+    mov rsi, msg_nl
+    jmp puts
+
+; ----------------------------------------------------------------------------
+; heap_trim: abbassa heap_brk alla fine dell'ultimo blocco in uso e restituisce
+; al pmm le pagine che restano sopra. Così l'heap non trattiene RAM inutile.
+heap_trim:
+    push rbx
+    mov rsi, HEAP_BASE
+    mov rbx, rsi                ; nuova fine
+    mov r9, MAGIC_USED
+.walk:
+    cmp rsi, [heap_brk]
+    jae .found
+    mov rax, [rsi]
+    cmp [rsi + 8], r9
+    jne .skip
+    lea rbx, [rsi + rax]
+.skip:
+    add rsi, rax
+    jmp .walk
+.found:
+    mov [heap_brk], rbx
+    add rbx, PAGE_SIZE - 1
+    and rbx, -PAGE_SIZE
+.release:
+    cmp [heap_mapped], rbx
+    jbe .done
+    sub qword [heap_mapped], PAGE_SIZE
+    mov rdi, [heap_mapped]
+    call vmm_unmap
+    test rax, rax
+    jz .release
+    mov rdi, rax
+    call pmm_free
+    jmp .release
+.done:
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; vmm_unmap: rdi = virtuale. Toglie la pagina da 4 KiB, rax = fisico (0 se
+; non era mappata). Le tabelle intermedie restano: verranno riusate.
+vmm_unmap:
+    mov rdx, cr3
+    and rdx, ~0xFFF
+    mov ecx, 39
+    mov r9, PHYS_MASK
+.level:
+    mov rax, rdi
+    shr rax, cl
+    and eax, 511
+    mov r8, HHDM
+    add r8, rdx
+    lea r8, [r8 + rax*8]
+    mov rax, [r8]
+    test al, PTE_P
+    jz .none
+    cmp ecx, 12
+    je .leaf
+    test al, PTE_PS
+    jnz .none                   ; pagina grande: non e' compito di vmm_unmap
+    mov rdx, rax
+    and rdx, r9
+    sub ecx, 9
+    jmp .level
+.leaf:
+    mov qword [r8], 0
+    invlpg [rdi]
+    and rax, r9
+    ret
+.none:
+    xor eax, eax
+    ret
+
+; ============================================================================
+;  Comandi della shell: mem, free, memtest
+; ============================================================================
+section .rodata
+t_title:    db "Mappa della memoria fisica (dal bootloader):", 10, 0
+t_dash:     db " - ", 0
+t_ram:      db "RAM", 10, 0
+t_res:      db "riservata", 10, 0
+t_acpi:     db "ACPI (recuperabile)", 10, 0
+t_nvs:      db "ACPI NVS", 10, 0
+t_badram:   db "difettosa", 10, 0
+t_kib:      db " KiB  ", 0
+t_mib:      db " MiB  ", 0
+t_sum1:     db "RAM utilizzabile: ", 0
+t_sum2:     db " MiB (", 0
+t_sum3:     db " frame da 4 KiB, ", 0
+t_sum4:     db " al kernel)", 10, 0
+align 8
+type_names: dq t_res, t_ram, t_res, t_acpi, t_nvs, t_badram
+
+f_head:     db "             totale     usata    libera", 10, 0
+f_mem:      db "Mem (KiB):", 0
+f_heap1:    db "Heap kernel: ", 0
+f_heap2:    db " byte in uso, ", 0
+f_heap3:    db " KiB mappati", 10, 0
+
+m_pmm1:     db "[pmm] alloco tutta la RAM libera...", 10, 0
+m_pmm2:     db "[pmm] ", 0
+m_pmm3:     db " frame (", 0
+m_pmm4:     db " MiB) tutti distinti e scrivibili, poi liberati", 10, 0
+m_heap1:    db "[heap] 256 blocchi da 1-4000 byte: scritti, verificati, liberati e riusati", 10, 0
+m_heap2:    db "[heap] blocco da 8 MiB: liberato e riottenuto allo stesso indirizzo", 10, 0
+m_ok:       db "memtest: OK", 10, 0
+m_err:      db "memtest: ERRORE ", 0
+e_count:    db "(conteggio frame)", 10, 0
+e_chain:    db "(frame sovrascritto o duplicato)", 10, 0
+e_heap:     db "(contenuto di un blocco dell'heap)", 10, 0
+e_nomem:    db "(kmalloc ha restituito 0)", 10, 0
+e_leak:     db "(l'heap non torna allo stato iniziale)", 10, 0
+e_reuse:    db "(blocco grande non riutilizzato)", 10, 0
+
+section .text
+global cmd_mem, cmd_free, cmd_memtest
+
+; ----------------------------------------------------------------------------
+cmd_mem:
+    push rbx
+    push r12
+    mov rsi, t_title
+    call puts
+    xor ebx, ebx
+.row:
+    cmp rbx, [mmap_count]
+    jae .summary
+    imul r12, rbx, 24
+    add r12, mmap_table
+    mov edi, ' '
+    call putc
+    mov edi, ' '
+    call putc
+    mov rdi, [r12]
+    call put_hex
+    mov rsi, t_dash
+    call puts
+    mov rdi, [r12]
+    add rdi, [r12 + 8]
+    dec rdi
+    call put_hex
+    mov rdi, [r12 + 8]
+    cmp rdi, 1 << 20
+    jb .kib
+    shr rdi, 20
+    mov esi, 7
+    call put_dec_w
+    mov rsi, t_mib
+    call puts
+    jmp .type
+.kib:
+    shr rdi, 10
+    mov esi, 7
+    call put_dec_w
+    mov rsi, t_kib
+    call puts
+.type:
+    mov rax, [r12 + 16]
+    cmp rax, 5
+    jbe .tn
+    xor eax, eax
+.tn:
+    mov rsi, [type_names + rax*8]
+    call puts
+    inc rbx
+    jmp .row
+.summary:
+    mov rsi, t_sum1
+    call puts
+    mov rdi, [pmm_usable_frames]
+    shr rdi, 8
+    call put_dec
+    mov rsi, t_sum2
+    call puts
+    mov rdi, [pmm_usable_frames]
+    call put_dec
+    mov rsi, t_sum3
+    call puts
+    mov rdi, [pmm_reserved_frames]
+    call put_dec
+    mov rsi, t_sum4
+    call puts
+    pop r12
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
+cmd_free:
+    mov rsi, f_head
+    call puts
+    mov rsi, f_mem
+    call puts
+    mov rdi, [pmm_usable_frames]
+    shl rdi, 2
+    mov esi, 10
+    call put_dec_w
+    mov rdi, [pmm_usable_frames]
+    sub rdi, [pmm_free_frames]
+    shl rdi, 2
+    mov esi, 10
+    call put_dec_w
+    mov rdi, [pmm_free_frames]
+    shl rdi, 2
+    mov esi, 10
+    call put_dec_w
+    mov edi, 10
+    call putc
+    mov rsi, f_heap1
+    call puts
+    mov rdi, [heap_in_use]
+    call put_dec
+    mov rsi, f_heap2
+    call puts
+    mov rdi, [heap_mapped]
+    mov rax, HEAP_BASE
+    sub rdi, rax
+    shr rdi, 10
+    call put_dec
+    mov rsi, f_heap3
+    jmp puts
+
+; ----------------------------------------------------------------------------
+; cmd_memtest: verifica pmm e heap. Stampa OK o il primo errore.
+MT_N equ 256
+
+cmd_memtest:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+
+    ; === pmm: alloca ogni frame libero, li concatena scrivendo in ognuno ===
+    mov rsi, m_pmm1
+    call puts
+    mov r15, [pmm_free_frames]  ; liberi all'inizio
+    xor ebx, ebx                ; testa della catena (fisico)
+    xor r12d, r12d              ; frame allocati
+.p_alloc:
+    call pmm_alloc
+    test rax, rax
+    jz .p_check
+    mov rdx, HHDM
+    add rdx, rax
+    mov [rdx], rbx              ; [0] = frame precedente
+    mov [rdx + 8], rax          ; [8] = se stesso
+    mov rbx, rax
+    inc r12
+    jmp .p_alloc
+.p_check:
+    mov rsi, e_count
+    cmp r12, r15
+    jne .fail
+    cmp qword [pmm_free_frames], 0
+    jne .fail
+    ; ripercorri la catena: ogni frame deve contenere ancora se stesso
+    xor r13d, r13d
+.p_walk:
+    test rbx, rbx
+    jz .p_walked
+    mov rdx, HHDM
+    add rdx, rbx
+    mov rsi, e_chain
+    cmp [rdx + 8], rbx
+    jne .fail
+    mov r14, [rdx]
+    mov rdi, rbx
+    call pmm_free
+    mov rbx, r14
+    inc r13
+    cmp r13, r12
+    ja .fail                    ; catena più lunga del previsto: c'è un ciclo
+    jmp .p_walk
+.p_walked:
+    mov rsi, e_chain
+    cmp r13, r12
+    jne .fail
+    mov rsi, e_count
+    cmp [pmm_free_frames], r15
+    jne .fail
+    mov rsi, m_pmm2
+    call puts
+    mov rdi, r12
+    call put_dec
+    mov rsi, m_pmm3
+    call puts
+    mov rdi, r12
+    shr rdi, 8
+    call put_dec
+    mov rsi, m_pmm4
+    call puts
+
+    ; === heap: 256 blocchi di dimensioni varie ===
+    mov rsi, m_heap1
+    call puts
+    mov r15, [heap_in_use]
+    mov edi, MT_N * 8
+    call kmalloc
+    mov rsi, e_nomem
+    test rax, rax
+    jz .fail
+    mov [mt_ptrs], rax
+    xor ebx, ebx
+.h_alloc:                       ; blocco i: (i*997 mod 4000)+1 byte, pieno di i
+    mov edi, ebx
+    call mt_alloc_fill
+    mov rsi, e_nomem
+    test rax, rax
+    jz .fail
+    inc ebx
+    cmp ebx, MT_N
+    jne .h_alloc
+    call mt_verify_all
+    jc .fail
+    xor ebx, ebx                ; libera i dispari
+.h_free_odd:
+    mov rax, [mt_ptrs]
+    mov rdi, [rax + rbx*8 + 8]
+    call kfree
+    add ebx, 2
+    cmp ebx, MT_N
+    jne .h_free_odd
+    mov ebx, 1                  ; e li rialloca (riuso dei buchi)
+.h_realloc:
+    mov edi, ebx
+    call mt_alloc_fill
+    mov rsi, e_nomem
+    test rax, rax
+    jz .fail
+    add ebx, 2
+    cmp ebx, MT_N + 1
+    jne .h_realloc
+    call mt_verify_all
+    jc .fail
+    xor ebx, ebx
+.h_free_all:
+    mov rax, [mt_ptrs]
+    mov rdi, [rax + rbx*8]
+    call kfree
+    inc ebx
+    cmp ebx, MT_N
+    jne .h_free_all
+    mov rdi, [mt_ptrs]
+    call kfree
+    mov rsi, e_leak
+    cmp [heap_in_use], r15
+    jne .fail
+
+    ; === blocco grande: dopo kfree deve tornare lo stesso indirizzo ===
+    mov rsi, m_heap2
+    call puts
+    mov edi, 8 << 20
+    call kmalloc
+    mov rsi, e_nomem
+    test rax, rax
+    jz .fail
+    mov r12, rax
+    mov byte [rax], 0xAA
+    mov byte [rax + (8 << 20) - 1], 0x55
+    mov rdi, rax
+    call kfree
+    mov edi, 8 << 20
+    call kmalloc
+    mov r13, rax
+    mov rdi, rax
+    call kfree
+    mov rsi, e_reuse
+    cmp r13, r12
+    jne .fail
+    mov rsi, e_leak
+    cmp [heap_in_use], r15
+    jne .fail
+
+    mov rsi, m_ok
+    call puts
+    jmp .out
+.fail:
+    push rsi
+    mov rsi, m_err
+    call puts
+    pop rsi
+    call puts
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; mt_alloc_fill: edi = i. Alloca il blocco i, lo riempie col byte i.
+mt_alloc_fill:
+    push rbx
+    mov ebx, edi
+    call mt_size
+    mov rdi, rax
+    push rax
+    call kmalloc
+    pop rcx
+    test rax, rax
+    jz .out
+    mov rdx, [mt_ptrs]
+    mov [rdx + rbx*8], rax
+    mov rdi, rax
+    mov eax, ebx
+    rep stosb
+    mov rax, [rdx + rbx*8]
+.out:
+    pop rbx
+    ret
+
+; mt_size: edi = i -> rax = (i*997 mod 4000) + 1
+mt_size:
+    imul eax, edi, 997
+    xor edx, edx
+    mov ecx, 4000
+    div ecx
+    lea eax, [edx + 1]
+    ret
+
+; mt_verify_all: CF=1 e rsi = messaggio se un blocco non contiene il suo byte
+mt_verify_all:
+    push rbx
+    xor ebx, ebx
+.blk:
+    mov edi, ebx
+    call mt_size
+    mov rcx, rax
+    mov rdx, [mt_ptrs]
+    mov rdi, [rdx + rbx*8]
+    mov eax, ebx
+    repe scasb
+    jne .bad
+    inc ebx
+    cmp ebx, MT_N
+    jne .blk
+    clc
+    pop rbx
+    ret
+.bad:
+    mov rsi, e_heap
+    stc
+    pop rbx
+    ret

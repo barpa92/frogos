@@ -8,17 +8,18 @@ schermate VGA in build/.
 import os, socket, subprocess, sys, time
 
 QEMU = os.environ.get("QEMU", "qemu-system-x86_64")
-KERNEL = "build/frog.elf"
+KERNEL = "build/frog.bin"
+MEM = os.environ.get("MEM", "128M")
 MON = "build/monitor.sock"
 results = []
 
 
 class VM:
-    def __init__(self):
+    def __init__(self, mem=None):
         if os.path.exists(MON):
             os.remove(MON)
         self.p = subprocess.Popen(
-            [QEMU, "-kernel", KERNEL, "-m", "128M", "-display", "none",
+            [QEMU, "-kernel", KERNEL, "-m", mem or MEM, "-display", "none",
              "-serial", "stdio", "-monitor", f"unix:{MON},server,nowait",
              "-no-reboot"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -129,8 +130,11 @@ def main():
 
     cmd(vm, "help", "crash")
     cmd(vm, "echo ciao rana", "ciao rana")
-    cmd(vm, "uname -a", "0.2.0")
-    cmd(vm, "mem", "MiB")
+    cmd(vm, "uname -a", "0.3.0")
+    cmd(vm, "mem", "RAM utilizzabile: 127 MiB")
+    cmd(vm, "free", "Heap kernel: 0 byte in uso, 0 KiB mappati")
+    cmd(vm, "memtest", "memtest: OK", 30)
+    cmd(vm, "free", "Heap kernel: 0 byte in uso, 0 KiB mappati")
     cmd(vm, "cpu", "Produttore")
     cmd(vm, "pippo", "comando non trovato: pippo")
     cmd(vm, "uptime", "tick del timer")
@@ -168,7 +172,19 @@ def main():
           f"-> {len(regs)} righe di registri trovate, {len(red_bg)} con sfondo rosso")
     vm.kill()
 
-    # --- avvio 2: spegnimento ---
+    # --- piu' RAM: mappa diretta oltre 1 GiB (e oltre 4 GiB con FROG_BIGMEM=1) ---
+    sizes = [("2G", 2047)]
+    if os.environ.get("FROG_BIGMEM"):
+        sizes.append(("5G", 5119))
+    for mem, mib in sizes:
+        vm = VM(mem)
+        vm.read_until("frog# ", 10)
+        print(f"\n--- avvio con -m {mem} ---")
+        cmd(vm, "mem", f"RAM utilizzabile: {mib} MiB")
+        cmd(vm, "memtest", "memtest: OK", 120)
+        vm.kill()
+
+    # --- spegnimento ---
     vm = VM()
     vm.read_until("frog# ", 10)
     vm.send("halt")

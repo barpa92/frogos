@@ -1,60 +1,65 @@
 ; =============================================================================
 ;  Frog OS - boot.asm
-;  Entry point Multiboot (32 bit) -> setup paging -> long mode (64 bit)
+;  Entry point Multiboot (32 bit) -> paging -> long mode -> metà alta.
+;
+;  Spazio di indirizzamento finale (come Linux x86-64):
+;    0x0000000000000000 - 0x00007FFFFFFFFFFF   metà bassa: processi utente
+;    0xFFFF800000000000 - ...                  mappa diretta di tutta la RAM
+;    0xFFFFC00000000000 - ...                  heap del kernel
+;    0xFFFFFFFF80000000 - ...                  immagine del kernel
 ; =============================================================================
 
 MB_MAGIC    equ 0x1BADB002
-MB_FLAGS    equ 0x00000003          ; bit0: moduli allineati, bit1: info memoria
+MB_FLAGS    equ 0x00010003      ; bit0 allinea, bit1 memoria, bit16 a.out kludge
 MB_CHECKSUM equ -(MB_MAGIC + MB_FLAGS)
 
-CODE_SEG    equ 0x08
-DATA_SEG    equ 0x10
+KERNEL_VMA  equ 0xFFFFFFFF80000000
+HHDM        equ 0xFFFF800000000000
+
+extern _load_end_phys, _bss_end_phys
 
 ; ----------------------------------------------------------------------------
-section .multiboot
-align 4
+section .multiboot progbits alloc noexec nowrite align=4
+mb_header:
     dd MB_MAGIC
     dd MB_FLAGS
     dd MB_CHECKSUM
+    dd mb_header                ; header_addr
+    dd mb_header                ; load_addr: il file inizia con questo header
+    dd _load_end_phys           ; fine dei dati da caricare
+    dd _bss_end_phys            ; fine della .bss (azzerata dal bootloader)
+    dd _start                   ; entry point
 
 ; ----------------------------------------------------------------------------
-section .bss nobits alloc noexec write align=4096
+section .boot.bss nobits alloc noexec write align=4096
 pml4:           resb 4096
-pdpt:           resb 4096
-pd:             resb 4096
-stack_bottom:   resb 16384
-stack_top:
+pdpt_low:       resb 4096       ; identità temporanea, solo per il salto
+pdpt_hhdm:      resb 4096       ; mappa diretta (estesa poi da memory.asm)
+pdpt_kernel:    resb 4096       ; -2 GiB
+pd_first_gib:   resb 4096       ; primo GiB fisico in pagine da 2 MiB
+boot_stack:     resb 4096
+boot_stack_top:
 
-; ----------------------------------------------------------------------------
-section .data
-global mb_info_ptr, mb_magic
-mb_info_ptr:    dq 0
-mb_magic:       dq 0
-
-; ----------------------------------------------------------------------------
-section .rodata
-align 8
-gdt64:
-    dq 0                                            ; descrittore nullo
-    dq (1<<43) | (1<<44) | (1<<47) | (1<<53)        ; codice 64 bit, ring 0
-    dq (1<<41) | (1<<44) | (1<<47)                  ; dati, ring 0
-gdt64_ptr:
-    dw $ - gdt64 - 1
-    dq gdt64
-
+section .boot.data progbits alloc noexec write align=8
+gdt_boot:
+    dq 0
+    dq (1<<43) | (1<<44) | (1<<47) | (1<<53)
+    dq (1<<41) | (1<<44) | (1<<47)
+gdt_boot_ptr:
+    dw $ - gdt_boot - 1
+    dq gdt_boot
 err_no_lm:  db "Frog: questa CPU non supporta i 64 bit (long mode).", 0
 
 ; ============================================================================
-section .text
+section .boot.text progbits alloc exec nowrite align=16
 bits 32
 global _start
 _start:
     cli
-    mov esp, stack_top
-    mov [mb_info_ptr], ebx
-    mov [mb_magic], eax
+    mov esp, boot_stack_top
+    mov edi, ebx                ; info Multiboot (fisico): resta in edi
+    mov esi, eax                ; magic: resta in esi
 
-    ; --- la CPU supporta il long mode? -------------------------------------
     mov eax, 0x80000000
     cpuid
     cmp eax, 0x80000001
@@ -64,43 +69,41 @@ _start:
     test edx, 1 << 29
     jz .no_long_mode
 
-    ; --- tabelle di paging: identity map del primo GiB con pagine da 2 MiB ---
-    mov eax, pdpt
-    or eax, 0x03                ; presente + scrivibile
-    mov [pml4], eax
-    mov eax, pd
-    or eax, 0x03
-    mov [pdpt], eax
-
+    ; --- pd_first_gib: 512 pagine da 2 MiB = fisico 0..1 GiB -----------------
     xor ecx, ecx
 .map_pd:
     mov eax, ecx
-    shl eax, 21                 ; ecx * 2 MiB
-    or eax, 0x83                ; presente + scrivibile + pagina grande
-    mov [pd + ecx*8], eax
+    shl eax, 21
+    or eax, 0x83                ; presente | scrivibile | pagina grande
+    mov [pd_first_gib + ecx*8], eax
     inc ecx
     cmp ecx, 512
     jne .map_pd
 
-    ; --- attiva PAE, long mode (EFER.LME) e paging ---------------------------
+    ; --- lo stesso GiB visto da tre finestre ---------------------------------
+    mov eax, pd_first_gib + 3
+    mov [pdpt_low], eax                 ; 0x0000000000000000
+    mov [pdpt_hhdm], eax                ; 0xFFFF800000000000
+    mov [pdpt_kernel + 510*8], eax      ; 0xFFFFFFFF80000000
+    mov dword [pml4], pdpt_low + 3
+    mov dword [pml4 + 256*8], pdpt_hhdm + 3
+    mov dword [pml4 + 511*8], pdpt_kernel + 3
+
     mov eax, pml4
     mov cr3, eax
-
     mov eax, cr4
     or eax, 1 << 5              ; PAE
     mov cr4, eax
-
-    mov ecx, 0xC0000080         ; MSR EFER
+    mov ecx, 0xC0000080         ; EFER
     rdmsr
     or eax, 1 << 8              ; LME
     wrmsr
-
     mov eax, cr0
-    or eax, 1 << 31             ; PG
+    or eax, (1 << 31) | (1 << 16)   ; PG + WP (il kernel rispetta le pagine read-only)
     mov cr0, eax
 
-    lgdt [gdt64_ptr]
-    jmp CODE_SEG:long_mode_entry
+    lgdt [gdt_boot_ptr]
+    jmp 0x08:long_mode_low
 
 .no_long_mode:
     mov esi, err_no_lm
@@ -109,29 +112,69 @@ _start:
     lodsb
     test al, al
     jz .hang32
-    mov ah, 0x4F                ; bianco su rosso
+    mov ah, 0x4F
     stosw
     jmp .err_loop
 .hang32:
     hlt
     jmp .hang32
 
-; ============================================================================
 bits 64
-extern console_init, idt_init, kbd_init, shell_main
+long_mode_low:
+    mov rax, higher_half        ; indirizzo assoluto a 64 bit
+    jmp rax
 
-long_mode_entry:
-    mov ax, DATA_SEG
+; ============================================================================
+section .rodata
+align 8
+gdt64:
+    dq 0
+    dq (1<<43) | (1<<44) | (1<<47) | (1<<53)        ; 0x08 codice kernel
+    dq (1<<41) | (1<<44) | (1<<47)                  ; 0x10 dati kernel
+gdt64_ptr:
+    dw $ - gdt64 - 1
+    dq gdt64
+
+section .bss
+align 16
+stack_bottom:   resb 16384
+stack_top:
+
+section .data
+global mb_info_ptr, mb_magic
+mb_info_ptr:    dq 0            ; indirizzo virtuale (mappa diretta)
+mb_magic:       dq 0
+
+; ----------------------------------------------------------------------------
+section .text
+extern console_init, mem_init, idt_init, kbd_init, shell_main
+
+higher_half:
+    mov rsp, stack_top
+    lgdt [gdt64_ptr]            ; GDT nella metà alta: serve anche dopo l'unmap
+    mov ax, 0x10
     mov ds, ax
     mov es, ax
     mov ss, ax
-    xor ax, ax
+    xor eax, eax
     mov fs, ax
     mov gs, ax
-    mov rsp, stack_top
+
+    mov rax, HHDM
+    mov edi, edi
+    add rdi, rax
+    mov [mb_info_ptr], rdi
+    mov [mb_magic], rsi
+
+    ; --- via la mappa identità: la metà bassa è vuota da qui in poi ----------
+    mov rax, cr3
+    mov rdx, HHDM
+    mov qword [rax + rdx], 0    ; pml4[0]
+    mov cr3, rax                ; svuota il TLB
 
     call console_init
-    call idt_init
+    call idt_init               ; prima le eccezioni: un errore dopo e' leggibile
+    call mem_init
     call kbd_init
     sti
     call shell_main

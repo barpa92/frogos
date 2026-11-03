@@ -2,27 +2,34 @@
 ASM     = nasm
 LD      = ld
 QEMU   ?= qemu-system-x86_64
+MEM    ?= 128M
 SRC     = $(wildcard src/*.asm)
 OBJ     = $(patsubst src/%.asm,build/%.o,$(SRC))
 
-all: build/frog.elf
+all: build/frog.bin
 
 build/%.o: src/%.asm
 	@mkdir -p build
 	$(ASM) -f elf64 -w+all $< -o $@
 
-# Il kernel e' a 64 bit, ma Multiboot 1 vuole un ELF32: lo "rietichettiamo".
+# frog.elf conserva i simboli (per il debug); frog.bin e' l'immagine che si
+# avvia: binario piatto caricato a 1 MiB grazie all'header Multiboot.
 build/frog.elf: $(OBJ) linker.ld
-	$(LD) -n -T linker.ld -o build/frog64.elf $(OBJ)
-	objcopy -O elf32-i386 build/frog64.elf $@
+	$(LD) -n -z max-page-size=0x1000 -T linker.ld -o $@ $(OBJ)
 
-run: build/frog.elf
-	$(QEMU) -kernel $< -m 128M
+build/frog.bin: build/frog.elf
+	objcopy -O binary $< $@
 
-run-serial: build/frog.elf
-	$(QEMU) -kernel $< -m 128M -nographic
+run: build/frog.bin
+	$(QEMU) -kernel $< -m $(MEM)
+
+run-serial: build/frog.bin
+	$(QEMU) -kernel $< -m $(MEM) -nographic
+
+test: build/frog.bin
+	python3 tools/test.py
 
 clean:
 	rm -rf build
 
-.PHONY: all run run-serial clean
+.PHONY: all run run-serial test clean
