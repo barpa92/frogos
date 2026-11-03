@@ -6,6 +6,7 @@
 bits 64
 
 extern putc, puts, put_dec, put_hex, cls, set_color, getc
+extern inode_data, inode_data_done
 extern ticks, cmd_mem, cmd_free, cmd_memtest, cmd_ls, cmd_cat, cmd_cd, cmd_pwd, exec_lookup, spawn, kwait
 extern strace_on, tty_fg_pgrp, tty_reset, boot_cmdline, nx_mask, cpu_smep, cpu_smap
 
@@ -20,7 +21,7 @@ cpubuf:     resb 64
 section .rodata
 banner:
     db 10
-    db "   _  _     Frog OS 0.9 - x86_64", 10
+    db "   _  _     Frog OS 0.10 - x86_64", 10
     db "  (o)(o)    kernel Unix-like in assembly", 10
     db " (  __  )   compatibile (presto) con l'ABI Linux", 10
     db "  `----'    scrivi 'help' per i comandi", 10, 10, 0
@@ -51,7 +52,7 @@ help_text:
     db "  halt          spegne la macchina", 10, 0
 
 uname_s:    db "Frog", 10, 0
-uname_a:    db "Frog frog 6.1.0-frog-0.9 #9 Frog OS 0.9 x86_64 Frog", 10, 0
+uname_a:    db "Frog frog 6.1.0-frog-0.10 #10 Frog OS 0.10 x86_64 Frog", 10, 0
 cpu_vendor: db "Produttore: ", 0
 cpu_brand:  db "Modello:    ", 0
 prot_msg:   db "Protezioni: W^X (anche nel kernel)", 0
@@ -176,11 +177,10 @@ start_init:
     add rsi, 8
     jmp .next
 .found:
-    mov rdi, [rax + 24]         ; I_DATA
-    mov rsi, [rax + 16]         ; I_SIZE
+    mov rdi, rax
     mov rdx, argv
     mov ecx, 1
-    call spawn
+    call spawn_inode
     test rax, rax
     js .none
     mov rdi, rax
@@ -192,6 +192,37 @@ start_init:
 .none:
     mov rsi, init_missing
     jmp puts
+
+; spawn_inode: rdi = inode del programma, rdx = argv, rcx = argc -> come spawn
+; (il contenuto puo' venire dall'initramfs o essere letto da un disco ext2)
+spawn_inode:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov rbx, rdi
+    mov r12, rdx
+    mov r13, rcx
+    call inode_data
+    cmp rax, -4095
+    jae .out
+    mov r14, rax
+    mov rdi, rax
+    mov rsi, [rbx + 16]         ; I_SIZE
+    mov rdx, r12
+    mov rcx, r13
+    call spawn
+    push rax
+    mov rdi, rbx
+    mov rsi, r14
+    call inode_data_done
+    pop rax
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
 
 shell_main:
     call start_init
@@ -550,11 +581,10 @@ run_line:
     mov r12, rax
     jmp .error
 .found:
-    mov rdi, [rax + 24]         ; I_DATA
-    mov rsi, [rax + 16]         ; I_SIZE
+    mov rdi, rax
     mov rdx, argv
     mov rcx, rbx
-    call spawn                  ; nuovo processo in primo piano
+    call spawn_inode            ; nuovo processo in primo piano
     mov r12, rax
     test rax, rax
     js .error

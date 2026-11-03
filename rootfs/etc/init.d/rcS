@@ -4,5 +4,7 @@ cat /etc/motd
 echo
 echo "Kernel: $(uname -sr), processi attivi: $(ls -d /proc/[0-9]* | wc -l)"
 echo "Memoria: $(grep MemTotal /proc/meminfo | tr -s ' ')"
-echo "Comandi: ps, top, free, uptime, ls /proc ... Per spegnere: poweroff"
+mkdir -p /mnt
+[ -b /dev/vda ] && echo "Disco: /dev/vda con ext2 (vedi /etc/fstab). Per usarlo: mount /mnt"
+echo "Comandi: ps, top, free, df, uptime ... Per spegnere: poweroff"
 echo

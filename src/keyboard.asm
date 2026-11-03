@@ -12,10 +12,12 @@ T_KILL equ 88
 
 COM1        equ 0x3F8
 
+KBUF_SIZE   equ 4096
+
 section .bss
-kbuf:       resb 256            ; indici a 8 bit: il wrap è automatico
-kbuf_head:  resb 1              ; prossima posizione di scrittura
-kbuf_tail:  resb 1              ; prossima posizione di lettura
+kbuf:       resb KBUF_SIZE      ; come il buffer di riga di Linux (4096)
+kbuf_head:  resw 1              ; prossima posizione di scrittura
+kbuf_tail:  resw 1              ; prossima posizione di lettura
 shift_down: resb 1
 ctrl_down:  resb 1
 caps_on:    resb 1
@@ -77,12 +79,13 @@ kbuf_push:
     call putc
     jmp tty_intr
 .store:
-    movzx ecx, byte [kbuf_head]
+    movzx ecx, word [kbuf_head]
     lea edx, [ecx + 1]
-    cmp dl, [kbuf_tail]
+    and edx, KBUF_SIZE - 1
+    cmp dx, [kbuf_tail]
     je .full                    ; buffer pieno: il carattere va perso
     mov [kbuf + rcx], al
-    mov [kbuf_head], dl
+    mov [kbuf_head], dx
     mov rdi, kbd_chan           ; sveglia chi aspetta un tasto
     call wakeup
     mov rdi, poll_chan
@@ -185,8 +188,8 @@ serial_irq:
 ; kbd_avail: eax = 1 se ci sono caratteri da leggere
 kbd_avail:
     xor eax, eax
-    mov cl, [kbuf_tail]
-    cmp cl, [kbuf_head]
+    mov cx, [kbuf_tail]
+    cmp cx, [kbuf_head]
     setne al
     ret
 
@@ -195,8 +198,8 @@ kbd_avail:
 ; rax = -1 se un segnale fatale interrompe l'attesa.
 getc:
     cli
-    movzx ecx, byte [kbuf_tail]
-    cmp cl, [kbuf_head]
+    movzx ecx, word [kbuf_tail]
+    cmp cx, [kbuf_head]
     jne .take
     call signal_pending
     test rax, rax
@@ -206,8 +209,9 @@ getc:
     jmp getc
 .take:
     movzx eax, byte [kbuf + rcx]
-    inc cl
-    mov [kbuf_tail], cl
+    inc ecx
+    and ecx, KBUF_SIZE - 1
+    mov [kbuf_tail], cx
     sti
     ret
 .intr:

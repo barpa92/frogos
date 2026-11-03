@@ -18,7 +18,8 @@ extern putc, puts, put_dec, put_hex, getc
 extern pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap
 extern cur_kstack_top, uaccess_fixup, ticks, cur_task, timer_chan, tty_fg_pgrp
 extern do_exit, getc, kbd_avail, sleep_on, wakeup, signal_pending, signal_deliver, isr_return
-extern sys_mount
+extern sys_sync, sys_mount, sys_umount2, sys_statfs, sys_fstatfs, ext2_shutdown
+extern inode_data, inode_data_done
 extern sys_rt_sigprocmask, sys_rt_sigreturn, sys_rt_sigsuspend, sys_pause, sys_rt_sigtimedwait
 extern pmm_usable_frames, pmm_free_frames, task_list, nx_mask, vmm_pte, pmm_refs
 extern epoch_now, boot_epoch
@@ -69,7 +70,7 @@ syscall_table:  resq NR_MAX
 user_rsp_tmp:   resq 1
 cur_sysno:      resq 1
 kbuf:           resb 512            ; appoggio per i dati copiati da/verso l'utente
-tty_buf:        resb 256
+tty_buf:        resb 4096
 mmap_prot:      resq 1
 tty_len:        resq 1
 tty_pos:        resq 1
@@ -83,6 +84,9 @@ align 8
 ; (numero, gestore) - riempie la tabella all'avvio. Tutto il resto: -ENOSYS.
 sys_list:
     dq 165, sys_mount
+    dq 166, sys_umount2
+    dq 137, sys_statfs
+    dq 138, sys_fstatfs
     dq 128, sys_rt_sigtimedwait
     dq 7, sys_poll
     dq 22, sys_pipe
@@ -110,7 +114,8 @@ sys_list:
     dq 131, sys_zero
     dq 140, sys_zero
     dq 141, sys_zero
-    dq 162, sys_zero
+    dq 162, sys_sync
+    dq 306, sys_sync
     dq 169, sys_reboot
     dq 170, sys_zero
     dq 200, sys_tkill
@@ -148,8 +153,8 @@ sys_list:
     dq 60, sys_exit
     dq 63, sys_uname
     dq 72, sys_fcntl
-    dq 74, sys_zero
-    dq 75, sys_zero
+    dq 74, sys_sync
+    dq 75, sys_sync
     dq 76, sys_truncate
     dq 77, sys_ftruncate
     dq 79, sys_getcwd
@@ -205,6 +210,9 @@ sys_list:
 ; nomi per strace
 sys_names:
     dq 165, n_mount
+    dq 166, n_umount2
+    dq 137, n_statfs
+    dq 138, n_fstatfs
     dq 128, n_rt_sigtimedwait
     dq 7, n_poll
     dq 15, n_rt_sigreturn
@@ -447,6 +455,9 @@ n_ppoll: db "ppoll", 0
 n_pipe2: db "pipe2", 0
 n_rt_sigtimedwait: db "rt_sigtimedwait", 0
 n_mount: db "mount", 0
+n_umount2: db "umount2", 0
+n_statfs: db "statfs", 0
+n_fstatfs: db "fstatfs", 0
 st_prefix:  db "[strace ", 0
 st_pid_end: db "] ", 0
 st_sys:     db "syscall_", 0
@@ -459,8 +470,8 @@ st_noret:   db ") = ?", 10, 0
 ; Linux perche' glibc e altri programmi la leggono come tale.
 uts_sys:    db "Frog", 0
 uts_node:   db "frog", 0
-uts_rel:    db "6.1.0-frog-0.9", 0
-uts_ver:    db "#9 Frog OS 0.9", 0
+uts_rel:    db "6.1.0-frog-0.10", 0
+uts_ver:    db "#10 Frog OS 0.10", 0
 uts_mach:   db "x86_64", 0
 uts_dom:    db "(none)", 0
 align 8
@@ -868,7 +879,7 @@ tty_read:
     mov rax, [tty_len]
     cmp rax, r13
     jae .have
-    cmp rax, 255
+    cmp rax, 4095
     jae .have
     call kbd_avail              ; prende anche gli altri gia' arrivati
     test eax, eax
@@ -922,7 +933,7 @@ tty_fill:
     jb .key
     cmp al, 126
     ja .key
-    cmp ebx, 254
+    cmp ebx, 4094
     jae .key
     mov [tty_buf + rbx], al
     inc ebx
@@ -1114,12 +1125,21 @@ sys_mmap:
     jbe .n
     mov rcx, r13
 .n:
+    push rcx
+    mov rdi, r14
+    call inode_data             ; ext2: il contenuto letto dal disco
+    pop rcx
+    cmp rax, -4095
+    jae .undo
+    push rax
     mov rdi, rbx
-    mov rsi, [r14 + 24]         ; I_DATA
-    add rsi, r15
+    lea rsi, [rax + r15]
     STAC
     rep movsb
     CLAC
+    pop rsi
+    mov rdi, r14
+    call inode_data_done
 .done:
     mov rdi, rbx                ; ora i permessi chiesti (PROT_*)
     mov rsi, r13
@@ -1567,6 +1587,7 @@ sys_reboot:
     je .off
     cmp edx, 0x01234567                 ; RESTART
     jne .inval
+    call ext2_shutdown                  ; disco: stato "smontato bene"
     cli
 .kbc:
     in al, 0x64
@@ -1576,6 +1597,7 @@ sys_reboot:
     out 0x64, al
     hlt
 .off:
+    call ext2_shutdown
     cli
     mov dx, 0x604                       ; ACPI di QEMU
     mov ax, 0x2000

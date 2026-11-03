@@ -15,7 +15,7 @@ bits 64
 %include "task.inc"
 
 extern kmalloc, kfree, pmm_alloc, pmm_alloc_zero, pmm_free, file_put, inode_put, pmm_share
-extern copy_to_user, copy_from_user, putc, puts
+extern copy_to_user, copy_from_user, putc, puts, ext2_idle
 extern proc_cr3, proc_pid, proc_brk_start, proc_brk, proc_brk_mapped, proc_mmap_next
 extern cwd_inode, umask_val, fd_table, fd_cloexec, kernel_cr3
 extern tss_rsp0, kstack_top, proc_free_space, free_table, ticks
@@ -201,6 +201,11 @@ schedule:
     cmp rdi, rax
     jne .next
     mov byte [in_idle], 1       ; nessuno pronto: aspetta un interrupt
+    push rax
+    push rdi
+    call ext2_idle              ; CPU libera: il disco si mette in pari
+    pop rdi
+    pop rax
     sti
     hlt
     cli
@@ -378,9 +383,11 @@ sys_wait4:
     push rbx
     push r12
     push r13
+    push r14
     movsxd rbx, edi
     mov r12, rsi
     mov r13d, edx
+    mov r14, rcx                ; struct rusage (o NULL)
 .again:
     cli
     mov rdi, rbx
@@ -398,10 +405,34 @@ sys_wait4:
     call sleep_on
     jmp .again
 .got:
-    mov rdi, rax
+    sub rsp, 144                ; struct rusage: tempi del figlio, resto a zero
+    push rax
+    lea rdi, [rsp + 8]
+    xor eax, eax
+    mov ecx, 144 / 8
+    rep stosq
+    mov rax, [rsp]
+    mov rcx, [rax + T_UTIME]
+    lea rdi, [rsp + 8]
+    call ticks_tv
+    mov rax, [rsp]
+    mov rcx, [rax + T_STIME]
+    lea rdi, [rsp + 24]
+    call ticks_tv
+    pop rdi
     call reap
     sti
     mov rbx, rax
+    push rdx
+    test r14, r14
+    jz .no_ru
+    mov rdi, r14
+    lea rsi, [rsp + 8]
+    mov edx, 144
+    call copy_to_user
+.no_ru:
+    pop rdx
+    add rsp, 144
     test r12, r12
     jz .ret_pid
     sub rsp, 16
@@ -428,9 +459,21 @@ sys_wait4:
     sti
     mov rax, -EINTR
 .out:
+    pop r14
     pop r13
     pop r12
     pop rbx
+    ret
+
+; ticks_tv: rcx = tick (100 Hz), rdi = struct timeval -> secondi, microsecondi
+ticks_tv:
+    mov rax, rcx
+    xor edx, edx
+    mov ecx, 100
+    div rcx
+    mov [rdi], rax
+    imul rdx, 10000
+    mov [rdi + 8], rdx
     ret
 
 ; kwait: rdi = pid -> eax = stato. Per la shell del kernel (task 0): intanto

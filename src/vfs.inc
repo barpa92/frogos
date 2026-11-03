@@ -2,7 +2,7 @@
 ;  Frog OS - vfs.inc: strutture e costanti condivise del filesystem
 ; =============================================================================
 
-; --- inode (96 byte, nell'heap del kernel) -----------------------------------
+; --- inode (128 byte, nell'heap del kernel) -----------------------------------
 I_MODE      equ 0           ; dword: tipo + permessi (come st_mode)
 I_NLINK     equ 4           ; dword: voci di directory che lo nominano
 I_INO       equ 8
@@ -15,7 +15,14 @@ I_MTIME     equ 56
 I_REFS      equ 64          ; riferimenti da file aperti e cwd
 I_RDEV      equ 72
 I_CHILDREN  equ 80          ; directory: prima voce
-I_SIZEOF    equ 96
+I_EINO      equ 96          ; ext2: numero di inode sul disco (0 = solo in RAM)
+I_ELINKS    equ 104         ; ext2: dword, link sul disco (i_links_count)
+I_EFLAGS    equ 108         ; ext2: dword, EF_*
+I_HNEXT     equ 112         ; ext2: catena della tabella degli inode caricati
+I_EBLOCKS   equ 120         ; ext2: settori da 512 byte occupati (i_blocks)
+I_SIZEOF    equ 128
+
+EF_LOADED   equ 1           ; cartella ext2 gia' letta dal disco
 
 ; --- voce di directory -------------------------------------------------------
 D_NEXT      equ 0           ; deve restare a 0: un puntatore alla voce e' anche
@@ -74,12 +81,14 @@ NF_PARENT   equ 2           ; namei: fermati alla directory che contiene l'ultim
 
 EPERM       equ 1
 ENOENT      equ 2
+EIO         equ 5
 EBADF       equ 9
 ENOMEM      equ 12
 EACCES      equ 13
 EFAULT      equ 14
 EBUSY       equ 16
 EEXIST      equ 17
+EXDEV       equ 18
 ENODEV      equ 19
 ENOTDIR     equ 20
 EISDIR      equ 21
@@ -87,7 +96,9 @@ EINVAL      equ 22
 EMFILE      equ 24
 ENOTTY      equ 25
 EFBIG       equ 27
+ENOSPC      equ 28
 ESPIPE      equ 29
+EROFS       equ 30
 ERANGE      equ 34
 ENAMETOOLONG equ 36
 ENOTEMPTY   equ 39

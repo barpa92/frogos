@@ -14,6 +14,7 @@ bits 64
 %include "task.inc"
 
 extern putc, puts, put_dec, put_dec_w, put_hex
+extern inode_data, inode_data_done
 extern pmm_alloc_zero, pmm_free, vmm_map, vmm_lookup
 extern initrd_phys, initrd_size, kernel_cr3, tty_reset
 extern cur_task, cur_kstack_top, tty_fg_pgrp, fx_clean, child_entry
@@ -913,13 +914,22 @@ sys_execve:
     call copy_vec
     IFERR .out
     mov r15, rax                        ; envc
-    mov rdi, [rbx + I_DATA]
+    mov rdi, rbx
+    call inode_data                     ; ext2: letto dal disco
+    IFERR .out
+    push rax
+    mov rdi, rax
     mov rsi, [rbx + I_SIZE]
     mov rdx, exec_argv
     mov rcx, r14
     mov r8, exec_envp
     mov r9, r15
     call load_image
+    pop rsi
+    push rax
+    mov rdi, rbx
+    call inode_data_done
+    pop rax
     IFERR .out
 
     ; --- punto di non ritorno: la vecchia immagine sparisce ---

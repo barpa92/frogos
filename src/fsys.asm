@@ -12,7 +12,9 @@ extern pipe_read, pipe_write, proc_generate, blkdev_read, blkdev_write
 extern namei, now_sec, strlen, is_dot, inode_new, inode_put, dir_lookup, dir_add
 extern dir_remove, file_new, file_put, fd_get, fd_alloc, at_start, get_user_path
 extern lookup_parent, resolve_path, file_reserve, set_cwd, build_path
-extern kmalloc, kfree
+extern kmalloc, kfree, dir_ready
+extern ext2_read, ext2_write, ext2_truncate, ext2_dirty, ext2_check_rm, ext2_check_link
+extern ext2_check_write
 extern cwd_inode, root_inode, fd_table, fd_cloexec, umask_val
 extern upath, upath2, statbuf, zero_buf, cwd_buf
 
@@ -118,9 +120,11 @@ sys_openat:
     call dir_add
     test rax, rax
     jz .created
+    push rax                    ; -ENOMEM, ma su ext2 anche -ENOSPC, -EROFS...
     mov rdi, r13
     call kfree
-    jmp .nomem
+    pop rax
+    jmp .out
 .created:
     mov rax, r13
     jmp .have
@@ -150,10 +154,21 @@ sys_openat:
     jnz .enotdir
     cmp ecx, S_IFREG
     jne .checked
-    test r12d, O_TRUNC
-    jz .checked
     test edx, edx
     jz .checked
+    mov rdi, rbx                ; aperto in scrittura: disco in sola lettura?
+    call ext2_check_write
+    IFERR .out
+    test r12d, O_TRUNC
+    jz .checked
+    cmp qword [rbx + I_EINO], 0
+    je .trunc_mem
+    mov rdi, rbx
+    xor esi, esi
+    call ext2_truncate
+    IFERR .out
+    jmp .checked
+.trunc_mem:
     mov qword [rbx + I_SIZE], 0
 .checked:
     mov rdi, rbx
@@ -242,6 +257,8 @@ vfs_read:
     je .blk
     cmp eax, S_IFREG
     jne ret_einval
+    cmp qword [r9 + I_EINO], 0
+    jne ext2_read               ; file sul disco: si legge dai blocchi
     mov rax, [r8 + F_POS]
     mov rcx, [r9 + I_SIZE]
     mov r10, [r9 + I_DATA]
@@ -353,6 +370,8 @@ vfs_write:
     je .blk
     cmp eax, S_IFREG
     jne ret_einval
+    cmp qword [r9 + I_EINO], 0
+    jne ext2_write
     test rdx, rdx
     jz .zero
     push rbx
@@ -572,6 +591,8 @@ sys_getdents64:
     mov rax, -ENOTDIR
     jne .out
     mov r15, [rbx + F_POS]
+    mov rdi, rbp
+    call dir_ready
 .next:
     cmp r15, 1
     ja .child
@@ -698,6 +719,16 @@ fill_stat:
     mov [statbuf + 72], rax                 ; atime
     mov [statbuf + 88], rax                 ; mtime
     mov [statbuf + 104], rax                ; ctime
+    cmp qword [rdi + I_EINO], 0
+    je .done
+    mov qword [statbuf + 0], 0xFE00         ; ext2: st_dev = /dev/vda (254:0)
+    mov eax, [rdi + I_ELINKS]
+    mov [statbuf + 16], rax                 ; link veri, anche per le cartelle
+    mov rax, [rdi + I_SIZE]
+    mov [statbuf + 48], rax
+    mov rax, [rdi + I_EBLOCKS]
+    mov [statbuf + 64], rax                 ; blocchi davvero occupati
+.done:
     ret
 
 ; stat_out: rdi = inode, rsi = buffer utente
@@ -888,6 +919,7 @@ add_new:
     call dir_add
     test rax, rax
     jz .out
+    push rax
     cmp qword [rbx + I_CAP], 0
     je .free
     mov rdi, [rbx + I_DATA]
@@ -895,7 +927,7 @@ add_new:
 .free:
     mov rdi, rbx
     call kfree
-    mov rax, -ENOMEM
+    pop rax
 .out:
     pop rbx
     ret
@@ -1077,11 +1109,21 @@ sys_unlinkat:
     test rax, rax
     jz .noent
     mov r12, rcx                ; voce
+    push rax
+    mov rdi, rbx
+    mov rsi, rax
+    call ext2_check_rm          ; sola lettura, punto di montaggio
+    mov rcx, rax
+    pop rax
+    test rcx, rcx
+    jnz .err_rcx
     TYPE edx, rax
     test r13d, AT_REMOVEDIR
     jz .file
     cmp edx, S_IFDIR
     jne .notdir
+    mov rdi, rax
+    call dir_ready
     cmp qword [rax + I_CHILDREN], 0
     jne .notempty
     jmp .remove
@@ -1108,6 +1150,9 @@ sys_unlinkat:
     jmp .out
 .notempty:
     mov rax, -ENOTEMPTY
+    jmp .out
+.err_rcx:
+    mov rax, rcx
     jmp .out
 .noent:
     mov rax, -ENOENT
@@ -1172,6 +1217,14 @@ sys_renameat2:
     mov rdx, rcx
     call is_dot
     jc .inval
+    mov rdi, rbx                ; ext2: stesso disco, scrivibile, non il mount
+    mov rsi, rbp
+    call ext2_check_rm
+    IFERR .out
+    mov rdi, r12
+    mov rsi, rbp
+    call ext2_check_link
+    IFERR .out
     TYPE eax, rbp               ; una directory non puo' finire dentro se stessa
     cmp eax, S_IFDIR
     jne .target
@@ -1194,12 +1247,24 @@ sys_renameat2:
     je .ok                      ; stesso file: niente da fare
     test qword [rsp], 1
     jnz .exist
+    push rax
+    push rcx
+    mov rdi, r12
+    mov rsi, rax
+    call ext2_check_rm
+    mov rdx, rax
+    pop rcx
+    pop rax
+    test rdx, rdx
+    jnz .err_rdx
     TYPE edx, rax
     TYPE r8d, rbp
     cmp r8d, S_IFDIR
     jne .over_file
     cmp edx, S_IFDIR
     jne .notdir
+    mov rdi, rax
+    call dir_ready
     cmp qword [rax + I_CHILDREN], 0
     jne .notempty
     jmp .replace
@@ -1251,6 +1316,9 @@ sys_renameat2:
     jmp .out
 .notempty:
     mov rax, -ENOTEMPTY
+    jmp .out
+.err_rdx:
+    mov rax, rdx
 .out:
     pop r8
     pop r15
@@ -1447,6 +1515,8 @@ do_truncate:
     jne ret_einval
     test rsi, rsi
     js ret_einval
+    cmp qword [rdi + I_EINO], 0
+    jne ext2_truncate
     cmp rsi, FILE_MAX
     ja .fbig
     push rbx
@@ -1529,12 +1599,24 @@ sys_fchmod:                     ; fchmod(fd, mode)
     mov edx, esi
 ; set_mode: rax = inode, edx = permessi
 set_mode:
+    push rax
+    push rdx
+    mov rdi, rax
+    call ext2_check_write
+    mov rcx, rax
+    pop rdx
+    pop rax
+    test rcx, rcx
+    jnz .err
     mov ecx, [rax + I_MODE]
     and ecx, ~0o7777
     and edx, 0o7777
     or ecx, edx
     mov [rax + I_MODE], ecx
-    xor eax, eax
+    mov rdi, rax
+    jmp ext2_dirty              ; ext2: anche sul disco (altrimenti 0)
+.err:
+    mov rax, rcx
     ret
 
 sys_umask:                      ; umask(mask) -> vecchia maschera
@@ -1636,7 +1718,8 @@ sys_utimensat:
     call now_sec
     mov [rbx + I_MTIME], rax
 .ok:
-    xor eax, eax
+    mov rdi, rbx
+    call ext2_dirty
 .out:
     pop r12
     pop rbx

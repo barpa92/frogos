@@ -44,13 +44,25 @@ Per provarne uno tuo: mettilo in `user/` (oppure copia un binario statico in
 da 4 MiB costruito da `mke2fs -d` a partire dalla cartella `disk/`.
 `make run` lo collega come disco virtio, che Frog vede come `/dev/vda`:
 
-    mkdir -p /mnt
-    mount -t ext2 /dev/vda /mnt
-    ls -l /mnt
-    md5sum /mnt/dati.bin
+    mount /mnt                  # come in /etc/fstab: mount -t ext2 /dev/vda /mnt
+    ls -l /mnt; df /mnt
+    echo ciao > /mnt/nota.txt   # si legge e si scrive davvero sul disco
+    cp /bin/busybox /mnt/ && /mnt/busybox echo eseguito dal disco
+    sync                        # metadati subito sul disco
+    umount /mnt                 # EBUSY se qualcosa sotto /mnt e' in uso
+    mount -o ro -t ext2 /dev/vda /mnt     # sola lettura (EROFS)
 
-Il montaggio e' **in sola lettura**: al `mount` l'albero ext2 viene letto e
-copiato nel filesystem in RAM, quindi le modifiche sotto /mnt spariscono al
-riavvio. `/dev/vda` invece e' scrivibile a blocchi grezzi (ad es. con `dd`).
+Il driver ext2 e' completo per l'uso quotidiano: file, cartelle, link
+simbolici e fisici, rename, troncamento, permessi e date, blocchi diretti,
+indiretti e doppi indiretti, file cancellati ma ancora aperti, disco pieno
+(ENOSPC). Le cartelle si leggono dal disco solo quando servono; i dati dei
+file vanno subito sul disco, mentre bitmap, inode e cartelle passano da una
+piccola cache che viene scritta con `sync`, `umount`, allo spegnimento oppure
+da sola dopo un secondo di inattivita'. Dopo l'uso si puo' controllare
+l'immagine dal PC:
+
+    e2fsck -fn build/disk.img
+    debugfs -R "ls -l /" build/disk.img
+
 Un filesystem creato con `mke2fs -t ext4` viene rifiutato con un messaggio:
-servono ext2 o ext3 senza estensioni.
+servono ext2 o ext3 senza estensioni (extent, 64 bit, flex_bg).

@@ -1,0 +1,2 @@
+# /etc/fstab di Frog OS: "mount /mnt" monta il disco virtio con ext2
+/dev/vda    /mnt    ext2    defaults    0 0

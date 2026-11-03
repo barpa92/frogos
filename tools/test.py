@@ -177,7 +177,7 @@ def main():
 
     cmd(vm, "help", "crash")
     cmd(vm, "echo ciao rana", "ciao rana")
-    cmd(vm, "uname -a", "6.1.0-frog-0.9")
+    cmd(vm, "uname -a", "6.1.0-frog-0.10")
     cmd(vm, "mem", "RAM utilizzabile: 127 MiB")
     heap_boot = heap_used(vm)              # l'albero del filesystem vive nell'heap
     cmd(vm, "memtest", "memtest: OK", 30)
@@ -473,9 +473,13 @@ def main():
             vm.kill()
 
     # --- disco virtio-blk ed ext2 ---
-    if os.path.exists("build/disk.img") and os.path.exists("build/rootfs/bin/busybox"):
+    if shutil.which("mke2fs") and os.path.exists("build/rootfs/bin/busybox"):
         print("\n--- disco virtio-blk ed ext2 ---")
         import hashlib
+        if os.path.exists("build/disk.img"):
+            os.remove("build/disk.img")             # immagine nuova a ogni prova
+        subprocess.run(["make", "-s", "build/disk.img"], check=True,
+                       stdout=subprocess.DEVNULL)
         md5_file = hashlib.md5(open("build/diskroot/dati.bin", "rb").read()).hexdigest()
         md5_fs = hashlib.md5(open("build/disk.img", "rb").read(4 << 20)).hexdigest()
 
@@ -484,30 +488,84 @@ def main():
             vm.read_until("~ # ", 30)
             return vm
 
-        def sh(vm, cmd, t=20):
+        def sh(vm, cmd, t=30):
             vm.send(cmd)
             out, _ = vm.read_until("~ # ", t)
             return out.replace("\r\n", "\n")
+
+        def host(*cmd):
+            r = subprocess.run(list(cmd), capture_output=True, text=True)
+            return r.returncode, r.stdout + r.stderr
+
+        def fsck(name):
+            rc, out = host("e2fsck", "-fn", "build/disk.img")
+            check(name, rc == 0, "-> e2fsck -fn sul PC: nessun errore" if rc == 0
+                  else "\n" + out)
+
         vm = boot()
         out = sh(vm, "ls -l /dev/vda")
         check("/dev/vda", "brw-rw----" in out and "254," in out, "-> dispositivo a blocchi trovato sul bus PCI")
+        out = sh(vm, "head -c 4194304 /dev/vda | md5sum")
+        check("lettura grezza di /dev/vda", md5_fs in out, "-> md5 dei primi 4 MiB come sul PC")
         out = sh(vm, "mkdir -p /mnt; mount -t ext2 /dev/vda /mnt && echo montato; ls /mnt")
         check("mount ext2", "montato" in out and "leggimi.txt" in out and "lost+found" in out,
               "-> albero del disco sotto /mnt")
         out = sh(vm, "cat /mnt/collegamento; md5sum /mnt/dati.bin")
         check("ext2: link e blocchi indiretti", "gracidare" in out and md5_file in out,
               f"-> md5 di dati.bin (300 KiB) = {md5_file[:12]}... come sul PC")
-        out = sh(vm, "head -c 4194304 /dev/vda | md5sum")
-        check("lettura grezza di /dev/vda", md5_fs in out, "-> md5 dei primi 4 MiB come sul PC")
         out = sh(vm, "mount -t ext4 /dev/vdb /mnt; echo codice $?")
         check("mount di un disco inesistente", "codice 0" not in out, "-> errore, nessun panico")
+        out = sh(vm, "grep vda /proc/mounts; df /mnt | tail -1")
+        used0 = out.split("\n")[-2].split()[2] if "/dev/vda" in out else "?"
+        check("/proc/mounts e df", "/dev/vda /mnt ext2 rw" in out and " 4096 " in out,
+              f"-> statfs vero: 4096 blocchi, {used0} usati")
+
+        # scritture: file, cartelle, link simbolici e fisici, rename, cancellazioni
+        sh(vm, "echo ciao rana > /mnt/nuovo.txt; mkdir -p /mnt/cartella/sotto; "
+               "cp /mnt/dati.bin /mnt/cartella/copia.bin; ln -s documenti /mnt/doc; "
+               "ln /mnt/nuovo.txt /mnt/fisico; rm /mnt/leggimi.txt; "
+               "mv /mnt/cartella/sotto /mnt/spostata; sed -i s/rana/RANA/ /mnt/documenti/appunti.txt")
+        out = sh(vm, "cat /mnt/nuovo.txt /mnt/doc/appunti.txt; md5sum /mnt/cartella/copia.bin; "
+                     "stat -c '%h %n' /mnt/fisico /mnt; ls /mnt")
+        check("ext2: scrittura", "ciao rana" in out and "RANA" in out and md5_file in out
+              and "2 /mnt/fisico" in out and "leggimi" not in out and "spostata" in out,
+              "-> file, cartelle, link, mv, rm, sed -i")
+        out = sh(vm, "cp /bin/hello /mnt/ciao && /mnt/ciao")
+        check("programma eseguito dal disco", "Ciao da un ELF" in out, "-> execve legge l'ELF dai blocchi")
+        out = sh(vm, "dd if=/dev/zero of=/mnt/pieno bs=4096 count=2000 2>&1 | head -1; rm /mnt/pieno; "
+                     "df /mnt | tail -1")
+        check("disco pieno", "No space left on device" in out, "-> ENOSPC, poi lo spazio torna libero")
+        out = sh(vm, "cd /mnt/spostata; umount /mnt; cd /; umount /mnt && echo smontato; ls /mnt | wc -l")
+        check("umount", "busy" in out and "smontato" in out and "\n0\n" in out,
+              "-> EBUSY con una cartella in uso, poi smontato")
+        vm.kill()
+
+        fsck("ext2 coerente dopo le scritture")
+        rc, out = host("debugfs", "-R", "cat /nuovo.txt", "build/disk.img")
+        rc2, out2 = host("sh", "-c", "debugfs -R 'dump /cartella/copia.bin /dev/stdout' build/disk.img 2>/dev/null | md5sum")
+        check("il PC legge cio' che Frog ha scritto", "ciao rana" in out and md5_file in out2,
+              "-> debugfs: nuovo.txt e copia.bin giusti")
+
+        vm = boot()
+        out = sh(vm, "mkdir -p /mnt; mount -o ro -t ext2 /dev/vda /mnt; cat /mnt/fisico; "
+                     "touch /mnt/x; grep vda /proc/mounts")
+        check("persistenza e sola lettura", "ciao rana" in out and "Read-only file system" in out
+              and "ext2 ro" in out, "-> i file ci sono ancora; con -o ro EROFS")
+        out = sh(vm, "mount -o remount,rw /mnt && seq 1 2000 > /mnt/numeri && sleep 2; echo fatto")
+        vm.kill()                                   # spento di colpo, senza umount
+        fsck("ext2 coerente dopo uno spegnimento brusco")
+        rc, out = host("debugfs", "-R", "cat /numeri", "build/disk.img")
+        check("scrittura in background", "\n1999\n2000\n" in out,
+              "-> i metadati arrivano sul disco da soli quando la CPU e' libera")
+
+        vm = boot()
         sh(vm, "mkdir -p /tmp/salva; echo prova di persistenza > /tmp/salva/nota; seq 1 500 > /tmp/salva/n")
         sh(vm, "tar -cf - -C /tmp salva | dd of=/dev/vda bs=512 seek=12288 2>/dev/null")
         vm.kill()
         vm = boot()
         out = sh(vm, "dd if=/dev/vda bs=512 skip=12288 count=64 2>/dev/null | tar -xf - -C /tmp; "
                      "cat /tmp/salva/nota; tail -1 /tmp/salva/n")
-        check("persistenza dopo il riavvio", "prova di persistenza" in out and "\n500\n" in out,
+        check("dispositivo grezzo dopo il riavvio", "prova di persistenza" in out and "\n500\n" in out,
               "-> tar scritto su /dev/vda e riletto in un nuovo avvio")
         vm.kill()
 

@@ -12,7 +12,6 @@ extern mknode_path, namei, root_inode, copy_to_user, copy_from_user
 
 KERNEL_VMA  equ 0xFFFFFFFF80000000
 VQ_MAX      equ 256
-EIO         equ 5
 
 ; registri del dispositivo legacy (offset dalla BAR0)
 VIO_FEATURES    equ 0x00

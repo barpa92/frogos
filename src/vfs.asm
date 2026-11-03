@@ -74,7 +74,9 @@ e_other:    db "errore", 10, 0
 ; ============================================================================
 section .text
 global vfs_init, namei, now_sec, strlen, is_dot, mknode_path
-global inode_new, inode_put, dir_lookup, dir_add, dir_remove
+global inode_new, inode_put, dir_lookup, dir_add, dir_remove, dir_link_mem, dir_ready
+global inode_data, inode_data_done
+extern ext2_load_dir, ext2_link, ext2_unlink, ext2_evict, ext2_slurp
 global file_new, file_put, fd_get, fd_alloc, at_start
 global get_user_path, lookup_parent, resolve_path, file_reserve, set_cwd, build_path
 global exec_lookup
@@ -157,6 +159,12 @@ inode_put:
     jne .keep
     cmp rdi, [root_inode]
     je .keep
+    cmp qword [rdi + I_EINO], 0
+    je .mem
+    push rdi
+    call ext2_evict             ; ext2: senza link sul disco sparisce anche li'
+    pop rdi
+.mem:
     push rdi
     cmp qword [rdi + I_CAP], 0
     je .nodata
@@ -171,6 +179,7 @@ inode_put:
 ; dir_lookup: rdi = directory, rsi = nome, rdx = lunghezza
 ; -> rax = inode (0 se non c'e'), rcx = voce
 dir_lookup:
+    call dir_ready
     mov r9, [rdi + I_CHILDREN]
 .entry:
     test r9, r9
@@ -198,9 +207,68 @@ dir_lookup:
     xor eax, eax
     ret
 
+; dir_ready: rdi = inode. Una cartella ext2 non ancora letta viene caricata
+; dal disco. Non tocca nessun registro.
+dir_ready:
+    cmp qword [rdi + I_EINO], 0
+    jne .ext2
+    ret
+.ext2:
+    test dword [rdi + I_EFLAGS], EF_LOADED
+    jnz .r
+    push rax
+    mov eax, [rdi + I_MODE]
+    and eax, S_IFMT
+    cmp eax, S_IFDIR
+    jne .not
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    call ext2_load_dir
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+.not:
+    pop rax
+.r:
+    ret
+
 ; dir_add: rdi = directory, rsi = nome, rdx = lunghezza, rcx = inode
-; -> rax = 0 o -ENOMEM. Aggiunge in coda (l'ordine dell'initramfs resta).
+; -> rax = 0 o -errno. Su una cartella ext2 la voce va prima sul disco
+; (l'inode, se nuovo, viene creato li'); poi in RAM.
 dir_add:
+    cmp qword [rdi + I_EINO], 0
+    jne .ext2
+    cmp qword [rcx + I_EINO], 0
+    je dir_link_mem
+    mov rax, -EXDEV             ; un file ext2 non puo' finire nella RAM
+    ret
+.ext2:
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    call ext2_link
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    test rax, rax
+    jz dir_link_mem
+    ret
+
+; dir_link_mem: come dir_add, ma solo nel VFS in RAM
+dir_link_mem:
     push rbx
     push r12
     push r13
@@ -245,6 +313,14 @@ dir_add:
 
 ; dir_remove: rdi = directory, rsi = voce -> rax = inode (nlink gia' calato)
 dir_remove:
+    cmp qword [rdi + I_EINO], 0
+    je dir_unlink_mem
+    push rdi
+    push rsi
+    call ext2_unlink            ; la voce sparisce prima dal disco
+    pop rsi
+    pop rdi
+dir_unlink_mem:
     push rbx
     push r12
     mov rbx, rdi
@@ -269,6 +345,28 @@ dir_remove:
     pop rax
     pop r12
     pop rbx
+    ret
+
+; inode_data: rdi = inode di un file -> rax = contenuto intero in memoria
+; (o -errno). Per ext2 e' una copia letta dal disco: va restituita con
+; inode_data_done. Serve a execve, mmap e cat della shell del kernel.
+inode_data:
+    cmp qword [rdi + I_EINO], 0
+    jne ext2_slurp
+    mov rax, [rdi + I_DATA]
+    test rax, rax
+    jnz .out
+    mov rax, zero_buf           ; file vuoto
+.out:
+    ret
+
+; inode_data_done: rdi = inode, rsi = puntatore restituito da inode_data
+inode_data_done:
+    cmp qword [rdi + I_EINO], 0
+    je .out
+    mov rdi, rsi
+    jmp kfree
+.out:
     ret
 
 ; ============================================================================
@@ -1172,6 +1270,8 @@ cmd_ls:
     call print_entry
     jmp .out
 .dir:
+    mov rdi, rax
+    call dir_ready
     mov r12, [rax + I_CHILDREN]
 .child:
     test r12, r12
@@ -1214,16 +1314,27 @@ cmd_cat:
     mov rax, -EACCES
     jmp .err
 .file:
-    mov r12, [rax + I_DATA]
-    mov r13, [rax + I_SIZE]
+    mov r13, rax
+    mov rdi, rax
+    call inode_data
+    IFERR .err
+    push r13                    ; inode
+    push rax                    ; contenuto
+    mov r12, rax
+    mov r13, [r13 + I_SIZE]
 .byte:
     test r13, r13
-    jz .out
+    jz .done
     movzx edi, byte [r12]
     call putc
     inc r12
     dec r13
     jmp .byte
+.done:
+    pop rsi
+    pop rdi
+    call inode_data_done
+    jmp .out
 .err:
     mov rdi, s_cat
     mov rsi, rbx
