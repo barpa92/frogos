@@ -1,18 +1,26 @@
 ; =============================================================================
-;  Frog OS - ext2.asm: filesystem ext2 vero su /dev/vda, in lettura e scrittura
+;  Frog OS - ext2.asm: filesystem ext2 su dischi virtio, in lettura e scrittura
+;
+;  Piu' dischi montati insieme (anche uno dentro l'altro, e la radice "/").
+;  Lo stato di un filesystem montato (superblocco, geometria, inode caricati)
+;  sta in variabili globali tra ctx_begin e ctx_end: ctx_switch le scambia
+;  con la copia nella struttura del mount, come switch_to fa con i processi.
+;  Ogni ingresso dal VFS prende il lock del disco (il processo puo' dormire
+;  durante l'I/O, che finisce con un interrupt) e passa al mount dell'inode.
 ;
 ;  Il VFS in RAM fa da cache dei nomi (come la dcache di Linux): una cartella
 ;  ext2 viene letta dal disco solo la prima volta che serve (dir_ready), e gli
-;  inode caricati stanno in una piccola tabella hash, cosi' i link fisici
+;  inode caricati stanno in una tabella hash per mount, cosi' i link fisici
 ;  puntano allo stesso inode del VFS.
 ;
-;  I dati dei file non restano in RAM: read/write vanno ai blocchi del disco
-;  (piu' blocchi contigui in una sola richiesta). I metadati - bitmap,
-;  tabelle degli inode, blocchi indiretti, blocchi delle cartelle - passano
-;  da una cache write-back di 32 blocchi; superblocco e descrittori di gruppo
-;  stanno in memoria. Tutto viene scritto da ext2_sync: con sync/fsync,
-;  umount, allo spegnimento, dopo 1 s di CPU ferma (ext2_idle, dallo
-;  scheduler) o dopo 3 s di lavoro continuo. Come il driver ext2 di Linux.
+;  Buffer cache unica per tutti i dischi (chiave: disco + blocco, hash e
+;  LRU, dimensione in base alla RAM): blocchi di dati e metadati. I dati dei
+;  file si scrivono subito ("write-through") e restano in cache per le letture
+;  successive; i blocchi letti in sequenza arrivano a gruppi di 16 KiB.
+;  I metadati (bitmap, tabelle degli inode, blocchi indiretti, cartelle)
+;  restano "sporchi" in cache e, con superblocco e descrittori di gruppo,
+;  vanno sul disco con sync/fsync, umount, allo spegnimento, dopo 1 s di CPU
+;  ferma (ext2_idle, dallo scheduler) o dopo 3 s di lavoro. Come Linux.
 ;
 ;  Sul disco: blocchi diretti, indiretti e doppi indiretti; voci di directory
 ;  a lunghezza variabile (con "filetype"). Le directory con indice htree
@@ -23,8 +31,9 @@
 bits 64
 %include "vfs.inc"
 
-extern blk_read, blk_write, blk_present, kmalloc, kfree, inode_new, puts
-extern dir_link_mem, now_sec, strlen, get_user_path, resolve_path, build_path
+extern blk_read, blk_write, blk_present, blk_count, blk_dev, disk_lock, disk_unlock
+extern disk_owner, kmalloc, kfree, inode_new, puts, dir_link_mem, dir_lookup
+extern now_sec, strlen, get_user_path, resolve_path, build_path, root_inode
 extern copy_to_user, copy_from_user, fd_get, upath, upath2, cwd_buf
 extern pmm_usable_frames, pmm_free_frames, ticks
 
@@ -34,10 +43,23 @@ ROCOMPAT_OK equ 0x3             ; sparse_super, large_file: si puo' scrivere
 INDEX_FL    equ 0x1000          ; directory con indice htree
 MS_RDONLY   equ 1
 MS_REMOUNT  equ 0x20
-HBUCKETS    equ 64
-NB          equ 32              ; blocchi nella cache dei metadati
+HBUCKETS    equ 64              ; inode caricati, per mount
+MAXM        equ 8               ; filesystem montati insieme
+HB          equ 1024            ; secchi della buffer cache
+RUNMAX      equ 16384           ; byte per richiesta al disco (il bounce del driver)
 FLUSH_IDLE  equ 100             ; a CPU ferma: scrive dopo 1 s
 FLUSH_BUSY  equ 300             ; durante il lavoro: dopo 3 s
+ENOTBLK     equ 15
+
+; buffer cache: un'intestazione per blocco
+BH_KEY      equ 0               ; (disco + 1) << 32 | blocco; 0 = libero
+BH_DATA     equ 8               ; un blocco del suo disco
+BH_DIRTY    equ 16
+BH_HNEXT    equ 24
+BH_PREV     equ 32              ; lista LRU: in testa il piu' recente
+BH_NEXT     equ 40
+BH_SECT     equ 48              ; settori per blocco di quel disco
+BH_SIZE     equ 64
 
 ; superblocco
 SB_INODES   equ 0
@@ -83,14 +105,17 @@ IN_ACL      equ 104
 IN_SIZEHI   equ 108
 
 section .bss
+; --- stato del filesystem montato corrente: lo scambia ctx_switch ----------
+ctx_begin:
 sb:         resb 1024           ; superblocco (byte 1024-2047 del disco)
-ino:        resb 1024           ; l'inode su cui si lavora ("cur_ino")
-icache:     resq HBUCKETS       ; inode ext2 presenti nel VFS
-mounted:    resq 1              ; inode del VFS su cui e' montato (0 = niente)
+icache:     resq HBUCKETS       ; inode di questo disco presenti nel VFS
+mounted:    resq 1              ; radice del mount nel VFS
 ro:         resq 1              ; montato in sola lettura
+mydev:      resq 1              ; numero del disco (0 = vda)
 bsize:      resq 1              ; byte per blocco
 bspb:       resq 1              ; settori per blocco
 ppb:        resq 1              ; puntatori per blocco
+runblk:     resq 1              ; blocchi in una richiesta da RUNMAX
 ipg:        resq 1
 bpg:        resq 1
 ngroups:    resq 1
@@ -99,38 +124,46 @@ first_data: resq 1
 gdt_block:  resq 1
 gdt_nblk:   resq 1
 gdt:        resq 1              ; tutti i descrittori di gruppo
-dbuf:       resq 1              ; buffer di un blocco: dati e directory
-bmbuf:      resq 1              ; bitmap
-itbuf:      resq 1              ; tabella degli inode
-zbuf:       resq 1              ; un blocco di zeri
-ind1:       resq 1              ; blocco indiretto (livello 1) e il suo numero:
-ind1_no:    resq 1              ; le due variabili devono restare vicine
-ind2:       resq 1
-ind2_no:    resq 1
-cur_ino:    resq 1
-bmap_new:   resq 1
-sbuf:       resq 1              ; 4 KiB: piu' blocchi contigui in una richiesta
-bc_no:      resq NB             ; cache dei metadati: numero del blocco (0 = vuoto)
-bc_buf:     resq NB
-bc_dirty:   resq NB
-bc_lru:     resq NB
-bc_clock:   resq 1
-dirty_since: resq 1             ; tick della prima modifica non ancora scritta
 sb_dirty:   resq 1
-bm_ptr:     resq 1
 gdt_dirty:  resq 1
 orig_state: resq 1
-saved:      resq 6              ; cartella coperta dal mount: figli, mode, mtime, ino, size, nlink
-global ext2_mnt_line
-ext2_mnt_line: resb 320         ; riga per /proc/mounts
+ctx_end:
+CTX_SIZE    equ ctx_end - ctx_begin
+
+; --- globali ------------------------------------------------------------------
+ino:        resb 1024           ; l'inode su cui si lavora ("cur_ino")
+cur_ino:    resq 1
+bmap_new:   resq 1
+bm_ptr:     resq 1
+dbuf:       resq 1              ; puntatori alle aree statiche qui sotto
+zbuf:       resq 1
+sbuf:       resq 1
+mnts:       resq MAXM           ; filesystem montati, in ordine di montaggio
+cur_ctx:    resq 1              ; di chi sono le variabili tra ctx_begin e ctx_end
+dirty_since: resq 1             ; tick della prima modifica non ancora scritta
+bh_hash:    resq HB
+lru_head:   resq 1
+lru_tail:   resq 1
+bh_count:   resq 1
+bh_bytes:   resq 1              ; memoria usata dai blocchi
+bh_max:     resq 1              ; ... e massima (byte)
+global bh_hits, bh_misses, bh_count, bh_max, bh_bytes
+bh_hits:    resq 1
+bh_misses:  resq 1
+sfs:        resq 15
+dbuf_area:  resb 4096
+zbuf_area:  resb 4096           ; resta sempre a zero
+sbuf_area:  resb RUNMAX
 
 section .rodata
 s_ext2:     db "ext2", 0
 s_ext3:     db "ext3", 0
 s_ext4:     db "ext4", 0
-s_vda:      db "/dev/vda", 0
 s_dotdot:   db "..", 0
-s_mnt1:     db "/dev/vda ", 0
+s_dev:      db "dev", 0          ; restano in RAM sopra una radice su disco
+s_proc:     db "proc", 0
+s_tmp:      db "tmp", 0
+s_mnt1:     db "/dev/vd", 0
 s_mnt_rw:   db " ext2 rw,relatime 0 0", 10, 0
 s_mnt_ro:   db " ext2 ro,relatime 0 0", 10, 0
 msg_feat:   db "ext2: funzioni non supportate (extent/ext4?): usa mke2fs -t ext2", 10, 0
@@ -140,10 +173,11 @@ msg_eio:    db "ext2: errore di lettura di una cartella", 10, 0
 ftype:      db 0, 5, 3, 0, 2, 0, 4, 0, 1, 0, 7, 0, 6, 0, 0, 0
 
 section .text
-global sys_mount, sys_umount2, sys_statfs, sys_fstatfs
+global sys_mount, sys_umount2, sys_statfs, sys_fstatfs, sys_sync
 global ext2_load_dir, ext2_link, ext2_unlink, ext2_evict, ext2_read, ext2_write
 global ext2_truncate, ext2_dirty, ext2_slurp, ext2_check_rm, ext2_check_link
-global ext2_check_write, ext2_shutdown, ext2_idle, sys_sync
+global ext2_check_write, ext2_shutdown, ext2_idle, ext2_emit_mounts
+global ext2_mount_root, bcache_inval_dev
 
 ; ============================================================================
 ;  Blocchi
@@ -193,54 +227,143 @@ flush_meta:
 .out:
     ret
 
-inval_ind:
-    mov qword [ind1_no], 0
-    mov qword [ind2_no], 0
-    ret
-
-; load_cached: eax = blocco, rdi = coppia (buffer, numero) -> rax = 0 / -EIO
-load_cached:
-    mov eax, eax
-    cmp rax, [rdi + 8]
-    je .ok
-    push rdi
-    push rax
-    mov rdi, [rdi]
-    call read_blk
-    pop rcx
-    pop rdi
-    test rax, rax
-    jnz .err
-    mov [rdi + 8], rcx
-    ret
-.err:
-    mov qword [rdi + 8], 0
-    ret
-.ok:
-    xor eax, eax
+inval_ind:                      ; (i blocchi indiretti stanno nella buffer cache)
     ret
 
 ; ============================================================================
-;  Cache dei metadati (write-back)
-;  Bitmap, tabelle degli inode, blocchi indiretti e blocchi delle cartelle
-;  passano da qui e vengono scritti sul disco da ext2_sync: con sync, fsync,
-;  umount, allo spegnimento, oppure da soli dopo qualche secondo. I dati dei
-;  file invece vanno subito sul disco e non entrano mai nella cache.
+;  Buffer cache (tutti i dischi)
 ; ============================================================================
-; bc_find: eax = blocco -> rcx = posto nella cache o -1
-bc_find:
+; bh_key: eax = blocco del disco corrente -> rax = chiave. Non tocca rdx.
+bh_key:
     mov eax, eax
-    xor ecx, ecx
-.l:
-    cmp rcx, NB
-    jae .no
-    cmp [bc_no + rcx*8], rax
-    je .yes
+    mov rcx, [mydev]
     inc rcx
+    shl rcx, 32
+    or rax, rcx
+    ret
+
+; bh_bucket: rax = chiave -> rcx = indirizzo del secchio
+bh_bucket:
+    mov rcx, rax
+    shr rcx, 32
+    imul ecx, ecx, 0x45D9F3B
+    xor ecx, eax
+    and ecx, HB - 1
+    lea rcx, [bh_hash + rcx*8]
+    ret
+
+; bh_find: rax = chiave -> rax = intestazione o 0
+bh_find:
+    mov rdx, rax
+    call bh_bucket
+    mov rax, [rcx]
+.l:
+    test rax, rax
+    jz .out
+    cmp [rax + BH_KEY], rdx
+    je .out
+    mov rax, [rax + BH_HNEXT]
     jmp .l
-.no:
-    mov rcx, -1
-.yes:
+.out:
+    ret
+
+; bh_unhash: rbx = intestazione -> fuori dalla tabella, chiave 0
+bh_unhash:
+    mov rax, [rbx + BH_KEY]
+    test rax, rax
+    jz .out
+    call bh_bucket
+.l:
+    mov rax, [rcx]
+    test rax, rax
+    jz .done
+    cmp rax, rbx
+    je .unl
+    lea rcx, [rax + BH_HNEXT]
+    jmp .l
+.unl:
+    mov rax, [rbx + BH_HNEXT]
+    mov [rcx], rax
+.done:
+    mov qword [rbx + BH_KEY], 0
+.out:
+    ret
+
+; bh_hashin: rbx = intestazione con la chiave
+bh_hashin:
+    mov rax, [rbx + BH_KEY]
+    call bh_bucket
+    mov rax, [rcx]
+    mov [rbx + BH_HNEXT], rax
+    mov [rcx], rbx
+    ret
+
+; lru_unlink / lru_front / lru_back: rbx = intestazione
+lru_unlink:
+    mov rax, [rbx + BH_PREV]
+    mov rcx, [rbx + BH_NEXT]
+    test rax, rax
+    jz .head
+    mov [rax + BH_NEXT], rcx
+    jmp .n
+.head:
+    mov [lru_head], rcx
+.n:
+    test rcx, rcx
+    jz .tail
+    mov [rcx + BH_PREV], rax
+    ret
+.tail:
+    mov [lru_tail], rax
+    ret
+
+lru_front:
+    mov qword [rbx + BH_PREV], 0
+    mov rax, [lru_head]
+    mov [rbx + BH_NEXT], rax
+    test rax, rax
+    jz .empty
+    mov [rax + BH_PREV], rbx
+    jmp .set
+.empty:
+    mov [lru_tail], rbx
+.set:
+    mov [lru_head], rbx
+    ret
+
+lru_back:
+    mov qword [rbx + BH_NEXT], 0
+    mov rax, [lru_tail]
+    mov [rbx + BH_PREV], rax
+    test rax, rax
+    jz .empty
+    mov [rax + BH_NEXT], rbx
+    jmp .set
+.empty:
+    mov [lru_head], rbx
+.set:
+    mov [lru_tail], rbx
+    ret
+
+; bh_writeback: rbx = intestazione sporca -> scritta sul suo disco
+bh_writeback:
+    push qword [blk_dev]
+    mov rax, [rbx + BH_KEY]
+    mov rcx, rax
+    shr rcx, 32
+    dec rcx
+    mov [blk_dev], rcx
+    mov eax, eax
+    imul rax, [rbx + BH_SECT]
+    mov rdi, rax
+    mov rsi, [rbx + BH_SECT]
+    mov rdx, [rbx + BH_DATA]
+    call blk_write
+    pop qword [blk_dev]
+    test rax, rax
+    jnz .out
+    mov qword [rbx + BH_DIRTY], 0
+.out:
     ret
 
 ; bget: eax = blocco -> rax = buffer nella cache o -EIO
@@ -258,67 +381,107 @@ bget_common:
     mov r13d, edx
     test eax, eax
     jz .eio
-    call bc_find
-    test rcx, rcx
-    js .miss
-    mov rbx, rcx
+    call bh_key
+    call bh_find
+    test rax, rax
+    jz .miss
+    inc qword [bh_hits]
+    mov rbx, rax
     test r13d, r13d
     jz .hit
-    mov rdi, [bc_buf + rbx*8]
+    mov rdi, [rbx + BH_DATA]
     mov rcx, [bsize]
     xor eax, eax
     rep stosb
 .hit:
-    inc qword [bc_clock]
-    mov rax, [bc_clock]
-    mov [bc_lru + rbx*8], rax
-    mov rax, [bc_buf + rbx*8]
+    call lru_unlink
+    call lru_front
+    mov rax, [rbx + BH_DATA]
     jmp .out
-.miss:                          ; posto libero, altrimenti il meno usato
-    xor ebx, ebx
-    mov rdx, -1
-    xor ecx, ecx
-.v:
-    cmp rcx, NB
-    jae .victim
-    cmp qword [bc_no + rcx*8], 0
-    je .empty
-    mov rax, [bc_lru + rcx*8]
-    cmp rax, rdx
-    jae .vn
-    mov rdx, rax
-    mov rbx, rcx
-.vn:
-    inc rcx
-    jmp .v
-.empty:
-    mov rbx, rcx
-.victim:
-    cmp qword [bc_dirty + rbx*8], 0
-    je .load
-    mov eax, [bc_no + rbx*8]
-    mov rdi, [bc_buf + rbx*8]
-    call write_blk
+.miss:
+    inc qword [bh_misses]
+    mov rax, [bh_bytes]
+    add rax, [bsize]
+    cmp rax, [bh_max]
+    ja .evict
+    mov edi, BH_SIZE
+    call kmalloc
     test rax, rax
-    jnz .eio
-    mov qword [bc_dirty + rbx*8], 0
-.load:
-    mov qword [bc_no + rbx*8], 0
-    mov rdi, [bc_buf + rbx*8]
+    jz .evict
+    mov rbx, rax
+    mov rdi, [bsize]
+    call kmalloc
+    test rax, rax
+    jz .nodata
+    mov [rbx + BH_DATA], rax
+    mov qword [rbx + BH_KEY], 0
+    inc qword [bh_count]
+    mov rax, [bsize]
+    add [bh_bytes], rax
+    jmp .fill
+.nodata:
+    mov rdi, rbx
+    call kfree
+.evict:                         ; il meno usato di recente, scritto se sporco
+    mov rbx, [lru_tail]
+    test rbx, rbx
+    jz .eio
+    cmp qword [rbx + BH_DIRTY], 0
+    je .clean
+    call bh_writeback
+    cmp qword [rbx + BH_DIRTY], 0
+    jne .eio
+.clean:
+    call bh_unhash
+    call lru_unlink
+    mov rax, [rbx + BH_SECT]    ; blocco di un disco con blocchi d'altra misura?
+    cmp rax, [bspb]
+    je .fill
+    shl rax, 9
+    sub [bh_bytes], rax
+    mov rdi, [rbx + BH_DATA]
+    call kfree
+    mov rdi, [bsize]
+    call kmalloc
+    test rax, rax
+    jz .lost
+    mov [rbx + BH_DATA], rax
+    mov rax, [bsize]
+    add [bh_bytes], rax
+.fill:
+    mov eax, r12d
+    call bh_key
+    mov [rbx + BH_KEY], rax
+    mov rax, [bspb]
+    mov [rbx + BH_SECT], rax
+    mov qword [rbx + BH_DIRTY], 0
+    call bh_hashin
+    call lru_front
     test r13d, r13d
     jnz .zero
     mov eax, r12d
+    mov rdi, [rbx + BH_DATA]
     call read_blk
     test rax, rax
-    jnz .eio
-    jmp .set
+    jnz .bad
+    mov rax, [rbx + BH_DATA]
+    jmp .out
 .zero:
+    mov rdi, [rbx + BH_DATA]
     mov rcx, [bsize]
     xor eax, eax
     rep stosb
-.set:
-    mov [bc_no + rbx*8], r12
-    jmp .hit
+    mov rax, [rbx + BH_DATA]
+    jmp .out
+.lost:                          ; senza memoria: l'intestazione sparisce
+    dec qword [bh_count]
+    mov rdi, rbx
+    call kfree
+    jmp .eio
+.bad:
+    call bh_unhash
+    call lru_unlink
+    call lru_back
 .eio:
     mov rax, -EIO
 .out:
@@ -327,53 +490,243 @@ bget_common:
     pop rbx
     ret
 
-; bmark: eax = blocco nella cache -> da scrivere
+; bmark: eax = blocco nella cache -> da scrivere (metadati: write-back)
 bmark:
-    call bc_find
-    test rcx, rcx
-    js .out
-    mov qword [bc_dirty + rcx*8], 1
+    call bh_key
+    call bh_find
+    test rax, rax
+    jz .out
+    mov qword [rax + BH_DIRTY], 1
     cmp qword [dirty_since], 0
     jne .out
-    mov rax, [ticks]
-    inc rax
-    mov [dirty_since], rax
+    mov rcx, [ticks]
+    inc rcx
+    mov [dirty_since], rcx
 .out:
     ret
 
 ; bforget: eax = blocco liberato -> fuori dalla cache senza scriverlo
 bforget:
-    call bc_find
-    test rcx, rcx
-    js .out
-    mov qword [bc_no + rcx*8], 0
-    mov qword [bc_dirty + rcx*8], 0
+    push rbx
+    call bh_key
+    call bh_find
+    test rax, rax
+    jz .out
+    mov rbx, rax
+    mov qword [rbx + BH_DIRTY], 0
+    call bh_unhash
+    call lru_unlink
+    call lru_back
+.out:
+    pop rbx
+    ret
+
+; bwrite_now: eax = blocco nella cache -> scritto subito (dati dei file)
+bwrite_now:
+    push rbx
+    call bh_key
+    call bh_find
+    test rax, rax
+    jz .none
+    mov rbx, rax
+    mov qword [rbx + BH_DIRTY], 1
+    call bh_writeback
+    xor eax, eax
+    cmp qword [rbx + BH_DIRTY], 0
+    je .out
+    mov rax, -EIO
+    jmp .out
+.none:
+    xor eax, eax
+.out:
+    pop rbx
+    ret
+
+; bcache_fill: eax = primo blocco, rcx = quanti (contigui) -> i mancanti
+; arrivano in cache con una richiesta sola (quelli presenti non si toccano:
+; potrebbero essere piu' nuovi del disco)
+bcache_fill:
+    push rbx
+    push r12
+    push r13
+    mov r12d, eax
+    mov r13, rcx
+    xor ebx, ebx
+.chk:
+    cmp rbx, r13
+    jae .ok
+    lea eax, [r12 + rbx]
+    call bh_key
+    call bh_find
+    test rax, rax
+    jz .read
+    inc rbx
+    jmp .chk
+.read:
+    mov rdi, r12
+    imul rdi, [bspb]
+    mov rsi, r13
+    imul rsi, [bspb]
+    mov rdx, [sbuf]
+    call blk_read
+    test rax, rax
+    jnz .out
+    xor ebx, ebx
+.ins:
+    cmp rbx, r13
+    jae .ok
+    lea eax, [r12 + rbx]
+    call bh_key
+    call bh_find
+    test rax, rax
+    jnz .nx
+    lea eax, [r12 + rbx]
+    call bgetz
+    cmp rax, -4095
+    jae .out
+    mov rdi, rax
+    mov rsi, rbx
+    imul rsi, [bsize]
+    add rsi, [sbuf]
+    mov rcx, [bsize]
+    rep movsb
+.nx:
+    inc rbx
+    jmp .ins
+.ok:
+    xor eax, eax
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; bcache_sync_dev: rdi = disco -> i suoi blocchi sporchi vanno sul disco
+bcache_sync_dev:
+    push rbx
+    push r12
+    lea r12, [rdi + 1]
+    mov rbx, [lru_head]
+.l:
+    test rbx, rbx
+    jz .out
+    cmp qword [rbx + BH_DIRTY], 0
+    je .n
+    mov rax, [rbx + BH_KEY]
+    shr rax, 32
+    cmp rax, r12
+    jne .n
+    call bh_writeback
+.n:
+    mov rbx, [rbx + BH_NEXT]
+    jmp .l
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; bcache_inval_dev: rdi = disco -> via i blocchi puliti (dopo una scrittura
+; grezza su /dev/vdX). bcache_drop_dev: via tutti (dopo umount e sync).
+bcache_inval_dev:
+    mov esi, 1
+    jmp bcache_drop
+bcache_drop_dev:
+    xor esi, esi
+bcache_drop:
+    push rbx
+    push r12
+    push r13
+    push r14
+    lea r12, [rdi + 1]
+    mov r13d, esi
+    mov rbx, [lru_head]
+.l:
+    test rbx, rbx
+    jz .out
+    mov r14, [rbx + BH_NEXT]
+    mov rax, [rbx + BH_KEY]
+    shr rax, 32
+    cmp rax, r12
+    jne .n
+    test r13d, r13d
+    jz .drop
+    cmp qword [rbx + BH_DIRTY], 0
+    jne .n
+.drop:
+    mov qword [rbx + BH_DIRTY], 0
+    call bh_unhash
+    call lru_unlink
+    call lru_back
+.n:
+    mov rbx, r14
+    jmp .l
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ============================================================================
+;  Contesto del mount, lock e scritture differite
+; ============================================================================
+; ctx_save: le variabili del mount corrente tornano nella sua struttura
+ctx_save:
+    mov rax, [cur_ctx]
+    test rax, rax
+    jz .out
+    lea rdi, [rax + M_CTX]
+    mov rsi, ctx_begin
+    mov ecx, CTX_SIZE
+    rep movsb
 .out:
     ret
 
-; ext2_sync: tutto cio' che e' in memoria va sul disco
+; ctx_switch: rdi = mount -> le sue variabili diventano quelle correnti
+ctx_switch:
+    cmp rdi, [cur_ctx]
+    je .dev
+    push rdi
+    call ctx_save
+    pop rsi
+    mov [cur_ctx], rsi
+    lea rsi, [rsi + M_CTX]
+    mov rdi, ctx_begin
+    mov ecx, CTX_SIZE
+    rep movsb
+.dev:
+    mov rax, [mydev]
+    mov [blk_dev], rax
+    ret
+
+; ext2_sync: il mount corrente va sul disco (blocchi sporchi, superblocco, gruppi)
 ext2_sync:
     cmp qword [mounted], 0
     je .out
+    mov rdi, [mydev]
+    call bcache_sync_dev
+    call flush_meta
+.out:
+    ret
+
+; sync_all: tutti i mount (col lock preso)
+sync_all:
     push rbx
     xor ebx, ebx
 .l:
-    cmp rbx, NB
-    jae .meta
-    cmp qword [bc_dirty + rbx*8], 0
-    je .n
-    mov eax, [bc_no + rbx*8]
-    mov rdi, [bc_buf + rbx*8]
-    call write_blk
-    mov qword [bc_dirty + rbx*8], 0
+    cmp rbx, MAXM
+    jae .done
+    mov rdi, [mnts + rbx*8]
+    test rdi, rdi
+    jz .n
+    call ctx_switch
+    call ext2_sync
 .n:
     inc rbx
     jmp .l
-.meta:
-    call flush_meta
+.done:
     mov qword [dirty_since], 0
     pop rbx
-.out:
     ret
 
 ; maybe_flush: alla fine di un'operazione, scrive se le modifiche sono vecchie
@@ -384,26 +737,159 @@ maybe_flush:
     mov rcx, [ticks]
     sub rcx, rax
     cmp rcx, FLUSH_BUSY
-    jae ext2_sync
+    jae sync_all
 .out:
     ret
 
 ; ext2_idle: chiamata dallo scheduler quando la CPU non ha niente da fare
+; (interrupt disabilitati: il driver aspetta girando, senza dormire)
 ext2_idle:
     mov rax, [dirty_since]
     test rax, rax
     jz .out
+    cmp qword [disk_owner], 0   ; qualcuno sta usando il disco (e dorme)
+    jne .out
     mov rcx, [ticks]
     sub rcx, rax
     cmp rcx, FLUSH_IDLE
-    jae ext2_sync
+    jb .out
+    call disk_lock
+    call sync_all
+    call disk_unlock
 .out:
     ret
 
 ; sync() / fsync(fd) / fdatasync(fd) / syncfs(fd)
 sys_sync:
-    call ext2_sync
+    call disk_lock
+    call sync_all
+    call disk_unlock
     xor eax, eax
+    ret
+
+; enter: r11 = mount, r10 = funzione interna. Prende il lock, passa al mount,
+; chiama la funzione con gli stessi argomenti e rilascia il lock.
+enter:
+    test r11, r11
+    jz .inval
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    push r8
+    push r9
+    push r10
+    push r11
+    call disk_lock
+    mov rdi, [rsp]
+    call ctx_switch
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    call r10
+    push rax
+    call disk_unlock
+    pop rax
+    ret
+.inval:
+    mov rax, -EINVAL
+    ret
+
+; ingressi dal VFS: il mount viene dall'inode
+ext2_load_dir:
+    mov r11, [rdi + I_EMNT]
+    mov r10, do_load_dir
+    jmp enter
+ext2_link:
+    mov r11, [rdi + I_EMNT]
+    mov r10, do_link
+    jmp enter
+ext2_unlink:
+    mov r11, [rdi + I_EMNT]
+    mov r10, do_unlink
+    jmp enter
+ext2_evict:
+    mov r11, [rdi + I_EMNT]
+    mov r10, do_evict
+    jmp enter
+ext2_truncate:
+    mov r11, [rdi + I_EMNT]
+    mov r10, do_truncate
+    jmp enter
+ext2_slurp:
+    mov r11, [rdi + I_EMNT]
+    mov r10, do_slurp
+    jmp enter
+ext2_dirty:
+    xor eax, eax
+    cmp qword [rdi + I_EINO], 0
+    je .ret
+    mov r11, [rdi + I_EMNT]
+    mov r10, do_dirty
+    jmp enter
+.ret:
+    ret
+ext2_read:
+    mov r11, [r8 + F_INODE]
+    mov r11, [r11 + I_EMNT]
+    mov r10, do_read
+    jmp enter
+ext2_write:
+    mov r11, [r8 + F_INODE]
+    mov r11, [r11 + I_EMNT]
+    mov r10, do_write
+    jmp enter
+
+; ============================================================================
+;  Controlli senza lock (usano solo l'intestazione del mount)
+; ============================================================================
+; ext2_check_write: rdi = inode -> rax = 0 o -EROFS
+ext2_check_write:
+    xor eax, eax
+    cmp qword [rdi + I_EINO], 0
+    je .out
+    mov rcx, [rdi + I_EMNT]
+    test rcx, rcx
+    jz .out
+    cmp qword [rcx + M_RO], 0
+    je .out
+    mov rax, -EROFS
+.out:
+    ret
+
+; ext2_check_rm: rdi = cartella, rsi = inode da togliere -> 0 / -EROFS / -EBUSY
+ext2_check_rm:
+    test dword [rsi + I_EFLAGS], EF_MNTROOT
+    jnz .busy                   ; un punto di montaggio
+    cmp qword [rdi + I_EINO], 0
+    je .w
+    cmp qword [rsi + I_EINO], 0
+    je .busy                    ; /dev, /proc... in RAM sopra il disco
+.w:
+    jmp ext2_check_write
+.busy:
+    mov rax, -EBUSY
+    ret
+
+; ext2_check_link: rdi = cartella, rsi = inode esistente da collegare
+; -> 0 / -EXDEV (filesystem diversi) / -EBUSY / -EROFS
+ext2_check_link:
+    test dword [rsi + I_EFLAGS], EF_MNTROOT
+    jnz .busy
+    mov rax, [rdi + I_EMNT]
+    cmp rax, [rsi + I_EMNT]
+    jne .xdev
+    jmp ext2_check_write
+.xdev:
+    mov rax, -EXDEV
+    ret
+.busy:
+    mov rax, -EBUSY
     ret
 
 ; ============================================================================
@@ -823,89 +1309,374 @@ write_owner:
 .out:
     ret
 
-; read_k: rdi = destinazione (kernel), rsi = byte dall'inizio dell'inode in
-; "ino", edx = 1 per una cartella (i suoi blocchi passano dalla cache)
-; -> rax = 0 / -errno
-read_k:
+; read_range: rdi = destinazione, rsi = posizione, rdx = byte, ecx = 1 se la
+; destinazione e' nello spazio utente (inode in "ino") -> rax = byte copiati,
+; oppure -errno se non ne ha copiato nessuno. I blocchi contigui fino alla
+; fine del file arrivano in cache con una richiesta sola (read-ahead).
+read_range:
     push rbx
+    push rbp
     push r12
     push r13
     push r14
+    push r15
     mov r12, rdi
-    mov r13, rsi
-    mov r14d, edx
+    mov r14, rsi
+    mov r15, rdx
+    mov ebp, ecx
     xor ebx, ebx
-.blk:
-    test r13, r13
-    jz .ok
-    mov eax, ebx
+.loop:
+    test r15, r15
+    jz .done
+    mov rax, r14
     xor edx, edx
-    call bmap
+    div qword [bsize]
+    push rax                    ; blocco logico
+    mov eax, [ino + IN_SIZE]    ; blocchi fino alla fine del file
+    add rax, [bsize]
+    dec rax
+    xor edx, edx
+    div qword [bsize]
+    sub rax, [rsp]
+    ja .k
+    mov eax, 1
+.k:
+    cmp rax, [runblk]
+    jbe .k2
+    mov rax, [runblk]
+.k2:
+    mov rcx, rax
+    pop rax
+    xor edx, edx
+    call map_run
     test rdx, rdx
-    jnz .err
-    mov rcx, [bsize]
-    cmp rcx, r13
-    jbe .n
-    mov rcx, r13
-.n:
+    jnz .err_rdx
     test eax, eax
-    jnz .read
-    mov rdi, r12                ; buco: zeri
+    jz .hole
+    mov r13d, eax
     push rcx
-    xor eax, eax
-    rep stosb
+    call bcache_fill
     pop rcx
-    jmp .next
-.read:
-    test r14d, r14d
-    jz .direct
-    push rcx
+    push rcx                    ; [rsp] = blocchi del gruppo ancora da usare
+.blk:
+    cmp qword [rsp], 0
+    je .run_done
+    test r15, r15
+    jz .run_done
+    mov eax, r13d
     call bget
-    pop rcx
     cmp rax, -4095
-    jae .out
+    jae .err_pop
     mov rsi, rax
-    mov rdi, r12
-    push rcx
-    rep movsb
-    pop rcx
-    jmp .next
-.direct:
-    cmp rcx, [bsize]
-    jne .partial
-    mov rdi, r12                ; blocco intero: direttamente a destinazione
-    push rcx
-    call read_blk
-    pop rcx
+    call .chunk
+    call .copy
     test rax, rax
-    jnz .out
-    jmp .next
-.partial:
-    push rcx
-    mov rdi, [dbuf]
-    call read_blk
-    pop rcx
-    test rax, rax
-    jnz .out
-    mov rsi, [dbuf]
-    mov rdi, r12
-    push rcx
-    rep movsb
-    pop rcx
-.next:
-    add r12, rcx
-    sub r13, rcx
-    inc ebx
+    jnz .err_pop
+    inc r13d
+    dec qword [rsp]
     jmp .blk
-.ok:
-    xor eax, eax
-    jmp .out
-.err:
+.run_done:
+    add rsp, 8
+    jmp .loop
+.hole:                          ; buco nel file: zeri
+    mov rsi, [zbuf]
+    call .chunk
+    call .copy
+    test rax, rax
+    jnz .err
+    jmp .loop
+.err_pop:
+    add rsp, 8
+    jmp .err
+.err_rdx:
     mov rax, rdx
+.err:
+    test rbx, rbx
+    jnz .done
+    jmp .out
+.done:
+    mov rax, rbx
 .out:
+    pop r15
     pop r14
     pop r13
     pop r12
+    pop rbp
+    pop rbx
+    ret
+; .chunk: rsi = inizio del blocco -> rsi += offset di r14, rcx = byte da copiare
+.chunk:
+    mov rax, r14
+    xor edx, edx
+    div qword [bsize]
+    add rsi, rdx
+    mov rcx, [bsize]
+    sub rcx, rdx
+    cmp rcx, r15
+    jbe .cr
+    mov rcx, r15
+.cr:
+    ret
+; .copy: rsi, rcx -> a r12 + rbx, poi avanza -> rax = 0 / -EFAULT
+.copy:
+    lea rdi, [r12 + rbx]
+    push rcx
+    test ebp, ebp
+    jz .kern
+    mov rdx, rcx
+    call copy_to_user
+    pop rcx
+    test rax, rax
+    jnz .cret
+    jmp .adv
+.kern:
+    rep movsb
+    pop rcx
+.adv:
+    add rbx, rcx
+    add r14, rcx
+    sub r15, rcx
+    xor eax, eax
+.cret:
+    ret
+
+; read_k: rdi = destinazione (kernel), rsi = byte dall'inizio dell'inode in
+; "ino" (edx ignorato) -> rax = 0 / -errno
+read_k:
+    push rsi
+    mov rdx, rsi
+    xor esi, esi
+    xor ecx, ecx
+    call read_range
+    pop rcx
+    cmp rax, rcx
+    je .ok
+    test rax, rax
+    js .out
+    mov rax, -EIO
+.out:
+    ret
+.ok:
+    xor eax, eax
+    ret
+
+; do_read: r8 = file, rsi = buffer utente, rdx = byte -> letti o -errno
+do_read:
+    push rbx
+    push r12
+    push r13
+    mov rbx, r8
+    mov r12, rsi
+    mov r13, rdx
+    mov r9, [rbx + F_INODE]
+    mov rax, [rbx + F_POS]
+    mov rcx, [r9 + I_SIZE]
+    cmp rax, rcx
+    jae .zero
+    sub rcx, rax
+    cmp r13, rcx
+    jbe .n
+    mov r13, rcx
+.n:
+    mov eax, [r9 + I_EINO]
+    call iread
+    test rax, rax
+    jnz .out
+    mov rdi, r12
+    mov rsi, [rbx + F_POS]
+    mov rdx, r13
+    mov ecx, 1
+    call read_range
+    test rax, rax
+    js .out
+    add [rbx + F_POS], rax
+    jmp .out
+.zero:
+    xor eax, eax
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; do_write: r8 = file, rsi = buffer utente, rdx = byte -> scritti o -errno.
+; I dati vanno subito sul disco (blocchi interi contigui in una richiesta) e
+; restano in cache.
+do_write:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rax, -EROFS
+    cmp qword [ro], 0
+    jne .out
+    mov rbx, r8
+    mov r12, rsi
+    mov r15, rdx
+    mov r13, [rbx + F_INODE]
+    mov r14, [rbx + F_POS]
+    test dword [rbx + F_FLAGS], O_APPEND
+    jz .pos
+    mov r14, [r13 + I_SIZE]
+.pos:
+    xor ebp, ebp
+    test r15, r15
+    jz .ret
+    call max_size
+    mov rcx, r14
+    add rcx, r15
+    jc .fbig
+    cmp rcx, rax
+    ja .fbig
+    mov eax, [r13 + I_EINO]
+    call iread
+    test rax, rax
+    jnz .out
+.loop:
+    test r15, r15
+    jz .done
+    mov rax, r14
+    xor edx, edx
+    div qword [bsize]
+    test rdx, rdx
+    jnz .part
+    cmp r15, [bsize]
+    jb .part
+    push rax                    ; blocchi interi: quanti in una richiesta
+    mov rax, r15
+    xor edx, edx
+    div qword [bsize]
+    mov rcx, rax
+    cmp rcx, [runblk]
+    jbe .k
+    mov rcx, [runblk]
+.k:
+    pop rax
+    mov edx, 1
+    call map_run
+    test rdx, rdx
+    jnz .err_rdx
+    push rax                    ; [rsp+16] = primo blocco
+    push rcx                    ; [rsp+8]  = quanti
+    mov rdx, rcx
+    imul rdx, [bsize]
+    push rdx                    ; [rsp]    = byte
+    mov rdi, [sbuf]
+    lea rsi, [r12 + rbp]
+    call copy_from_user
+    test rax, rax
+    jnz .err_pop
+    mov rdi, [rsp + 16]
+    imul rdi, [bspb]
+    mov rsi, [rsp + 8]
+    imul rsi, [bspb]
+    mov rdx, [sbuf]
+    call blk_write
+    test rax, rax
+    jnz .err_pop
+    xor ecx, ecx                ; anche in cache, per chi rilegge
+.upd:
+    cmp rcx, [rsp + 8]
+    jae .upd_done
+    push rcx
+    mov eax, [rsp + 24]
+    add eax, ecx
+    call bgetz
+    pop rcx
+    cmp rax, -4095
+    jae .upd_next
+    mov rdi, rax
+    mov rsi, rcx
+    imul rsi, [bsize]
+    add rsi, [sbuf]
+    push rcx
+    mov rcx, [bsize]
+    rep movsb
+    pop rcx
+.upd_next:
+    inc rcx
+    jmp .upd
+.upd_done:
+    pop rdx
+    add rsp, 16
+    add rbp, rdx
+    add r14, rdx
+    sub r15, rdx
+    jmp .loop
+.part:                          ; pezzo di un blocco: lettura, modifica, scrittura
+    push rdx
+    mov edx, 1
+    call bmap
+    pop rcx
+    test rdx, rdx
+    jnz .err_rdx
+    mov r8, [bsize]
+    sub r8, rcx
+    cmp r8, r15
+    jbe .c
+    mov r8, r15
+.c:
+    push rax                    ; [rsp+16] = blocco
+    push rcx                    ; [rsp+8]  = offset
+    push r8                     ; [rsp]    = byte
+    cmp qword [bmap_new], 0
+    jne .new
+    call bget
+    jmp .got
+.new:
+    call bgetz                  ; blocco appena allocato: zeri
+.got:
+    cmp rax, -4095
+    jae .err_pop
+    mov rdi, rax
+    add rdi, [rsp + 8]
+    lea rsi, [r12 + rbp]
+    mov rdx, [rsp]
+    call copy_from_user
+    test rax, rax
+    jnz .fault_pop
+    mov eax, [rsp + 16]
+    call bwrite_now
+    test rax, rax
+    jnz .err_pop
+    pop rdx
+    add rsp, 16
+    add rbp, rdx
+    add r14, rdx
+    sub r15, rdx
+    jmp .loop
+.fault_pop:                     ; il buffer e' a meta': meglio non tenerlo
+    mov eax, [rsp + 16]
+    call bforget
+    mov rax, -EFAULT
+.err_pop:
+    add rsp, 24
+    jmp .err
+.err_rdx:
+    mov rax, rdx
+.err:
+    test rbp, rbp
+    jnz .done
+    push rax
+    call finish_write
+    pop rax
+    jmp .out
+.done:
+    call finish_write
+.ret:
+    mov [rbx + F_POS], r14
+    mov rax, rbp
+    jmp .out
+.fbig:
+    mov rax, -EFBIG
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
     pop rbx
     ret
 
@@ -1421,6 +2192,8 @@ icache_del:
 ; ============================================================================
 ; fill_vfs: rdi = inode del VFS, "ino" letto -> campi copiati
 fill_vfs:
+    mov rax, [cur_ctx]
+    mov [rdi + I_EMNT], rax
     movzx eax, word [ino + IN_LINKS]
     mov [rdi + I_ELINKS], eax
     mov eax, [ino + IN_BLOCKS]
@@ -1532,14 +2305,16 @@ make_vfs:
     pop rbx
     ret
 
-; ext2_load_dir: rdi = cartella del VFS con I_EINO, ancora da leggere
-ext2_load_dir:
+; do_load_dir: rdi = cartella del VFS con I_EINO, ancora da leggere
+do_load_dir:
     push rbx
     push rbp
     push r12
     push r13
     push r14
     mov rbx, rdi
+    test dword [rbx + I_EFLAGS], EF_LOADED
+    jnz .out                    ; un altro l'ha letta mentre aspettavamo il lock
     or dword [rbx + I_EFLAGS], EF_LOADED
     cmp qword [mounted], 0
     je .out
@@ -1583,6 +2358,13 @@ ext2_load_dir:
     cmp word [rbp + 8], '..'
     je .entry
 .child:
+    mov rdi, rbx                ; nome gia' presente in RAM (es. /dev sopra la
+    lea rsi, [rbp + 8]          ; radice del disco): quello del disco resta coperto
+    movzx edx, byte [rbp + 6]
+    call dir_lookup
+    test rax, rax
+    jnz .entry
+    mov eax, [rbp]
     call icache_get             ; link fisico gia' caricato?
     test rax, rax
     jnz .have
@@ -1628,50 +2410,6 @@ sync_vfs:
     call fill_vfs
 .out:
     pop rbx
-    ret
-
-; ============================================================================
-;  Agganci chiamati dal VFS
-; ============================================================================
-; ext2_check_write: rdi = inode -> rax = 0 o -EROFS
-ext2_check_write:
-    xor eax, eax
-    cmp qword [rdi + I_EINO], 0
-    je .out
-    cmp qword [ro], 0
-    je .out
-    mov rax, -EROFS
-.out:
-    ret
-
-; ext2_check_rm: rdi = cartella, rsi = inode da togliere -> 0 / -EROFS / -EBUSY
-ext2_check_rm:
-    mov rax, -EBUSY
-    cmp rsi, [mounted]
-    je .out
-    call ext2_check_write
-.out:
-    ret
-
-; ext2_check_link: rdi = cartella, rsi = inode esistente da collegare
-; -> 0 / -EXDEV (filesystem diversi) / -EROFS
-ext2_check_link:
-    mov rax, [rdi + I_EINO]
-    test rax, rax
-    setnz al
-    mov rcx, [rsi + I_EINO]
-    test rcx, rcx
-    setnz cl
-    cmp al, cl
-    jne .xdev
-    cmp rsi, [mounted]
-    je .busy
-    jmp ext2_check_write
-.xdev:
-    mov rax, -EXDEV
-    ret
-.busy:
-    mov rax, -EBUSY
     ret
 
 ; ext2_create: rdi = inode nuovo del VFS, rsi = cartella -> rax = 0 / -errno
@@ -1817,7 +2555,7 @@ ext2_create:
 ; ext2_link: rdi = cartella ext2, rsi = nome, rdx = lunghezza, rcx = inode
 ; (nuovo, oppure gia' sul disco per link e rename) -> rax = 0 / -errno.
 ; Scrive la voce sul disco; la voce in RAM la aggiunge dir_add.
-ext2_link:
+do_link:
     push rbx
     push rbp
     push r12
@@ -1830,9 +2568,22 @@ ext2_link:
     mov rax, -EROFS
     cmp qword [ro], 0
     jne .out
+    mov rdi, rbx                ; il nome c'e' gia' (un altro processo l'ha
+    mov rsi, r12                ; creato mentre aspettavamo il disco)?
+    mov rdx, r13
+    call dir_lookup
+    test rax, rax
+    mov rax, -EEXIST
+    jnz .out
     xor ebp, ebp
     cmp qword [r14 + I_EINO], 0
-    jne .exists
+    je .new
+    mov rax, [r14 + I_EMNT]     ; un altro disco: niente link
+    cmp rax, [rbx + I_EMNT]
+    mov rax, -EXDEV
+    jne .out
+    jmp .exists
+.new:
     mov rax, -EXDEV
     cmp dword [r14 + I_NLINK], 0
     jne .out
@@ -1902,7 +2653,7 @@ ext2_link:
     ret
 
 ; ext2_unlink: rdi = cartella ext2, rsi = voce del VFS che sta per sparire
-ext2_unlink:
+do_unlink:
     push rbx
     push r12
     push r13
@@ -1946,7 +2697,7 @@ ext2_unlink:
 
 ; ext2_evict: rdi = inode del VFS che sta per essere liberato. Se sul disco
 ; non ha piu' link, sparisce anche li' (come un file "orfano" di Linux).
-ext2_evict:
+do_evict:
     push rbx
     mov rbx, rdi
     call icache_del
@@ -1959,150 +2710,6 @@ ext2_evict:
 .out:
     mov qword [rbx + I_EINO], 0
     pop rbx
-    ret
-
-; ext2_read: r8 = file, rsi = buffer utente, rdx = byte -> letti o -errno
-ext2_read:
-    push rbx
-    push rbp
-    push r12
-    push r13
-    push r14
-    push r15
-    mov rbx, r8
-    mov r12, rsi
-    mov r13, [rbx + F_INODE]
-    mov r14, [rbx + F_POS]
-    xor ebp, ebp
-    mov rax, [r13 + I_SIZE]
-    cmp r14, rax
-    jae .done
-    sub rax, r14
-    cmp rdx, rax
-    jbe .n
-    mov rdx, rax
-.n:
-    mov r15, rdx
-    mov eax, [r13 + I_EINO]
-    call iread
-    test rax, rax
-    jnz .err
-.loop:
-    test r15, r15
-    jz .done
-    mov rax, r14
-    xor edx, edx
-    div qword [bsize]
-    test rdx, rdx               ; blocchi interi: piu' insieme, se contigui
-    jnz .part
-    cmp r15, [bsize]
-    jb .part
-    call run_len
-    xor edx, edx
-    call map_run
-    test rdx, rdx
-    jnz .err_rdx
-    mov rsi, [zbuf]             ; buco: un blocco di zeri
-    test eax, eax
-    jz .run_copy
-    push rcx
-    mov rdi, rax
-    imul rdi, [bspb]
-    mov rsi, rcx
-    imul rsi, [bspb]
-    mov rdx, [sbuf]
-    call blk_read
-    pop rcx
-    test rax, rax
-    jnz .err
-    mov rsi, [sbuf]
-.run_copy:
-    mov rdx, rcx
-    imul rdx, [bsize]
-    lea rdi, [r12 + rbp]
-    push rdx
-    call copy_to_user
-    pop rdx
-    test rax, rax
-    jnz .err
-    add rbp, rdx
-    add r14, rdx
-    sub r15, rdx
-    jmp .loop
-.part:
-    push rdx                    ; offset nel blocco
-    xor edx, edx
-    call bmap
-    pop rcx
-    test rdx, rdx
-    jnz .err_rdx
-    mov r8, [bsize]
-    sub r8, rcx
-    cmp r8, r15
-    jbe .c
-    mov r8, r15
-.c:
-    push rcx
-    push r8
-    mov rsi, [zbuf]             ; buco: zeri
-    test eax, eax
-    jz .copy
-    mov rdi, [dbuf]
-    call read_blk
-    test rax, rax
-    jnz .err_pop
-    mov rsi, [dbuf]
-.copy:
-    pop rdx
-    pop rcx
-    add rsi, rcx
-    lea rdi, [r12 + rbp]
-    push rdx
-    call copy_to_user
-    pop rdx
-    test rax, rax
-    jnz .err
-    add rbp, rdx
-    add r14, rdx
-    sub r15, rdx
-    jmp .loop
-.err_pop:
-    add rsp, 16
-    jmp .err
-.err_rdx:
-    mov rax, rdx
-.err:
-    test rbp, rbp
-    jnz .done
-    jmp .out
-.done:
-    mov [rbx + F_POS], r14
-    mov rax, rbp
-.out:
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop rbp
-    pop rbx
-    ret
-
-; run_len: r15 = byte che mancano -> rcx = blocchi interi da fare insieme
-; (al massimo 4 KiB, la richiesta piu' grande del driver). Non tocca rax.
-run_len:
-    push rax
-    mov rax, r15
-    xor edx, edx
-    div qword [bsize]
-    mov rcx, rax
-    mov eax, 4096
-    xor edx, edx
-    div qword [bsize]
-    cmp rcx, rax
-    jbe .o
-    mov rcx, rax
-.o:
-    pop rax
     ret
 
 ; map_run: eax = blocco logico, edx = allocare?, rcx = blocchi al massimo
@@ -2163,156 +2770,6 @@ max_size:
 .out:
     ret
 
-; ext2_write: r8 = file, rsi = buffer utente, rdx = byte -> scritti o -errno
-ext2_write:
-    push rbx
-    push rbp
-    push r12
-    push r13
-    push r14
-    push r15
-    mov rax, -EROFS
-    cmp qword [ro], 0
-    jne .out
-    mov rbx, r8
-    mov r12, rsi
-    mov r15, rdx
-    mov r13, [rbx + F_INODE]
-    mov r14, [rbx + F_POS]
-    test dword [rbx + F_FLAGS], O_APPEND
-    jz .pos
-    mov r14, [r13 + I_SIZE]
-.pos:
-    xor ebp, ebp
-    test r15, r15
-    jz .ret
-    call max_size
-    mov rcx, r14
-    add rcx, r15
-    jc .fbig
-    cmp rcx, rax
-    ja .fbig
-    mov eax, [r13 + I_EINO]
-    call iread
-    test rax, rax
-    jnz .out
-.loop:
-    test r15, r15
-    jz .done
-    mov rax, r14
-    xor edx, edx
-    div qword [bsize]
-    test rdx, rdx               ; blocchi interi: una richiesta sola se contigui
-    jnz .part
-    cmp r15, [bsize]
-    jb .part
-    call run_len
-    mov edx, 1
-    call map_run
-    test rdx, rdx
-    jnz .err_rdx
-    push rax                    ; primo blocco
-    push rcx                    ; quanti
-    mov rdx, rcx
-    imul rdx, [bsize]
-    push rdx
-    mov rdi, [sbuf]
-    lea rsi, [r12 + rbp]
-    call copy_from_user
-    test rax, rax
-    jnz .err_pop
-    mov rdi, [rsp + 16]
-    imul rdi, [bspb]
-    mov rsi, [rsp + 8]
-    imul rsi, [bspb]
-    mov rdx, [sbuf]
-    call blk_write
-    test rax, rax
-    jnz .err_pop
-    pop rdx
-    add rsp, 16
-    add rbp, rdx
-    add r14, rdx
-    sub r15, rdx
-    jmp .loop
-.part:
-    push rdx
-    mov edx, 1
-    call bmap
-    pop rcx
-    test rdx, rdx
-    jnz .err_rdx
-    mov r8, [bsize]
-    sub r8, rcx
-    cmp r8, r15
-    jbe .c
-    mov r8, r15
-.c:
-    push rax                    ; blocco
-    push rcx                    ; offset
-    push r8                     ; byte
-    cmp r8, [bsize]
-    je .fill                    ; blocco intero: niente da leggere
-    cmp qword [bmap_new], 0
-    jne .zero
-    mov rdi, [dbuf]
-    call read_blk
-    test rax, rax
-    jnz .err_pop
-    jmp .fill
-.zero:
-    mov rdi, [dbuf]
-    mov rsi, [zbuf]
-    mov rcx, [bsize]
-    rep movsb
-.fill:
-    mov rdi, [dbuf]
-    add rdi, [rsp + 8]
-    lea rsi, [r12 + rbp]
-    mov rdx, [rsp]
-    call copy_from_user
-    test rax, rax
-    jnz .err_pop
-    mov eax, [rsp + 16]
-    mov rdi, [dbuf]
-    call write_blk
-    test rax, rax
-    jnz .err_pop
-    pop rdx
-    add rsp, 16
-    add rbp, rdx
-    add r14, rdx
-    sub r15, rdx
-    jmp .loop
-.err_pop:
-    add rsp, 24
-    jmp .err
-.err_rdx:
-    mov rax, rdx
-.err:
-    test rbp, rbp
-    jnz .done
-    push rax
-    call finish_write
-    pop rax
-    jmp .out
-.done:
-    call finish_write
-.ret:
-    mov [rbx + F_POS], r14
-    mov rax, rbp
-    jmp .out
-.fbig:
-    mov rax, -EFBIG
-.out:
-    pop r15
-    pop r14
-    pop r13
-    pop r12
-    pop rbp
-    pop rbx
-    ret
-
 ; finish_write (per ext2_write): r13 = inode del VFS, r14 = posizione finale
 finish_write:
     cmp r14, [r13 + I_SIZE]
@@ -2330,7 +2787,7 @@ finish_write:
     jmp maybe_flush
 
 ; ext2_truncate: rdi = inode del VFS, rsi = nuova dimensione -> 0 / -errno
-ext2_truncate:
+do_truncate:
     push rbx
     push r12
     mov rbx, rdi
@@ -2368,21 +2825,19 @@ ext2_truncate:
     jz .set
     push rax
     push rcx
-    mov rdi, [dbuf]
-    call read_blk
+    call bget
     pop rcx
     pop rdx
-    test rax, rax
-    jnz .set
-    mov rdi, [dbuf]
+    cmp rax, -4095
+    jae .set
+    mov rdi, rax
     add rdi, rcx
     neg rcx
     add rcx, [bsize]
     xor eax, eax
     rep stosb
     mov eax, edx
-    mov rdi, [dbuf]
-    call write_blk
+    call bwrite_now
 .set:
     mov [rbx + I_SIZE], r12
     mov [ino + IN_SIZE], r12d
@@ -2401,10 +2856,7 @@ ext2_truncate:
     ret
 
 ; ext2_dirty: rdi = inode del VFS -> permessi e mtime riscritti sul disco
-ext2_dirty:
-    xor eax, eax
-    cmp qword [rdi + I_EINO], 0
-    je .ret
+do_dirty:
     push rbx
     mov rbx, rdi
     mov rax, -EROFS
@@ -2433,7 +2885,7 @@ ext2_dirty:
 
 ; ext2_slurp: rdi = inode del VFS (file) -> rax = copia del contenuto
 ; nell'heap (da liberare con kfree) o -errno. Serve a execve e mmap.
-ext2_slurp:
+do_slurp:
     push rbx
     push r12
     mov rbx, rdi
@@ -2468,16 +2920,6 @@ ext2_slurp:
     pop rbx
     ret
 
-; ext2_shutdown: allo spegnimento il filesystem risulta smontato bene
-ext2_shutdown:
-    cmp qword [mounted], 0
-    je .out
-    cmp qword [ro], 0
-    jne .out
-    jmp ext2_shutdown_state
-.out:
-    ret
-
 ; ============================================================================
 ;  mount / umount / statfs
 ; ============================================================================
@@ -2493,383 +2935,71 @@ streq_k:
 .out:
     ret
 
-; alloc_buf: rdi = variabile -> un blocco nell'heap; CF = 1 se manca memoria
-alloc_buf:
-    push rdi
-    mov rdi, [bsize]
-    call kmalloc
-    pop rdi
-    mov [rdi], rax
-    test rax, rax
-    jnz .ok
-    stc
-    ret
-.ok:
-    clc
-    ret
-
-; bc_init: buffer della cache dei metadati -> CF = 1 se manca memoria
-bc_init:
-    push rbx
-    xor ebx, ebx
-.l:
-    cmp rbx, NB
-    jae .ok
-    mov qword [bc_no + rbx*8], 0
-    mov qword [bc_dirty + rbx*8], 0
-    mov qword [bc_lru + rbx*8], 0
-    mov rdi, [bsize]
-    call kmalloc
-    mov [bc_buf + rbx*8], rax
-    test rax, rax
-    jz .fail
-    inc rbx
-    jmp .l
-.ok:
-    mov qword [dirty_since], 0
-    pop rbx
-    clc
-    ret
-.fail:
-    pop rbx
-    stc
-    ret
-
-; free_bufs: libera i buffer del montaggio
-free_bufs:
-    push rbx
-    xor ebx, ebx
-.bc:
-    cmp rbx, NB
-    jae .bcd
-    mov qword [bc_no + rbx*8], 0
-    mov qword [bc_dirty + rbx*8], 0
-    mov rdi, [bc_buf + rbx*8]
-    mov qword [bc_buf + rbx*8], 0
-    call .one
-    inc rbx
-    jmp .bc
-.bcd:
-    pop rbx
-    mov rdi, [sbuf]
-    mov qword [sbuf], 0
-    call .one
-    mov rdi, [gdt]
-    call .one
-    mov rdi, [dbuf]
-    call .one
-    mov rdi, [bmbuf]
-    call .one
-    mov rdi, [itbuf]
-    call .one
-    mov rdi, [zbuf]
-    call .one
-    mov rdi, [ind1]
-    call .one
-    mov rdi, [ind2]
-    call .one
-    xor eax, eax
-    mov [gdt], rax
-    mov [dbuf], rax
-    mov [bmbuf], rax
-    mov [itbuf], rax
-    mov [zbuf], rax
-    mov [ind1], rax
-    mov [ind2], rax
-    ret
-.one:
-    test rdi, rdi
-    jz .r
-    jmp kfree
-.r:
-    ret
-
-; mount(source, target, fstype, flags, data)
-sys_mount:
-    push rbx
-    push r12
-    push r13
-    push r14
-    mov r12, rsi
-    mov r13, rdx
-    mov r14, rcx                ; flag
-    test r14d, MS_REMOUNT
-    jnz .remount
-    cmp qword [blk_present], 0
-    mov rax, -ENODEV
-    je .out
-    mov rax, -EBUSY             ; un solo disco, montato una volta
-    cmp qword [mounted], 0
+; cache_init: buffer statici e dimensione della cache (1/16 della RAM,
+; tra 512 KiB e 64 MiB)
+cache_init:
+    mov qword [dbuf], dbuf_area
+    mov qword [zbuf], zbuf_area
+    mov qword [sbuf], sbuf_area
+    cmp qword [bh_max], 0
     jne .out
-    mov rsi, rdi                ; sorgente: /dev/vda
-    mov rdi, upath
-    call get_user_path
-    IFERR .out
-    mov rsi, upath
-    mov rdi, s_vda
-    call streq_k
-    mov rax, -ENOENT
-    jne .out
-    mov rsi, r13                ; tipo: ext2 (ext3/ext4 solo se compatibili)
-    mov rdi, upath2
-    call get_user_path
-    IFERR .out
-    mov rsi, upath2
-    mov rdi, s_ext2
-    call streq_k
-    je .type_ok
-    mov rsi, upath2
-    mov rdi, s_ext3
-    call streq_k
-    je .type_ok
-    mov rsi, upath2
-    mov rdi, s_ext4
-    call streq_k
-    mov rax, -ENODEV
-    jne .out
-.type_ok:
-    mov edi, AT_FDCWD
-    mov rsi, r12
-    mov edx, NF_FOLLOW
-    mov rcx, upath
-    call resolve_path
-    IFERR .out
-    mov rbx, rax
-    mov ecx, [rbx + I_MODE]
-    and ecx, S_IFMT
-    cmp ecx, S_IFDIR
-    mov rax, -ENOTDIR
-    jne .out
-    mov rax, -EBUSY
-    cmp qword [rbx + I_EINO], 0
-    jne .out
-    mov edi, 2                  ; superblocco: byte 1024-2047
-    mov esi, 2
-    mov rdx, sb
-    call blk_read
-    test rax, rax
-    jnz .out
-    mov rax, -EINVAL
-    cmp word [sb + SB_MAGIC], EXT2_MAGIC
-    jne .out
-    test dword [sb + SB_INCOMPAT], ~INCOMPAT_OK
-    jz .feat_ok
-    mov rsi, msg_feat
-    call puts
-    mov rax, -EINVAL
-    jmp .out
-.feat_ok:
-    xor eax, eax
-    test r14d, MS_RDONLY
-    setnz al
-    mov [ro], rax
-    test dword [sb + SB_ROCOMPAT], ~ROCOMPAT_OK
-    jz .ro_ok
-    cmp qword [ro], 0
-    jne .ro_ok
-    mov qword [ro], 1
-    mov rsi, msg_rofeat
-    call puts
-.ro_ok:
-    mov ecx, [sb + SB_LOGBS]
-    mov rax, -EINVAL
-    cmp ecx, 2                  ; blocchi da 1, 2 o 4 KiB
-    ja .out
-    mov eax, 1024
-    shl eax, cl
-    mov [bsize], rax
-    shr eax, 9
-    mov [bspb], rax
-    mov rax, [bsize]
-    shr rax, 2
-    mov [ppb], rax
-    mov eax, [sb + SB_IPG]
-    mov [ipg], rax
-    mov eax, [sb + SB_BPG]
-    mov [bpg], rax
-    mov eax, [sb + SB_FIRST]
-    mov [first_data], rax
-    mov ecx, 128
-    cmp dword [sb + SB_REV], 1  ; revisione >= 1: dimensione dell'inode scritta
-    jb .isz
-    movzx ecx, word [sb + SB_ISIZE]
-.isz:
-    mov rax, -EINVAL
-    cmp ecx, 128
-    jb .out
-    cmp ecx, 1024
-    ja .out
-    mov [isize], rcx
-    cmp qword [ipg], 0
-    je .out
-    cmp qword [bpg], 0
-    je .out
-    mov eax, [sb + SB_BLOCKS]   ; gruppi = ceil((blocchi - primo) / per gruppo)
-    sub rax, [first_data]
-    add rax, [bpg]
-    dec rax
-    xor edx, edx
-    div qword [bpg]
-    mov [ngroups], rax
-    shl rax, 5
-    add rax, [bsize]
-    dec rax
-    xor edx, edx
-    div qword [bsize]
-    mov [gdt_nblk], rax
-    mov rax, [first_data]
-    inc rax
-    mov [gdt_block], rax
-    mov rdi, [gdt_nblk]
-    imul rdi, [bsize]
-    call kmalloc
-    mov [gdt], rax
-    test rax, rax
-    jz .nomem
-    mov rdi, dbuf
-    call alloc_buf
-    jc .nomem
-    mov rdi, bmbuf
-    call alloc_buf
-    jc .nomem
-    mov rdi, itbuf
-    call alloc_buf
-    jc .nomem
-    mov rdi, zbuf
-    call alloc_buf
-    jc .nomem
-    mov rdi, ind1
-    call alloc_buf
-    jc .nomem
-    mov rdi, ind2
-    call alloc_buf
-    jc .nomem
-    mov edi, 4096
-    call kmalloc
-    mov [sbuf], rax
-    test rax, rax
-    jz .nomem
-    call bc_init
-    jc .nomem
-    mov rdi, [zbuf]
-    mov rcx, [bsize]
-    xor eax, eax
-    rep stosb
-    xor eax, eax
-    mov [ind1_no], rax
-    mov [ind2_no], rax
-    mov [sb_dirty], rax
-    mov [gdt_dirty], rax
-    mov rdi, [gdt_block]
-    imul rdi, [bspb]
-    mov rsi, [gdt_nblk]
-    imul rsi, [bspb]
-    mov rdx, [gdt]
-    call blk_read
-    test rax, rax
-    jnz .fail
-    mov eax, 2                  ; la radice del filesystem e' l'inode 2
-    call iread
-    test rax, rax
-    jnz .fail
-    movzx eax, word [ino + IN_MODE]
-    and eax, S_IFMT
-    cmp eax, S_IFDIR
-    mov rax, -EINVAL
-    jne .fail
-    ; la cartella di destinazione diventa la radice del disco; quello che
-    ; conteneva torna visibile con umount
-    mov rax, [rbx + I_CHILDREN]
-    mov [saved], rax
-    mov eax, [rbx + I_MODE]
-    mov [saved + 8], rax
-    mov rax, [rbx + I_MTIME]
-    mov [saved + 16], rax
-    mov rax, [rbx + I_INO]
-    mov [saved + 24], rax
-    mov rax, [rbx + I_SIZE]
-    mov [saved + 32], rax
-    mov qword [rbx + I_CHILDREN], 0
-    movzx eax, word [ino + IN_MODE]
-    mov [rbx + I_MODE], eax
-    mov qword [rbx + I_EINO], 2
-    mov qword [rbx + I_INO], 2
-    mov dword [rbx + I_EFLAGS], 0
-    mov rdi, rbx
-    call fill_vfs
-    mov [mounted], rbx
-    movzx eax, word [sb + SB_STATE]
-    mov [orig_state], rax
-    cmp qword [ro], 0
-    jne .line
-    and word [sb + SB_STATE], ~1    ; "in uso": non smontato in modo pulito
-    inc word [sb + SB_MNTCNT]
-    call now_sec
-    mov [sb + SB_MTIME], eax
-    mov qword [sb_dirty], 1
-    call flush_meta
-.line:
-    call make_line
-    xor eax, eax
-    jmp .out
-.remount:                       ; mount -o remount,ro|rw sul punto di montaggio
-    mov edi, AT_FDCWD
-    mov rsi, r12
-    mov edx, NF_FOLLOW
-    mov rcx, upath
-    call resolve_path
-    IFERR .out
-    cmp rax, [mounted]
-    mov rax, -EINVAL
-    jne .out
-    xor eax, eax
-    test r14d, MS_RDONLY
-    setnz al
-    cmp rax, [ro]
-    je .re_same
-    test rax, rax
-    jz .re_rw
-    mov [ro], rax               ; rw -> ro: il disco e' gia' coerente
-    call ext2_shutdown_state
-    jmp .re_same
-.re_rw:
-    test dword [sb + SB_ROCOMPAT], ~ROCOMPAT_OK
-    mov rax, -EROFS
-    jnz .out
-    mov qword [ro], 0
-    and word [sb + SB_STATE], ~1
-    mov qword [sb_dirty], 1
-    call flush_meta
-.re_same:
-    call make_line
-    xor eax, eax
-    jmp .out
-.nomem:
-    mov rax, -ENOMEM
-.fail:
-    push rax
-    call free_bufs
-    pop rax
+    mov rax, [pmm_usable_frames]
+    shl rax, 12 - 4
+    cmp rax, 512 * 1024
+    jae .lo
+    mov eax, 512 * 1024
+.lo:
+    cmp rax, 64 << 20
+    jbe .hi
+    mov eax, 64 << 20
+.hi:
+    mov [bh_max], rax
 .out:
-    pop r14
-    pop r13
-    pop r12
-    pop rbx
     ret
 
-; ext2_shutdown_state: superblocco con lo stato di prima del mount
+; ext2_shutdown_state: superblocco con lo stato di prima del mount, e tutto
+; sul disco
 ext2_shutdown_state:
     mov rax, [orig_state]
     mov [sb + SB_STATE], ax
     mov qword [sb_dirty], 1
     jmp ext2_sync
 
-; make_line: ext2_mnt_line = "/dev/vda <percorso> ext2 rw,relatime 0 0\n"
+; ext2_shutdown: allo spegnimento ogni disco risulta smontato bene
+ext2_shutdown:
+    push rbx
+    call disk_lock
+    xor ebx, ebx
+.l:
+    cmp rbx, MAXM
+    jae .done
+    mov rdi, [mnts + rbx*8]
+    test rdi, rdi
+    jz .n
+    call ctx_switch
+    cmp qword [ro], 0
+    jne .n
+    call ext2_shutdown_state
+.n:
+    inc rbx
+    jmp .l
+.done:
+    call disk_unlock
+    pop rbx
+    ret
+
+; make_line: riga di /proc/mounts del mount corrente
 make_line:
     push rbx
-    mov rdi, ext2_mnt_line
+    mov rbx, [cur_ctx]
+    lea rdi, [rbx + M_LINE]
     mov rsi, s_mnt1
     call .cat
+    mov al, 'a'
+    add al, [mydev]
+    stosb
+    mov al, ' '
+    stosb
     push rdi
     mov rdi, [mounted]
     call build_path
@@ -2899,13 +3029,459 @@ make_line:
 .r:
     ret
 
-; umount2(target, flags): rifiuta se qualcosa nel disco e' in uso (file
-; aperti, cartelle correnti), poi butta via la cache dei nomi e ricompare la
-; cartella coperta
-sys_umount2:
+; ext2_emit_mounts: rdi = uscita di /proc/mounts -> righe aggiunte (rdi avanza)
+ext2_emit_mounts:
+    push rbx
+    xor ebx, ebx
+.l:
+    cmp rbx, MAXM
+    jae .out
+    mov rax, [mnts + rbx*8]
+    test rax, rax
+    jz .n
+    lea rsi, [rax + M_LINE]
+.c:
+    lodsb
+    test al, al
+    jz .n
+    stosb
+    jmp .c
+.n:
+    inc rbx
+    jmp .l
+.out:
+    pop rbx
+    ret
+
+; move_entry (per do_mount): rbp = mount, rbx = radice, rsi = nome. La voce
+; con quel nome passa dalla cartella coperta alla radice del disco: resta in
+; RAM sopra la cartella omonima del disco (come un mount di Linux).
+move_entry:
+    lea rcx, [rbp + M_SAVED + I_CHILDREN]
+.f:
+    mov rdx, [rcx]
+    test rdx, rdx
+    jz .out
+    push rsi
+    push rcx
+    push rdx
+    lea rdi, [rdx + D_NAME]
+    call streq_k
+    pop rdx
+    pop rcx
+    pop rsi
+    je .found
+    mov rcx, rdx                ; D_NEXT sta all'offset 0
+    jmp .f
+.found:
+    mov rax, [rdx + D_NEXT]
+    mov [rcx], rax
+    mov qword [rdx + D_NEXT], 0
+    lea rcx, [rbx + I_CHILDREN]
+.t:
+    cmp qword [rcx], 0
+    je .app
+    mov rcx, [rcx]
+    jmp .t
+.app:
+    mov [rcx], rdx
+.out:
+    ret
+
+; do_mount: rdi = cartella del VFS, esi = disco, edx = flag, ecx = 1 per la
+; radice (dev, proc e tmp restano in RAM) -> rax = 0 / -errno. Col lock.
+do_mount:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    mov r12d, esi
+    mov r13d, edx
+    mov r14d, ecx
+    mov rax, -ENODEV
+    cmp r12, [blk_count]
+    jae .out
+    mov eax, [rbx + I_MODE]
+    and eax, S_IFMT
+    cmp eax, S_IFDIR
+    mov rax, -ENOTDIR
+    jne .out
+    test dword [rbx + I_EFLAGS], EF_MNTROOT
+    jnz .busy
+    xor ecx, ecx                ; disco gia' montato? posto libero?
+    mov r15, -1
+.scan:
+    cmp rcx, MAXM
+    jae .scanned
+    mov rax, [mnts + rcx*8]
+    test rax, rax
+    jz .slot
+    cmp [rax + M_DEV], r12
+    je .busy
+    jmp .ns
+.slot:
+    cmp r15, -1
+    jne .ns
+    mov r15, rcx
+.ns:
+    inc rcx
+    jmp .scan
+.scanned:
+    cmp r15, -1
+    je .busy
+    call cache_init
+    mov edi, M_CTX + CTX_SIZE
+    call kmalloc
+    test rax, rax
+    jz .nomem
+    mov rbp, rax
+    mov rdi, rax
+    xor eax, eax
+    mov ecx, M_CTX
+    rep stosb
+    mov [rbp + M_DEV], r12
+    mov rax, [rbx + I_EMNT]
+    mov [rbp + M_PARENT], rax
+    call ctx_save               ; contesto nuovo, vuoto
+    mov [cur_ctx], rbp
+    mov rdi, ctx_begin
+    xor eax, eax
+    mov ecx, CTX_SIZE
+    rep stosb
+    mov [mydev], r12
+    mov [blk_dev], r12
+
+    mov edi, 2                  ; superblocco: byte 1024-2047
+    mov esi, 2
+    mov rdx, sb
+    call blk_read
+    test rax, rax
+    jnz .fail
+    mov rax, -EINVAL
+    cmp word [sb + SB_MAGIC], EXT2_MAGIC
+    jne .fail
+    test dword [sb + SB_INCOMPAT], ~INCOMPAT_OK
+    jz .feat_ok
+    mov rsi, msg_feat
+    call puts
+    mov rax, -EINVAL
+    jmp .fail
+.feat_ok:
+    xor eax, eax
+    test r13d, MS_RDONLY
+    setnz al
+    mov [ro], rax
+    test dword [sb + SB_ROCOMPAT], ~ROCOMPAT_OK
+    jz .ro_ok
+    cmp qword [ro], 0
+    jne .ro_ok
+    mov qword [ro], 1
+    mov rsi, msg_rofeat
+    call puts
+.ro_ok:
+    mov ecx, [sb + SB_LOGBS]
+    mov rax, -EINVAL
+    cmp ecx, 2                  ; blocchi da 1, 2 o 4 KiB
+    ja .fail
+    mov eax, 1024
+    shl eax, cl
+    mov [bsize], rax
+    shr eax, 9
+    mov [bspb], rax
+    mov rax, [bsize]
+    shr rax, 2
+    mov [ppb], rax
+    mov eax, RUNMAX
+    xor edx, edx
+    div qword [bsize]
+    mov [runblk], rax
+    mov eax, [sb + SB_IPG]
+    mov [ipg], rax
+    mov eax, [sb + SB_BPG]
+    mov [bpg], rax
+    mov eax, [sb + SB_FIRST]
+    mov [first_data], rax
+    mov ecx, 128
+    cmp dword [sb + SB_REV], 1  ; revisione >= 1: dimensione dell'inode scritta
+    jb .isz
+    movzx ecx, word [sb + SB_ISIZE]
+.isz:
+    mov rax, -EINVAL
+    cmp ecx, 128
+    jb .fail
+    cmp ecx, 1024
+    ja .fail
+    mov [isize], rcx
+    cmp qword [ipg], 0
+    je .fail
+    cmp qword [bpg], 0
+    je .fail
+    mov eax, [sb + SB_BLOCKS]   ; gruppi = ceil((blocchi - primo) / per gruppo)
+    sub rax, [first_data]
+    add rax, [bpg]
+    dec rax
+    xor edx, edx
+    div qword [bpg]
+    mov [ngroups], rax
+    shl rax, 5
+    add rax, [bsize]
+    dec rax
+    xor edx, edx
+    div qword [bsize]
+    mov [gdt_nblk], rax
+    mov rax, [first_data]
+    inc rax
+    mov [gdt_block], rax
+    mov rdi, [gdt_nblk]
+    imul rdi, [bsize]
+    call kmalloc
+    mov [gdt], rax
+    test rax, rax
+    jz .fail_nomem
+    mov rdi, [gdt_block]
+    imul rdi, [bspb]
+    mov rsi, [gdt_nblk]
+    imul rsi, [bspb]
+    mov rdx, [gdt]
+    call blk_read
+    test rax, rax
+    jnz .fail
+    mov eax, 2                  ; la radice del filesystem e' l'inode 2
+    call iread
+    test rax, rax
+    jnz .fail
+    movzx eax, word [ino + IN_MODE]
+    and eax, S_IFMT
+    cmp eax, S_IFDIR
+    mov rax, -EINVAL
+    jne .fail
+    ; la cartella di destinazione diventa la radice del disco; quello che
+    ; era (anche un inode di un altro disco) torna com'era con umount
+    mov rdi, [rbp + M_PARENT]
+    test rdi, rdi
+    jz .copy
+    call ctx_switch             ; fuori dalla tabella del disco di sotto
+    mov rdi, rbx
+    call icache_del
+    mov rdi, rbp
+    call ctx_switch
+.copy:
+    lea rdi, [rbp + M_SAVED]
+    mov rsi, rbx
+    mov ecx, I_SIZEOF
+    rep movsb
+    mov qword [rbx + I_CHILDREN], 0
+    test r14d, r14d
+    jz .nokeep
+    mov rsi, s_dev
+    call move_entry
+    mov rsi, s_proc
+    call move_entry
+    mov rsi, s_tmp
+    call move_entry
+.nokeep:
+    movzx eax, word [ino + IN_MODE]
+    mov [rbx + I_MODE], eax
+    mov qword [rbx + I_EINO], 2
+    mov qword [rbx + I_INO], 2
+    mov dword [rbx + I_EFLAGS], EF_MNTROOT
+    mov qword [rbx + I_HNEXT], 0
+    mov rdi, rbx
+    call fill_vfs
+    mov [mounted], rbx
+    mov [rbp + M_ROOT], rbx
+    mov rax, [ro]
+    mov [rbp + M_RO], rax
+    mov [mnts + r15*8], rbp
+    movzx eax, word [sb + SB_STATE]
+    mov [orig_state], rax
+    cmp qword [ro], 0
+    jne .line
+    and word [sb + SB_STATE], ~1    ; "in uso": non smontato in modo pulito
+    inc word [sb + SB_MNTCNT]
+    call now_sec
+    mov [sb + SB_MTIME], eax
+    mov qword [sb_dirty], 1
+    call flush_meta
+.line:
+    call make_line
+    xor eax, eax
+    jmp .out
+.fail_nomem:
+    mov rax, -ENOMEM
+.fail:
+    push rax
+    mov rdi, [gdt]
+    test rdi, rdi
+    jz .nogdt
+    call kfree
+.nogdt:
+    mov qword [cur_ctx], 0      ; le variabili correnti non valgono nulla
+    mov rdi, rbp
+    call kfree
+    pop rax
+    jmp .out
+.busy:
+    mov rax, -EBUSY
+    jmp .out
+.nomem:
+    mov rax, -ENOMEM
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; do_remount: r14d = flag (mount corrente) -> rax
+do_remount:
+    xor eax, eax
+    test r14d, MS_RDONLY
+    setnz al
+    cmp rax, [ro]
+    je .same
+    test rax, rax
+    jz .rw
+    mov [ro], rax               ; rw -> ro: tutto sul disco, stato pulito
+    call ext2_shutdown_state
+    jmp .same
+.rw:
+    test dword [sb + SB_ROCOMPAT], ~ROCOMPAT_OK
+    mov rax, -EROFS
+    jnz .out
+    mov qword [ro], 0
+    and word [sb + SB_STATE], ~1
+    mov qword [sb_dirty], 1
+    call flush_meta
+.same:
+    mov rax, [cur_ctx]
+    mov rcx, [ro]
+    mov [rax + M_RO], rcx
+    call make_line
+    xor eax, eax
+.out:
+    ret
+
+; mount(source, target, fstype, flags, data)
+sys_mount:
     push rbx
     push r12
     push r13
+    push r14
+    push r15
+    mov r15, rdi
+    mov r12, rsi
+    mov r13, rdx
+    mov r14, rcx
+    test r14d, MS_REMOUNT
+    jnz .remount
+    cmp qword [blk_present], 0
+    mov rax, -ENODEV
+    je .out
+    mov rsi, r13                ; tipo: ext2 (ext3/ext4 solo se compatibili)
+    mov rdi, upath2
+    call get_user_path
+    IFERR .out
+    mov rsi, upath2
+    mov rdi, s_ext2
+    call streq_k
+    je .type_ok
+    mov rsi, upath2
+    mov rdi, s_ext3
+    call streq_k
+    je .type_ok
+    mov rsi, upath2
+    mov rdi, s_ext4
+    call streq_k
+    mov rax, -ENODEV
+    jne .out
+.type_ok:
+    mov edi, AT_FDCWD           ; sorgente: un disco virtio (/dev/vdX)
+    mov rsi, r15
+    mov edx, NF_FOLLOW
+    mov rcx, upath
+    call resolve_path
+    IFERR .out
+    mov ecx, [rax + I_MODE]
+    and ecx, S_IFMT
+    cmp ecx, S_IFBLK
+    jne .notblk
+    cmp qword [rax + I_DEV], DEV_VDA
+    jne .notblk
+    mov rax, [rax + I_RDEV]
+    shr eax, 4
+    and eax, 0xF
+    mov r15, rax
+    mov edi, AT_FDCWD           ; destinazione: una cartella
+    mov rsi, r12
+    mov edx, NF_FOLLOW
+    mov rcx, upath
+    call resolve_path
+    IFERR .out
+    mov rbx, rax
+    call disk_lock
+    mov rdi, rbx
+    mov esi, r15d
+    mov edx, r14d
+    xor ecx, ecx
+    call do_mount
+    push rax
+    call disk_unlock
+    pop rax
+    jmp .out
+.remount:                       ; mount -o remount,ro|rw sul punto di montaggio
+    mov edi, AT_FDCWD
+    mov rsi, r12
+    mov edx, NF_FOLLOW
+    mov rcx, upath
+    call resolve_path
+    IFERR .out
+    mov rbx, rax
+    mov rax, -EINVAL
+    test dword [rbx + I_EFLAGS], EF_MNTROOT
+    jz .out
+    call disk_lock
+    mov rdi, [rbx + I_EMNT]
+    call ctx_switch
+    call do_remount
+    push rax
+    call disk_unlock
+    pop rax
+    jmp .out
+.notblk:
+    mov rax, -ENOTBLK
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ext2_mount_root: edi = disco -> il suo ext2 diventa "/" (per root=/dev/vdX)
+ext2_mount_root:
+    push rbx
+    mov ebx, edi
+    call disk_lock
+    mov rdi, [root_inode]
+    mov esi, ebx
+    xor edx, edx
+    mov ecx, 1
+    call do_mount
+    push rax
+    call disk_unlock
+    pop rax
+    pop rbx
+    ret
+
+; umount2(target, flags)
+sys_umount2:
+    push rbx
     mov rsi, rdi
     mov edi, AT_FDCWD
     mov edx, NF_FOLLOW
@@ -2913,17 +3489,52 @@ sys_umount2:
     call resolve_path
     IFERR .out
     mov rbx, rax
+    call disk_lock
+    mov rdi, rbx
+    call do_umount
+    push rax
+    call disk_unlock
+    pop rax
+.out:
+    pop rbx
+    ret
+
+; do_umount: rdi = radice di un mount. Rifiuta se qualcosa e' in uso (file
+; aperti, cartelle correnti, altri dischi montati dentro), poi scrive tutto,
+; butta la cache dei nomi e rimette la cartella coperta.
+do_umount:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    mov rbx, rdi
     mov rax, -EINVAL
-    cmp qword [mounted], 0
-    je .out
-    cmp rbx, [mounted]
-    jne .out
+    test dword [rbx + I_EFLAGS], EF_MNTROOT
+    jz .out
+    mov rbp, [rbx + I_EMNT]
+    cmp rbx, [root_inode]
+    je .busy
+    xor ecx, ecx
+.child:
+    cmp rcx, MAXM
+    jae .child_ok
+    mov rax, [mnts + rcx*8]
+    test rax, rax
+    jz .cn
+    cmp [rax + M_PARENT], rbp
+    je .busy
+.cn:
+    inc rcx
+    jmp .child
+.child_ok:
+    mov rdi, rbp
+    call ctx_switch
     cmp qword [rbx + I_REFS], 0
     jne .busy
     xor r12d, r12d
 .chk:
     cmp r12, HBUCKETS
-    jae .free
+    jae .write
     mov rax, [icache + r12*8]
 .chk_l:
     test rax, rax
@@ -2935,7 +3546,16 @@ sys_umount2:
 .chk_n:
     inc r12
     jmp .chk
-.free:
+.write:
+    cmp qword [ro], 0
+    jne .synced
+    mov rax, [orig_state]
+    mov [sb + SB_STATE], ax
+    mov qword [sb_dirty], 1
+.synced:
+    call ext2_sync
+    mov rdi, [mydev]
+    call bcache_drop_dev
     mov rdi, [rbx + I_CHILDREN]
     call free_dents
     xor r12d, r12d
@@ -2967,30 +3587,35 @@ sys_umount2:
     inc r12
     jmp .fb
 .restore:
-    mov rax, [saved]
-    mov [rbx + I_CHILDREN], rax
-    mov rax, [saved + 8]
-    mov [rbx + I_MODE], eax
-    mov rax, [saved + 16]
-    mov [rbx + I_MTIME], rax
-    mov rax, [saved + 24]
-    mov [rbx + I_INO], rax
-    mov rax, [saved + 32]
-    mov [rbx + I_SIZE], rax
-    xor eax, eax
-    mov [rbx + I_EINO], rax
-    mov [rbx + I_EFLAGS], eax
-    mov [rbx + I_ELINKS], eax
-    mov [rbx + I_EBLOCKS], rax
-    cmp qword [ro], 0
-    jne .bufs
-    call ext2_shutdown_state    ; cache scritta, stato "smontato bene"
-.bufs:
-    xor eax, eax
-    mov [mounted], rax
-    mov [ro], rax
-    mov byte [ext2_mnt_line], 0
-    call free_bufs
+    mov r12, [rbx + I_REFS]
+    lea rsi, [rbp + M_SAVED]
+    mov rdi, rbx
+    mov ecx, I_SIZEOF
+    rep movsb
+    mov [rbx + I_REFS], r12
+    mov rdi, [gdt]
+    call kfree
+    xor ecx, ecx
+.slot:
+    cmp rcx, MAXM
+    jae .slot_done
+    cmp [mnts + rcx*8], rbp
+    jne .sn
+    mov qword [mnts + rcx*8], 0
+.sn:
+    inc rcx
+    jmp .slot
+.slot_done:
+    mov qword [cur_ctx], 0
+    mov rdi, [rbp + M_PARENT]   ; di nuovo nella tabella del disco di sotto
+    test rdi, rdi
+    jz .np
+    call ctx_switch
+    mov rdi, rbx
+    call icache_put
+.np:
+    mov rdi, rbp
+    call kfree
     xor eax, eax
     jmp .out
 .busy:
@@ -2998,6 +3623,7 @@ sys_umount2:
 .out:
     pop r13
     pop r12
+    pop rbp
     pop rbx
     ret
 
@@ -3043,24 +3669,24 @@ sys_fstatfs:
     mov rax, -EBADF
     ret
 
-section .bss
-sfs:        resq 15
-section .text
-
 ; statfs_out: rdi = inode, rsi = buffer utente
 statfs_out:
-    push rsi
-    push rdi
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rsi
     mov rdi, sfs
     mov ecx, 15
     xor eax, eax
     rep stosq
-    pop rdi
     mov qword [sfs + 64], 255           ; f_namelen
-    cmp qword [rdi + I_EINO], 0
+    cmp qword [rbx + I_EINO], 0
     je .ram
-    cmp qword [mounted], 0
+    cmp qword [rbx + I_EMNT], 0
     je .ram
+    call disk_lock
+    mov rdi, [rbx + I_EMNT]
+    call ctx_switch
     mov qword [sfs], EXT2_MAGIC         ; f_type
     mov rax, [bsize]
     mov [sfs + 8], rax                  ; f_bsize
@@ -3079,9 +3705,13 @@ statfs_out:
     mov [sfs + 40], rax                 ; f_files
     mov eax, [sb + SB_FREEI]
     mov [sfs + 48], rax                 ; f_ffree
-    mov qword [sfs + 56], 0xFE00        ; f_fsid
+    mov rax, [mydev]
+    shl eax, 4
+    add eax, 0xFE00
+    mov [sfs + 56], rax                 ; f_fsid
     mov rax, [ro]
     mov [sfs + 80], rax                 ; f_flags: ST_RDONLY
+    call disk_unlock
     jmp .copy
 .ram:
     mov qword [sfs], 0x01021994         ; TMPFS_MAGIC: tutto vive in RAM
@@ -3093,7 +3723,10 @@ statfs_out:
     mov [sfs + 24], rax
     mov [sfs + 32], rax
 .copy:
-    pop rdi
+    mov rdi, r12
     mov rsi, sfs
     mov edx, 120
-    jmp copy_to_user
+    call copy_to_user
+    pop r12
+    pop rbx
+    ret

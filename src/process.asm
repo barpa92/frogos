@@ -14,7 +14,7 @@ bits 64
 %include "task.inc"
 
 extern putc, puts, put_dec, put_dec_w, put_hex
-extern inode_data, inode_data_done
+extern inode_data, inode_data_done, inode_put
 extern pmm_alloc_zero, pmm_free, vmm_map, vmm_lookup
 extern initrd_phys, initrd_size, kernel_cr3, tty_reset
 extern cur_task, cur_kstack_top, tty_fg_pgrp, fx_clean, child_entry
@@ -902,33 +902,44 @@ sys_execve:
     jne .acces
     test ecx, 0o111
     jz .acces
+    ; prima il programma (da un disco ext2 si puo' dormire), poi argv ed envp
+    ; nei buffer globali: da qui a load_image nessuno deve poterli toccare
+    inc qword [rbx + I_REFS]            ; l'inode resta vivo mentre si legge
+    mov rdi, rbx
+    call inode_data
+    cmp rax, -4095
+    jae .drop
+    push rax                            ; contenuto del file
     mov rax, exec_strings
     mov [ex_cur], rax
     mov rsi, r12
     mov rdi, exec_argv
     call copy_vec
-    IFERR .out
+    IFERR .loaded
     mov r14, rax                        ; argc
     mov rsi, r13
     mov rdi, exec_envp
     call copy_vec
-    IFERR .out
+    IFERR .loaded
     mov r15, rax                        ; envc
-    mov rdi, rbx
-    call inode_data                     ; ext2: letto dal disco
-    IFERR .out
-    push rax
-    mov rdi, rax
+    mov rdi, [rsp]
     mov rsi, [rbx + I_SIZE]
     mov rdx, exec_argv
     mov rcx, r14
     mov r8, exec_envp
     mov r9, r15
     call load_image
+.loaded:
     pop rsi
     push rax
     mov rdi, rbx
     call inode_data_done
+    pop rax
+.drop:
+    push rax
+    dec qword [rbx + I_REFS]
+    mov rdi, rbx
+    call inode_put
     pop rax
     IFERR .out
 

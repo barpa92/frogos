@@ -39,6 +39,9 @@ SECTIONS
     _load_end_phys = . - KERNEL_VMA;
 
     .bss ALIGN(4096) (NOLOAD) : AT(ADDR(.bss) - KERNEL_VMA) {
+        scratch_start = .;      /* buffer di lavoro delle syscall (vedi sleep_disk) */
+        *(.scratch)
+        scratch_end = .;
         *(.bss)
         *(COMMON)
     }

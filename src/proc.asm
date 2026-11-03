@@ -10,7 +10,7 @@ bits 64
 %include "vfs.inc"
 %include "task.inc"
 
-extern ext2_mnt_line
+extern ext2_emit_mounts
 extern kmalloc, kfree, inode_new, inode_put, dir_add, dir_remove, mknode_path
 extern namei, root_inode, task_list, ticks, proc_pid
 extern pmm_usable_frames, pmm_free_frames
@@ -52,7 +52,7 @@ g6: db "proc/mounts", 0
 s_self:     db "proc/self", 0
 s_selfpath: db "/proc/self", 0
 
-t_version:  db "Frog version 6.1.0-frog-0.10 (frog@frog) (nasm) #10 Frog OS 0.10", 10, 0
+t_version:  db "Frog version 6.1.0-frog-0.11 (frog@frog) (nasm) #11 Frog OS 0.11", 10, 0
 t_mounts:   db "rootfs / rootfs rw 0 0", 10, "proc /proc proc rw 0 0", 10, 0
 t_memtotal: db "MemTotal:       ", 0
 t_memfree:  db " kB", 10, "MemFree:        ", 0
@@ -423,8 +423,7 @@ proc_generate:
 .mounts:
     mov rsi, t_mounts
     call emit_str
-    mov rsi, ext2_mnt_line      ; il disco, se montato
-    call emit_str
+    call ext2_emit_mounts       ; i dischi montati
     jmp .done
 .meminfo:
     mov rsi, t_memtotal

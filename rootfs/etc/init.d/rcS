@@ -5,6 +5,12 @@ echo
 echo "Kernel: $(uname -sr), processi attivi: $(ls -d /proc/[0-9]* | wc -l)"
 echo "Memoria: $(grep MemTotal /proc/meminfo | tr -s ' ')"
 mkdir -p /mnt
-[ -b /dev/vda ] && echo "Disco: /dev/vda con ext2 (vedi /etc/fstab). Per usarlo: mount /mnt"
+radice=$(awk '$2 == "/" && $3 == "ext2" { print $1 }' /proc/mounts)
+if [ -n "$radice" ]; then
+    echo "Radice: $radice (ext2): le modifiche restano sul disco"
+    [ -b /dev/vdb ] && mount /mnt && echo "Dati: /dev/vdb montato su /mnt"
+elif [ -b /dev/vda ]; then
+    echo "Disco: /dev/vda con ext2 (vedi /etc/fstab). Per usarlo: mount /mnt"
+fi
 echo "Comandi: ps, top, free, df, uptime ... Per spegnere: poweroff"
 echo

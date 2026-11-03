@@ -16,13 +16,18 @@ results = []
 
 
 class VM:
-    def __init__(self, mem=None, append="frogsh"):
+    def __init__(self, mem=None, append="frogsh", disks=None):
         if os.path.exists(MON):
             os.remove(MON)
+        if disks is None:                       # di solito: il disco dei dati
+            disks = ["build/disk.img"] if os.path.exists("build/disk.img") else []
+        drives = []
+        for d in disks:
+            drives += ["-drive", f"file={d},if=virtio,format=raw"]
         self.p = subprocess.Popen(
             [QEMU, "-kernel", KERNEL, "-initrd", INITRD, "-m", mem or MEM] + (["-append", append] if append else []) +
             (["-cpu", os.environ["QEMU_CPU"]] if os.environ.get("QEMU_CPU") else []) +
-            (["-drive", "file=build/disk.img,if=virtio,format=raw"] if os.path.exists("build/disk.img") else []) + [ "-display", "none",
+            drives + [ "-display", "none",
              "-serial", "stdio", "-monitor", f"unix:{MON},server,nowait",
              "-no-reboot"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -177,7 +182,7 @@ def main():
 
     cmd(vm, "help", "crash")
     cmd(vm, "echo ciao rana", "ciao rana")
-    cmd(vm, "uname -a", "6.1.0-frog-0.10")
+    cmd(vm, "uname -a", "6.1.0-frog-0.11")
     cmd(vm, "mem", "RAM utilizzabile: 127 MiB")
     heap_boot = heap_used(vm)              # l'albero del filesystem vive nell'heap
     cmd(vm, "memtest", "memtest: OK", 30)
@@ -568,6 +573,101 @@ def main():
         check("dispositivo grezzo dopo il riavvio", "prova di persistenza" in out and "\n500\n" in out,
               "-> tar scritto su /dev/vda e riletto in un nuovo avvio")
         vm.kill()
+
+    # --- interrupt del disco e buffer cache ---
+    if os.path.exists("build/disk.img") and os.path.exists("build/rootfs/bin/busybox"):
+        print("\n--- interrupt del disco e buffer cache ---")
+        import re
+        vm = VM()
+        vm.read_until("frog# ", 30)
+        def k(c, t=30):
+            vm.send(c)
+            out, _ = vm.read_until("frog# ", t)
+            return out.replace("\r\n", "\n")
+        def stats():
+            m = re.search(r"interrupt: (\d+)  attese con il processo addormentato: (\d+).*?"
+                          r"(\d+) blocchi.*?letti dal disco: (\d+)", k("disco"), re.S)
+            return tuple(int(x) for x in m.groups()) if m else (0, 0, 0, 0)
+        k("busybox mkdir /mnt")
+        k("busybox mount -t ext2 /dev/vda /mnt")
+        k("busybox md5sum /mnt/dati.bin")
+        irq, sleeps, blocks, miss1 = stats()
+        check("I/O con l'interrupt del disco", irq > 0 and sleeps > 0,
+              f"-> {irq} interrupt, il processo dorme invece di girare a vuoto")
+        k("busybox md5sum /mnt/dati.bin")
+        _, _, _, miss2 = stats()
+        check("buffer cache", blocks >= 300 and miss2 == miss1,
+              f"-> {blocks} blocchi in cache; la seconda lettura di dati.bin non tocca il disco")
+        vm.kill()
+
+    # --- radice su disco e piu' dischi ---
+    if shutil.which("mke2fs") and os.path.exists("build/rootfs/bin/busybox"):
+        print("\n--- radice su disco e piu' dischi ---")
+        import hashlib
+        subprocess.run(["sh", "tools/mkrootdisk.sh", "build/test-root.img"], check=True)
+        subprocess.run(["sh", "tools/mkdisk.sh", "build/test-disk1.img"], check=True)
+        subprocess.run(["sh", "tools/mkdisk.sh", "build/test-disk2.img"], check=True)
+        disks = ["build/test-root.img", "build/test-disk1.img", "build/test-disk2.img"]
+        md5_bb = hashlib.md5(open("build/rootfs/bin/busybox", "rb").read()).hexdigest()
+
+        def boot_root():
+            vm = VM(append="root=/dev/vda", disks=disks)
+            out, _ = vm.read_until("~ # ", 40)
+            return vm, out.replace("\r\n", "\n")
+
+        def sh(vm, cmd, t=40):
+            vm.send(cmd)
+            out, _ = vm.read_until("~ # ", t)
+            return out.replace("\r\n", "\n")
+
+        def fsck_all(name):
+            bad = [d for d in disks
+                   if subprocess.run(["e2fsck", "-fn", d], capture_output=True).returncode != 0]
+            check(name, not bad, "-> e2fsck -fn pulito su tutti e tre i dischi" if not bad
+                  else f"-> errori su {bad}")
+
+        vm, out = boot_root()
+        check("avvio dal disco", "radice su /dev/vda" in out and "Radice: /dev/vda" in out
+              and "Dati: /dev/vdb montato su /mnt" in out,
+              "-> init, rcS e BusyBox letti dall'ext2 di vda; vdb montato da fstab")
+        out = sh(vm, "grep vd /proc/mounts; df / /mnt | tail -2; stat -c '%d' / /mnt /dev")
+        check("tre dischi, due montati", "/dev/vda / ext2 rw" in out and "/dev/vdb /mnt ext2 rw" in out
+              and "65024" in out and "65040" in out and "\n1\n" in out,
+              "-> /dev/vda su /, /dev/vdb su /mnt; /dev resta in RAM")
+        out = sh(vm, "echo resta sul disco > /root/nota; cp /bin/busybox /root/bb2; md5sum /root/bb2; "
+                     "ln /root/nota /mnt/x; mv /root/nota /mnt/nota && cp /mnt/nota /root/nota; "
+                     "rmdir /dev; mv /proc /p; umount /")
+        check("regole tra dischi", md5_bb in out and "Invalid cross-device link" in out
+              and out.count("Device or resource busy") >= 3,
+              "-> EXDEV per ln, mv copia; /dev, /proc e / non si toccano")
+        out = sh(vm, "mount -t ext2 /dev/vdc /mnt/documenti && echo vdc > /mnt/documenti/terzo; "
+                     "grep vdc /proc/mounts; umount /mnt; cd /mnt/documenti; umount /mnt/documenti; "
+                     "cd /; umount /mnt/documenti && cat /mnt/documenti/appunti.txt | head -1")
+        check("mount annidati", "/dev/vdc /mnt/documenti ext2" in out and out.count("busy") >= 2
+              and "Appunti della rana" in out,
+              "-> vdc dentro vdb; EBUSY finche' e' in uso, poi torna la cartella di sotto")
+        vm.send("poweroff")
+        for _ in range(150):                        # BusyBox init: TERM, KILL, poi spegne
+            if vm.p.poll() is not None:
+                break
+            time.sleep(0.1)
+        vm.kill()
+        clean = [d for d in disks[:2] if "Filesystem state:         clean" in
+                 subprocess.run(["dumpe2fs", "-h", d], capture_output=True, text=True).stdout]
+        check("spegnimento pulito", len(clean) == 2,
+              "-> dopo poweroff vda e vdb risultano \"clean\"")
+        fsck_all("tre dischi coerenti")
+        rc = subprocess.run(["debugfs", "-R", "cat /terzo", "build/test-disk2.img"],
+                            capture_output=True, text=True)
+        check("ogni file sul suo disco", "vdc" in rc.stdout, "-> debugfs: /terzo sta su vdc")
+
+        vm, out = boot_root()
+        out = sh(vm, "cat /root/nota /mnt/nota; md5sum /root/bb2")
+        check("radice persistente", out.count("resta sul disco") == 2 and md5_bb in out,
+              "-> dopo il riavvio i file su / e su /mnt ci sono ancora")
+        vm.kill()
+        for d in disks:
+            os.remove(d)
 
     # --- spegnimento ---
     vm = VM()

@@ -68,10 +68,12 @@ ENOSYS      equ 38
 section .bss
 syscall_table:  resq NR_MAX
 user_rsp_tmp:   resq 1
+tty_buf:        resb 4096
+section .scratch nobits alloc noexec write align=16
 cur_sysno:      resq 1
 kbuf:           resb 512            ; appoggio per i dati copiati da/verso l'utente
-tty_buf:        resb 4096
 mmap_prot:      resq 1
+section .bss
 tty_len:        resq 1
 tty_pos:        resq 1
 global strace_on, tty_lflag
@@ -470,8 +472,8 @@ st_noret:   db ") = ?", 10, 0
 ; Linux perche' glibc e altri programmi la leggono come tale.
 uts_sys:    db "Frog", 0
 uts_node:   db "frog", 0
-uts_rel:    db "6.1.0-frog-0.10", 0
-uts_ver:    db "#10 Frog OS 0.10", 0
+uts_rel:    db "6.1.0-frog-0.11", 0
+uts_ver:    db "#11 Frog OS 0.11", 0
 uts_mach:   db "x86_64", 0
 uts_dom:    db "(none)", 0
 align 8

@@ -19,7 +19,22 @@ QFLAGS   = -kernel build/frog.bin -initrd $(INITRD) -m $(MEM) $(if $(APPEND),-ap
            -drive file=$(DISK),if=virtio,format=raw
 
 DISK     = build/disk.img
-all: build/frog.bin $(INITRD) $(DISK)
+ROOTDISK = build/root.img
+all: build/frog.bin $(INITRD) $(DISK) $(ROOTDISK)
+
+# Avvio dal disco: vda = sistema (ext2 con BusyBox), vdb = disco dei dati
+QFLAGS_DISK = -kernel build/frog.bin -initrd $(INITRD) -m $(MEM) \
+           -append "root=/dev/vda $(APPEND)" \
+           -drive file=$(ROOTDISK),if=virtio,format=raw \
+           -drive file=$(DISK),if=virtio,format=raw
+
+# Disco di sistema: si crea una volta sola (poi le modifiche restano li');
+# "make rootdisk" lo ricrea da capo.
+$(ROOTDISK): | $(INITRD)
+	sh tools/mkrootdisk.sh $@
+
+rootdisk: $(INITRD)
+	sh tools/mkrootdisk.sh $(ROOTDISK)
 
 # Disco di prova: ext2 da 4 MiB (file di disk/ + un file binario) in un
 # immagine da 8 MiB; lo spazio oltre il filesystem resta libero per dd/tar.
@@ -75,10 +90,16 @@ run: all
 run-serial: all
 	$(QEMU) $(QFLAGS) -nographic
 
+run-disk: all
+	$(QEMU) $(QFLAGS_DISK)
+
+run-disk-serial: all
+	$(QEMU) $(QFLAGS_DISK) -nographic
+
 test: all
 	python3 tools/test.py
 
 clean:
 	rm -rf build
 
-.PHONY: all run run-serial test clean
+.PHONY: all run run-serial run-disk run-disk-serial rootdisk test clean

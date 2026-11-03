@@ -11,6 +11,8 @@ Kernel Unix-like per x86-64 scritto in NASM, con obiettivo di compatibilità bin
     make run            # avvia in QEMU con finestra VGA (128 MiB)
     make run MEM=2G     # ...con piu' RAM
     make run-serial     # avvia in QEMU nel terminale (seriale)
+    make run-disk       # avvia dal disco: radice ext2 su /dev/vda, dati su /dev/vdb
+    make rootdisk       # ricrea da capo il disco di sistema (build/root.img)
     make test           # test automatici (128 MiB e 2 GiB)
     FROG_BIGMEM=1 make test   # anche 5 GiB: serve molta RAM sul PC
 
@@ -39,10 +41,21 @@ Per provarne uno tuo: mettilo in `user/` (oppure copia un binario statico in
     0xFFFFC00000000000  heap del kernel (kmalloc/kfree)
     0xFFFFFFFF80000000  immagine del kernel
 
-## Disco (virtio-blk + ext2)
-`make` crea anche `build/disk.img`: un disco da 8 MiB con un filesystem ext2
-da 4 MiB costruito da `mke2fs -d` a partire dalla cartella `disk/`.
-`make run` lo collega come disco virtio, che Frog vede come `/dev/vda`:
+## Dischi (virtio-blk + ext2)
+Frog gestisce fino a quattro dischi virtio (`/dev/vda` ... `/dev/vdd`, maggiore
+254 come su Linux) e piu' filesystem ext2 montati insieme, anche uno dentro
+l'altro. Le richieste al disco finiscono con un interrupt: il processo che
+aspetta dorme e la CPU passa agli altri. Una buffer cache unica (1/16 della
+RAM) tiene blocchi di dati e metadati; i blocchi letti in sequenza arrivano
+a gruppi di 16 KiB.
+
+`make` crea due immagini:
+- `build/disk.img`: disco dei dati, ext2 da 4 MiB costruito da `disk/`;
+- `build/root.img`: disco di sistema, ext2 da 32 MiB con lo stesso albero
+  dell'initramfs (BusyBox, /etc, i programmi di prova). Si crea una volta
+  sola, cosi' le modifiche restano; `make rootdisk` lo ricrea.
+
+Con `make run` si parte dall'initramfs e il disco dei dati e' `/dev/vda`:
 
     mount /mnt                  # come in /etc/fstab: mount -t ext2 /dev/vda /mnt
     ls -l /mnt; df /mnt
@@ -52,16 +65,25 @@ da 4 MiB costruito da `mke2fs -d` a partire dalla cartella `disk/`.
     umount /mnt                 # EBUSY se qualcosa sotto /mnt e' in uso
     mount -o ro -t ext2 /dev/vda /mnt     # sola lettura (EROFS)
 
-Il driver ext2 e' completo per l'uso quotidiano: file, cartelle, link
-simbolici e fisici, rename, troncamento, permessi e date, blocchi diretti,
-indiretti e doppi indiretti, file cancellati ma ancora aperti, disco pieno
-(ENOSPC). Le cartelle si leggono dal disco solo quando servono; i dati dei
-file vanno subito sul disco, mentre bitmap, inode e cartelle passano da una
-piccola cache che viene scritta con `sync`, `umount`, allo spegnimento oppure
-da sola dopo un secondo di inattivita'. Dopo l'uso si puo' controllare
-l'immagine dal PC:
+Con `make run-disk` il kernel riceve `root=/dev/vda`: monta l'ext2 del disco
+di sistema su `/` e lancia `/sbin/init` da li'. `/dev`, `/proc` e `/tmp`
+restano in RAM sopra le cartelle omonime del disco (come devtmpfs, proc e
+tmpfs su Linux); `rcS` monta il disco dei dati `/dev/vdb` su `/mnt`. Tutto
+cio' che si cambia fuori da /tmp resta dopo il riavvio. `poweroff` lascia i
+dischi "puliti".
 
-    e2fsck -fn build/disk.img
+Il driver ext2: file, cartelle, link simbolici e fisici, rename, troncamento,
+permessi e date, blocchi diretti, indiretti e doppi indiretti, file
+cancellati ma ancora aperti, disco pieno (ENOSPC), EXDEV tra dischi diversi.
+Le cartelle si leggono dal disco solo quando servono; i dati dei file vanno
+subito sul disco, mentre bitmap, inode e cartelle restano in cache e vengono
+scritti con `sync`, `umount`, allo spegnimento oppure da soli dopo un
+secondo di inattivita'. Dalla shell del kernel (`-append frogsh`) il comando
+`disco` mostra interrupt e statistiche della cache.
+
+Dopo l'uso si possono controllare le immagini dal PC:
+
+    e2fsck -fn build/root.img
     debugfs -R "ls -l /" build/disk.img
 
 Un filesystem creato con `mke2fs -t ext4` viene rifiutato con un messaggio:

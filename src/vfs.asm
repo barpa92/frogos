@@ -28,12 +28,15 @@ next_ino:       resq 1
 umask_val:      resq 1
 saved_umask:    resq 1
 fd_table:       resq FD_MAX
+; buffer di lavoro di una chiamata di sistema: salvati da chi dorme sul disco
+section .scratch nobits alloc noexec write align=16
 upath:          resb PATH_MAX       ; percorsi copiati dallo spazio utente
 upath2:         resb PATH_MAX
 pbuf_a:         resb PATH_MAX       ; espansione dei link simbolici
 pbuf_b:         resb PATH_MAX
 cwd_buf:        resb PATH_MAX
 statbuf:        resb 144
+section .bss
 zero_buf:       resb 512            ; resta sempre a zero
 fd_cloexec:     resb FD_MAX
 

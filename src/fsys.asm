@@ -19,8 +19,10 @@ extern cwd_inode, root_inode, fd_table, fd_cloexec, umask_val
 extern upath, upath2, statbuf, zero_buf, cwd_buf
 
 section .bss
+section .scratch nobits alloc noexec write align=16
 name_save:  resb 256
 dent:       resb 288                ; un record linux_dirent64 in costruzione
+section .bss
 
 section .text
 global vfs_read, vfs_write, vfs_ioctl, vfs_mmap_file
@@ -721,7 +723,11 @@ fill_stat:
     mov [statbuf + 104], rax                ; ctime
     cmp qword [rdi + I_EINO], 0
     je .done
-    mov qword [statbuf + 0], 0xFE00         ; ext2: st_dev = /dev/vda (254:0)
+    mov rax, [rdi + I_EMNT]                 ; ext2: st_dev = /dev/vdX (254:16*X)
+    mov rax, [rax + M_DEV]
+    shl eax, 4
+    add eax, 0xFE00
+    mov [statbuf + 0], rax
     mov eax, [rdi + I_ELINKS]
     mov [statbuf + 16], rax                 ; link veri, anche per le cartelle
     mov rax, [rdi + I_SIZE]

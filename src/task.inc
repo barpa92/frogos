@@ -40,6 +40,7 @@ T_START     equ 3376        ; tick alla nascita
 T_CMDLEN    equ 3384
 T_PROCDIR   equ 3392        ; inode di /proc/<pid>
 T_CMDLINE   equ 3400        ; argv separati da NUL (128 byte), per /proc
+T_SCRATCH   equ 3528        ; copia dei buffer di lavoro mentre dorme sul disco
 T_SIZEOF    equ 3536
 
 TS_READY    equ 1

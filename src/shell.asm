@@ -6,7 +6,9 @@
 bits 64
 
 extern putc, puts, put_dec, put_hex, cls, set_color, getc
-extern inode_data, inode_data_done
+extern ext2_mount_root
+extern inode_data, inode_data_done, blk_count, blk_irqs, blk_sleeps
+extern bh_count, bh_max, bh_hits, bh_misses, bh_bytes
 extern ticks, cmd_mem, cmd_free, cmd_memtest, cmd_ls, cmd_cat, cmd_cd, cmd_pwd, exec_lookup, spawn, kwait
 extern strace_on, tty_fg_pgrp, tty_reset, boot_cmdline, nx_mask, cpu_smep, cpu_smap
 
@@ -21,7 +23,7 @@ cpubuf:     resb 64
 section .rodata
 banner:
     db 10
-    db "   _  _     Frog OS 0.10 - x86_64", 10
+    db "   _  _     Frog OS 0.11 - x86_64", 10
     db "  (o)(o)    kernel Unix-like in assembly", 10
     db " (  __  )   compatibile (presto) con l'ABI Linux", 10
     db "  `----'    scrivi 'help' per i comandi", 10, 10, 0
@@ -39,6 +41,7 @@ help_text:
     db "  free          memoria usata e libera", 10
     db "  memtest       verifica allocatore e heap", 10
     db "  cpu           informazioni sulla CPU", 10
+    db "  disco         dischi virtio, interrupt e buffer cache", 10
     db "  uptime        tempo dall'avvio", 10
     db "  sleep N       attende N secondi", 10
     db "  int3          prova un'eccezione recuperabile", 10
@@ -52,7 +55,7 @@ help_text:
     db "  halt          spegne la macchina", 10, 0
 
 uname_s:    db "Frog", 10, 0
-uname_a:    db "Frog frog 6.1.0-frog-0.10 #10 Frog OS 0.10 x86_64 Frog", 10, 0
+uname_a:    db "Frog frog 6.1.0-frog-0.11 #11 Frog OS 0.11 x86_64 Frog", 10, 0
 cpu_vendor: db "Produttore: ", 0
 cpu_brand:  db "Modello:    ", 0
 prot_msg:   db "Protezioni: W^X (anche nel kernel)", 0
@@ -70,6 +73,20 @@ s_mem:      db "mem", 0
 s_free:     db "free", 0
 s_memtest:  db "memtest", 0
 s_cpu:      db "cpu", 0
+s_disco:    db "disco", 0
+s_rootopt:  db "root=/dev/vd", 0
+root_ok:    db "Frog: radice su /dev/vd", 0
+root_ok2:   db " (ext2, lettura e scrittura)", 10, 0
+root_fail:  db "Frog: non riesco a montare la radice (errore ", 0
+root_fail2: db "): resto sull'initramfs", 10, 0
+d_disks:    db "Dischi virtio: ", 0
+d_irq:      db "  interrupt: ", 0
+d_sleep:    db "  attese con il processo addormentato: ", 0
+d_cache:    db "Buffer cache: ", 0
+d_of:       db " blocchi, KiB usati/massimi: ", 0
+d_slash:    db "/", 0
+d_hits:     db "  trovati: ", 0
+d_miss:     db "  letti dal disco: ", 0
 s_reboot:   db "reboot", 0
 s_halt:     db "halt", 0
 s_uptime:   db "uptime", 0
@@ -117,6 +134,7 @@ cmd_table:
     dq s_free,   cmd_free
     dq s_memtest, cmd_memtest
     dq s_cpu,    cmd_cpu
+    dq s_disco,  cmd_disco
     dq s_reboot, cmd_reboot
     dq s_halt,   cmd_halt
     dq s_uptime, cmd_uptime
@@ -139,6 +157,7 @@ global shell_main
 ; /sbin/init (o /bin/sh) come processo 1 e aspetta. Se finisce, o non c'e',
 ; si cade nella shell del kernel: la modalita' di emergenza.
 start_init:
+    call mount_root             ; root=/dev/vdX: la radice e' il disco
     mov rsi, boot_cmdline
 .scan:
     cmp byte [rsi], 0
@@ -221,6 +240,57 @@ spawn_inode:
     pop r14
     pop r13
     pop r12
+    pop rbx
+    ret
+
+; mount_root: se la riga di comando contiene root=/dev/vdX, l'ext2 di quel
+; disco diventa "/" (dev, proc e tmp restano in RAM sopra di lui)
+mount_root:
+    push rbx
+    mov rsi, boot_cmdline
+.scan:
+    cmp byte [rsi], 0
+    je .out
+    mov rdi, s_rootopt
+    mov rbx, rsi
+.cmp:
+    mov al, [rdi]
+    test al, al
+    jz .match
+    cmp al, [rsi]
+    jne .no
+    inc rdi
+    inc rsi
+    jmp .cmp
+.no:
+    lea rsi, [rbx + 1]
+    jmp .scan
+.match:
+    movzx ebx, byte [rsi]
+    sub ebx, 'a'
+    cmp ebx, 3
+    ja .out
+    mov edi, ebx
+    call ext2_mount_root
+    test rax, rax
+    jnz .fail
+    mov rsi, root_ok
+    call puts
+    lea edi, [rbx + 'a']
+    call putc
+    mov rsi, root_ok2
+    call puts
+    jmp .out
+.fail:
+    neg rax
+    push rax
+    mov rsi, root_fail
+    call puts
+    pop rdi
+    call put_dec
+    mov rsi, root_fail2
+    call puts
+.out:
     pop rbx
     ret
 
@@ -384,6 +454,46 @@ cmd_uname:
     jmp puts
 .all:
     mov rsi, uname_a
+    jmp puts
+
+cmd_disco:
+    mov rsi, d_disks
+    call puts
+    mov rdi, [blk_count]
+    call put_dec
+    mov rsi, d_irq
+    call puts
+    mov rdi, [blk_irqs]
+    call put_dec
+    mov rsi, d_sleep
+    call puts
+    mov rdi, [blk_sleeps]
+    call put_dec
+    mov rsi, nl
+    call puts
+    mov rsi, d_cache
+    call puts
+    mov rdi, [bh_count]
+    call put_dec
+    mov rsi, d_of
+    call puts
+    mov rdi, [bh_bytes]
+    shr rdi, 10
+    call put_dec
+    mov rsi, d_slash
+    call puts
+    mov rdi, [bh_max]
+    shr rdi, 10
+    call put_dec
+    mov rsi, d_hits
+    call puts
+    mov rdi, [bh_hits]
+    call put_dec
+    mov rsi, d_miss
+    call puts
+    mov rdi, [bh_misses]
+    call put_dec
+    mov rsi, nl
     jmp puts
 
 cmd_cpu:

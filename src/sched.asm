@@ -51,6 +51,8 @@ s_shell:    db "frog", 0
 
 ; ============================================================================
 section .text
+global sleep_disk
+extern scratch_start, scratch_end
 global sched_init, schedule, sleep_on, wakeup, preempt, check_kill
 global do_exit, proc_exit, do_kill, tty_intr, kwait, task_new, task_link
 global sys_wait4, sys_clone, sys_fork, sys_vfork, sys_kill, sys_tgkill, sys_tkill
@@ -224,6 +226,43 @@ sleep_on:
     mov dword [rax + T_STATE], TS_BLOCKED
     jmp schedule
 
+; sleep_disk: come sleep_on (rdi = canale, interrupt disabilitati), per chi
+; aspetta il disco a meta' di una chiamata di sistema: i buffer di lavoro
+; condivisi (percorsi, stat, ...: la sezione .scratch) vengono salvati e poi
+; rimessi, cosi' le chiamate degli altri processi non li rovinano.
+sleep_disk:
+    push rbx
+    push rdi
+    mov rbx, [cur_task]
+    mov rdi, [rbx + T_SCRATCH]
+    test rdi, rdi
+    jnz .have
+    mov rdi, scratch_end
+    sub rdi, scratch_start
+    call kmalloc
+    mov [rbx + T_SCRATCH], rax
+    mov rdi, rax
+    test rax, rax
+    jz .sleep                   ; senza memoria: si dorme comunque
+.have:
+    mov rsi, scratch_start
+    mov rcx, scratch_end
+    sub rcx, rsi
+    rep movsb
+.sleep:
+    pop rdi
+    call sleep_on
+    mov rsi, [rbx + T_SCRATCH]
+    test rsi, rsi
+    jz .out
+    mov rdi, scratch_start
+    mov rcx, scratch_end
+    sub rcx, rdi
+    rep movsb
+.out:
+    pop rbx
+    ret
+
 ; wakeup: rdi = canale. Rende pronti tutti i task che dormono su di esso.
 wakeup:
     mov rax, [task_list]
@@ -342,6 +381,11 @@ reap:
     call proc_remove_task       ; sparisce da /proc
     mov rdi, [rbx + T_KSTACK]
     call kfree
+    mov rdi, [rbx + T_SCRATCH]
+    test rdi, rdi
+    jz .noscratch
+    call kfree
+.noscratch:
     mov rdi, rbx
     call kfree
     pop rdx
