@@ -10,6 +10,7 @@
 ; =============================================================================
 bits 64
 %include "vfs.inc"
+%include "smap.inc"
 %include "task.inc"
 
 extern putc, puts, put_dec, put_dec_w, put_hex
@@ -320,6 +321,7 @@ load_image:
     mov ecx, 256                        ; meta' alta: identica al kernel
     rep movsq
     mov cr3, rax
+    STAC                                ; si scrive nella memoria del processo
 
     xor eax, eax
     mov [ex_phdr], rax
@@ -517,6 +519,7 @@ load_image:
     mov rax, -ENOMEM
 .early_err:
 .ret:
+    CLAC
     pop r15
     pop r14
     pop r13

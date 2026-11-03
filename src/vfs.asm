@@ -12,6 +12,7 @@
 ; =============================================================================
 bits 64
 %include "vfs.inc"
+%include "smap.inc"
 
 extern kmalloc, kfree, putc, puts, put_dec, put_dec_w, ticks, boot_epoch
 extern cpio_entry, skip_root, initrd_phys, pipe_release, proc_init, proc_self_target
@@ -386,6 +387,7 @@ get_user_path:
     xor ecx, ecx
     mov r8, USER_TOP
     mov qword [uaccess_fixup], .fault
+    STAC
 .c:
     cmp rcx, PATH_MAX
     jae .long
@@ -399,16 +401,19 @@ get_user_path:
     inc rcx
     jmp .c
 .done:
+    CLAC
     mov qword [uaccess_fixup], 0
     mov rax, rcx
     ret
 .long:
+    CLAC
     mov qword [uaccess_fixup], 0
     mov rax, -ENAMETOOLONG
     ret
 .bad:
     mov qword [uaccess_fixup], 0
 .fault:
+    CLAC
     mov rax, -EFAULT
     ret
 

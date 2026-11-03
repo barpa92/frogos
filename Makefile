@@ -19,7 +19,7 @@ QFLAGS   = -kernel build/frog.bin -initrd $(INITRD) -m $(MEM) $(if $(APPEND),-ap
 
 all: build/frog.bin $(INITRD)
 
-build/%.o: src/%.asm src/vfs.inc src/task.inc
+build/%.o: src/%.asm src/vfs.inc src/task.inc src/smap.inc
 	@mkdir -p build
 	$(ASM) -f elf64 -w+all -I src/ $< -o $@
 

@@ -7,7 +7,7 @@ bits 64
 
 extern putc, puts, put_dec, put_hex, cls, set_color, getc
 extern ticks, cmd_mem, cmd_free, cmd_memtest, cmd_ls, cmd_cat, cmd_cd, cmd_pwd, exec_lookup, spawn, kwait
-extern strace_on, tty_fg_pgrp, tty_reset, boot_cmdline
+extern strace_on, tty_fg_pgrp, tty_reset, boot_cmdline, nx_mask, cpu_smep, cpu_smap
 
 LINE_MAX equ 256
 
@@ -54,6 +54,10 @@ uname_s:    db "Frog", 10, 0
 uname_a:    db "Frog frog 6.1.0-frog-0.8 #8 Frog OS 0.8 x86_64 Frog", 10, 0
 cpu_vendor: db "Produttore: ", 0
 cpu_brand:  db "Modello:    ", 0
+prot_msg:   db "Protezioni: W^X (anche nel kernel)", 0
+prot_nx:    db " NX", 0
+prot_smep:  db " SMEP", 0
+prot_smap:  db " SMAP", 0
 halt_msg:   db "Sistema arrestato. Ciao!", 10, 0
 reboot_msg: db "Riavvio...", 10, 0
 
@@ -352,6 +356,7 @@ cmd_uname:
     jmp puts
 
 cmd_cpu:
+    call cpu_prot
     push rbx
     xor eax, eax
     cpuid
@@ -639,3 +644,25 @@ cmd_strace:
     call cmd_run
     mov byte [strace_on], 0
     ret
+
+; cpu_prot: elenca le protezioni della memoria attive
+cpu_prot:
+    mov rsi, prot_msg
+    call puts
+    cmp qword [nx_mask], 0
+    je .p1
+    mov rsi, prot_nx
+    call puts
+.p1:
+    cmp byte [cpu_smep], 0
+    je .p2
+    mov rsi, prot_smep
+    call puts
+.p2:
+    cmp byte [cpu_smap], 0
+    je .p3
+    mov rsi, prot_smap
+    call puts
+.p3:
+    mov rsi, nl
+    jmp puts

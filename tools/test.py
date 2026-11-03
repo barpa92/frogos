@@ -20,7 +20,8 @@ class VM:
         if os.path.exists(MON):
             os.remove(MON)
         self.p = subprocess.Popen(
-            [QEMU, "-kernel", KERNEL, "-initrd", INITRD, "-m", mem or MEM] + (["-append", append] if append else []) + [ "-display", "none",
+            [QEMU, "-kernel", KERNEL, "-initrd", INITRD, "-m", mem or MEM] + (["-append", append] if append else []) +
+            (["-cpu", os.environ["QEMU_CPU"]] if os.environ.get("QEMU_CPU") else []) + [ "-display", "none",
              "-serial", "stdio", "-monitor", f"unix:{MON},server,nowait",
              "-no-reboot"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -181,7 +182,7 @@ def main():
     cmd(vm, "memtest", "memtest: OK", 30)
     check("memtest restituisce tutto l'heap", heap_used(vm) == heap_boot,
           f"-> {heap_boot} byte (inode e voci del filesystem) prima e dopo")
-    cmd(vm, "cpu", "Produttore")
+    cmd(vm, "cpu", "Protezioni: W^X (anche nel kernel) NX")
     cmd(vm, "pippo", "comando non trovato: pippo")
     cmd(vm, "uptime", "tick del timer")
     cmd(vm, "sleep", "uso: sleep")

@@ -12,7 +12,8 @@
 bits 64
 
 extern mb_info_ptr, _kernel_end
-extern putc, puts, put_dec, put_dec_w, put_hex
+extern putc, puts, put_dec, put_dec_w, put_hex, nx_mask
+extern _text_start, _rodata_start, _data_start
 
 HHDM        equ 0xFFFF800000000000
 KERNEL_VMA  equ 0xFFFFFFFF80000000
@@ -213,6 +214,7 @@ mem_init:
     ; --- 5. mappa diretta oltre il primo GiB, 6. heap ------------------------
     call hhdm_extend
     call heap_init
+    call kernel_wx
 
     pop r15
     pop r14
@@ -560,6 +562,7 @@ hhdm_extend:
     mov rdx, r12
     shl rdx, 30
     or rdx, PTE_P | PTE_W | PTE_PS
+    or rdx, [nx_mask]           ; la mappa diretta contiene dati, mai codice
     mov ecx, 512
 .fill:
     mov [rdi], rdx
@@ -573,6 +576,100 @@ hhdm_extend:
 .done:
     mov rax, cr3
     mov cr3, rax
+    pop r12
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; kernel_wx: W^X anche per il kernel. All'avvio il primo GiB era mappato con
+; una sola PD (pagine da 2 MiB RWX) sia nella mappa diretta sia a -2 GiB.
+; Ora la finestra del kernel ha tabelle sue con pagine da 4 KiB:
+;   .text R-X, .rodata R--, .data/.bss e il resto RW- (non eseguibile)
+; e la mappa diretta del primo GiB diventa non eseguibile.
+kernel_wx:
+    push rbx
+    push r12
+    push r13
+    call pmm_alloc_zero         ; PT: primi 2 MiB fisici, pagina per pagina
+    test rax, rax
+    jz .out
+    mov r12, rax
+    mov rbx, HHDM
+    xor ecx, ecx
+.pt:
+    mov rax, rcx
+    shl rax, 12                 ; fisico
+    mov rdx, KERNEL_VMA
+    add rdx, rax                ; virtuale nella finestra del kernel
+    mov r8, PTE_P | PTE_W
+    or r8, [nx_mask]
+    mov r9, _text_start
+    cmp rdx, r9
+    jb .set
+    mov r9, _rodata_start
+    cmp rdx, r9
+    jae .ro
+    mov r8, PTE_P               ; codice: leggibile ed eseguibile
+    jmp .set
+.ro:
+    mov r9, _data_start
+    cmp rdx, r9
+    jae .set
+    mov r8, PTE_P               ; costanti: solo lettura
+    or r8, [nx_mask]
+.set:
+    or rax, r8
+    lea rdx, [r12 + rbx]
+    mov [rdx + rcx*8], rax
+    inc ecx
+    cmp ecx, 512
+    jne .pt
+    call pmm_alloc_zero         ; PD della finestra del kernel
+    test rax, rax
+    jz .out
+    mov r13, rax
+    lea rdx, [r13 + rbx]
+    mov rax, r12
+    or rax, PTE_P | PTE_W
+    mov [rdx], rax
+    mov ecx, 1
+.pd:
+    mov rax, rcx                ; il resto del GiB: dati RW-, pagine da 2 MiB
+    shl rax, 21
+    or rax, PTE_P | PTE_W | PTE_PS
+    or rax, [nx_mask]
+    mov [rdx + rcx*8], rax
+    inc ecx
+    cmp ecx, 512
+    jne .pd
+    mov rax, [kernel_cr3]       ; PML4[511] -> PDPT[510] = nuova PD
+    add rax, rbx
+    mov rax, [rax + 511*8]
+    mov rcx, PHYS_MASK
+    and rax, rcx
+    add rax, rbx
+    mov rdx, r13
+    or rdx, PTE_P | PTE_W
+    mov [rax + 510*8], rdx
+    mov rax, [kernel_cr3]       ; PML4[256] -> PDPT -> PD del primo GiB: NX
+    add rax, rbx
+    mov rax, [rax + 256*8]
+    mov rcx, PHYS_MASK
+    and rax, rcx
+    add rax, rbx
+    mov rax, [rax]
+    and rax, rcx
+    add rax, rbx
+    mov rdx, [nx_mask]
+    mov ecx, 512
+.nx:
+    or [rax], rdx
+    add rax, 8
+    loop .nx
+    mov rax, cr3
+    mov cr3, rax
+.out:
+    pop r13
     pop r12
     pop rbx
     ret

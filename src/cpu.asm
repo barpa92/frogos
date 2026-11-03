@@ -54,9 +54,10 @@ tss_ist1:   dq 0
 TSS_SIZE equ $ - tss
 
 mxcsr_default: dd 0x1F80        ; tutte le eccezioni SSE mascherate
-global nx_mask, cpu_smep
+global nx_mask, cpu_smep, cpu_smap
 nx_mask:    dq 0                ; 1 << 63 se la CPU ha NX (pagine non eseguibili)
 cpu_smep:   db 0
+cpu_smap:   db 0
 
 section .bss
 align 16
@@ -139,14 +140,22 @@ cpu_init:
     mov eax, 7                          ; codice delle pagine utente
     push rbx
     cpuid
+    mov r8d, ebx
     pop rbx
-    test ebx, 1 << 7
+    test r8d, 1 << 7
     jz .no_smep
     mov rax, cr4
     or rax, 1 << 20
     mov cr4, rax
     mov byte [cpu_smep], 1
 .no_smep:
+    test r8d, 1 << 20                   ; SMAP: il kernel tocca la memoria
+    jz .no_smap                         ; utente solo tra stac e clac
+    mov rax, cr4
+    or rax, 1 << 21
+    mov cr4, rax
+    mov byte [cpu_smap], 1
+.no_smap:
     mov ecx, MSR_EFER
     rdmsr
     or eax, 1                           ; SCE

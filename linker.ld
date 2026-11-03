@@ -25,11 +25,14 @@ SECTIONS
     . = ALIGN(4096) + KERNEL_VMA;
 
     .text ALIGN(4096) : AT(ADDR(.text) - KERNEL_VMA) {
+        _text_start = .;
         *(.text)
     }
+    _rodata_start = ALIGN(4096);
     .rodata ALIGN(4096) : AT(ADDR(.rodata) - KERNEL_VMA) {
         *(.rodata)
     }
+    _data_start = ALIGN(4096);
     .data ALIGN(4096) : AT(ADDR(.data) - KERNEL_VMA) {
         *(.data)
     }

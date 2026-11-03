@@ -12,6 +12,7 @@
 ;  mandare in panico il kernel (vedi uaccess_fixup in idt.asm).
 ; =============================================================================
 bits 64
+%include "smap.inc"
 
 extern putc, puts, put_dec, put_hex, getc
 extern pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap
@@ -632,11 +633,14 @@ copy_from_user:
     jc .fault
     mov rcx, rdx
     mov qword [uaccess_fixup], .fault
+    STAC
     rep movsb
+    CLAC
     mov qword [uaccess_fixup], 0
     xor eax, eax
     ret
 .fault:
+    CLAC
     mov rax, -EFAULT
     ret
 
@@ -649,11 +653,14 @@ copy_to_user:
     jc .fault
     mov rcx, rdx
     mov qword [uaccess_fixup], .fault
+    STAC
     rep movsb
+    CLAC
     mov qword [uaccess_fixup], 0
     xor eax, eax
     ret
 .fault:
+    CLAC
     mov rax, -EFAULT
     ret
 
@@ -1106,7 +1113,9 @@ sys_mmap:
     mov rdi, rbx
     mov rsi, [r14 + 24]         ; I_DATA
     add rsi, r15
+    STAC
     rep movsb
+    CLAC
 .done:
     mov rdi, rbx                ; ora i permessi chiesti (PROT_*)
     mov rsi, r13
