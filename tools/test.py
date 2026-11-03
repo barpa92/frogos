@@ -21,7 +21,8 @@ class VM:
             os.remove(MON)
         self.p = subprocess.Popen(
             [QEMU, "-kernel", KERNEL, "-initrd", INITRD, "-m", mem or MEM] + (["-append", append] if append else []) +
-            (["-cpu", os.environ["QEMU_CPU"]] if os.environ.get("QEMU_CPU") else []) + [ "-display", "none",
+            (["-cpu", os.environ["QEMU_CPU"]] if os.environ.get("QEMU_CPU") else []) +
+            (["-drive", "file=build/disk.img,if=virtio,format=raw"] if os.path.exists("build/disk.img") else []) + [ "-display", "none",
              "-serial", "stdio", "-monitor", f"unix:{MON},server,nowait",
              "-no-reboot"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -176,7 +177,7 @@ def main():
 
     cmd(vm, "help", "crash")
     cmd(vm, "echo ciao rana", "ciao rana")
-    cmd(vm, "uname -a", "6.1.0-frog-0.8")
+    cmd(vm, "uname -a", "6.1.0-frog-0.9")
     cmd(vm, "mem", "RAM utilizzabile: 127 MiB")
     heap_boot = heap_used(vm)              # l'albero del filesystem vive nell'heap
     cmd(vm, "memtest", "memtest: OK", 30)
@@ -470,6 +471,45 @@ def main():
         except subprocess.TimeoutExpired:
             check("poweroff", False, "-> QEMU non si e' spento")
             vm.kill()
+
+    # --- disco virtio-blk ed ext2 ---
+    if os.path.exists("build/disk.img") and os.path.exists("build/rootfs/bin/busybox"):
+        print("\n--- disco virtio-blk ed ext2 ---")
+        import hashlib
+        md5_file = hashlib.md5(open("build/diskroot/dati.bin", "rb").read()).hexdigest()
+        md5_fs = hashlib.md5(open("build/disk.img", "rb").read(4 << 20)).hexdigest()
+
+        def boot():
+            vm = VM(append=None)
+            vm.read_until("~ # ", 30)
+            return vm
+
+        def sh(vm, cmd, t=20):
+            vm.send(cmd)
+            out, _ = vm.read_until("~ # ", t)
+            return out.replace("\r\n", "\n")
+        vm = boot()
+        out = sh(vm, "ls -l /dev/vda")
+        check("/dev/vda", "brw-rw----" in out and "254," in out, "-> dispositivo a blocchi trovato sul bus PCI")
+        out = sh(vm, "mkdir -p /mnt; mount -t ext2 /dev/vda /mnt && echo montato; ls /mnt")
+        check("mount ext2", "montato" in out and "leggimi.txt" in out and "lost+found" in out,
+              "-> albero del disco sotto /mnt")
+        out = sh(vm, "cat /mnt/collegamento; md5sum /mnt/dati.bin")
+        check("ext2: link e blocchi indiretti", "gracidare" in out and md5_file in out,
+              f"-> md5 di dati.bin (300 KiB) = {md5_file[:12]}... come sul PC")
+        out = sh(vm, "head -c 4194304 /dev/vda | md5sum")
+        check("lettura grezza di /dev/vda", md5_fs in out, "-> md5 dei primi 4 MiB come sul PC")
+        out = sh(vm, "mount -t ext4 /dev/vdb /mnt; echo codice $?")
+        check("mount di un disco inesistente", "codice 0" not in out, "-> errore, nessun panico")
+        sh(vm, "mkdir -p /tmp/salva; echo prova di persistenza > /tmp/salva/nota; seq 1 500 > /tmp/salva/n")
+        sh(vm, "tar -cf - -C /tmp salva | dd of=/dev/vda bs=512 seek=12288 2>/dev/null")
+        vm.kill()
+        vm = boot()
+        out = sh(vm, "dd if=/dev/vda bs=512 skip=12288 count=64 2>/dev/null | tar -xf - -C /tmp; "
+                     "cat /tmp/salva/nota; tail -1 /tmp/salva/n")
+        check("persistenza dopo il riavvio", "prova di persistenza" in out and "\n500\n" in out,
+              "-> tar scritto su /dev/vda e riletto in un nuovo avvio")
+        vm.kill()
 
     # --- spegnimento ---
     vm = VM()

@@ -1,0 +1,2 @@
+Questo file sta su un disco virtio-blk, in un filesystem ext2
+creato sul PC con mke2fs, e Frog OS lo legge con il suo driver.

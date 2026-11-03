@@ -137,7 +137,7 @@ mb_magic:       dq 0
 
 ; ----------------------------------------------------------------------------
 section .text
-extern rtc_init, cpu_init, console_init, mem_init, idt_init, kbd_init, syscall_init, vfs_init, sched_init, shell_main
+extern virtio_init, rtc_init, cpu_init, console_init, mem_init, idt_init, kbd_init, syscall_init, vfs_init, sched_init, shell_main
 
 higher_half:
     mov rsp, stack_top
@@ -166,6 +166,7 @@ higher_half:
     call syscall_init
     call vfs_init               ; l'initramfs diventa un filesystem in RAM
     call sched_init             ; la shell del kernel diventa il task 0
+    call virtio_init            ; disco virtio-blk -> /dev/vda
     call kbd_init
     sti
     call shell_main

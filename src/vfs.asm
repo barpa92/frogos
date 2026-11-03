@@ -829,8 +829,11 @@ mknode_path:
     je .reg
     cmp ecx, S_IFLNK
     je .lnk
+    cmp ecx, S_IFBLK
+    je .dev
     cmp ecx, S_IFCHR
     jne .out
+.dev:
     mov [rax + I_DEV], r14
     mov [rax + I_RDEV], r15
     jmp .out
@@ -1079,6 +1082,10 @@ print_mode:
     jne .t3
     mov edi, 'c'
 .t3:
+    cmp eax, S_IFBLK
+    jne .t4
+    mov edi, 'b'
+.t4:
     call putc
     mov r12d, 8
 .bit:

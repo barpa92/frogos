@@ -41,12 +41,14 @@ S_IFREG     equ 0x8000
 S_IFLNK     equ 0xA000
 S_IFCHR     equ 0x2000
 S_IFIFO     equ 0x1000
+S_IFBLK     equ 0x6000
 
 DEV_NULL    equ 1
 DEV_ZERO    equ 2
 DEV_CONSOLE equ 3
 DEV_RANDOM  equ 4
 DEV_PROC    equ 5
+DEV_VDA     equ 6
 
 O_ACCMODE   equ 3
 O_RDONLY    equ 0

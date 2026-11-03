@@ -8,7 +8,7 @@ bits 64
 %include "vfs.inc"
 
 extern copy_to_user, copy_from_user, tty_read, tty_write, tty_ioctl, sys_getrandom
-extern pipe_read, pipe_write, proc_generate
+extern pipe_read, pipe_write, proc_generate, blkdev_read, blkdev_write
 extern namei, now_sec, strlen, is_dot, inode_new, inode_put, dir_lookup, dir_add
 extern dir_remove, file_new, file_put, fd_get, fd_alloc, at_start, get_user_path
 extern lookup_parent, resolve_path, file_reserve, set_cwd, build_path
@@ -238,6 +238,8 @@ vfs_read:
     je .dev
     cmp eax, S_IFIFO
     je .pipe
+    cmp eax, S_IFBLK
+    je .blk
     cmp eax, S_IFREG
     jne ret_einval
     mov rax, [r8 + F_POS]
@@ -278,6 +280,9 @@ vfs_read:
 .pipe:
     mov rdi, r8
     jmp pipe_read
+.blk:
+    mov rdi, r8
+    jmp blkdev_read
 .dev:
     mov rax, [r9 + I_DEV]
     cmp eax, DEV_CONSOLE
@@ -344,6 +349,8 @@ vfs_write:
     je .dev
     cmp eax, S_IFIFO
     je .pipe
+    cmp eax, S_IFBLK
+    je .blk
     cmp eax, S_IFREG
     jne ret_einval
     test rdx, rdx
@@ -408,6 +415,9 @@ vfs_write:
 .pipe:
     mov rdi, r8
     jmp pipe_write
+.blk:
+    mov rdi, r8
+    jmp blkdev_write
 .dev:
     mov rax, [r9 + I_DEV]
     cmp eax, DEV_CONSOLE

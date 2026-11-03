@@ -34,7 +34,23 @@ Per provarne uno tuo: mettilo in `user/` (oppure copia un binario statico in
 `build/rootfs/bin/`) e rilancia `make run`.
 
 ## Mappa della memoria virtuale (come Linux x86-64)
-    0x0000000000000000  meta' bassa: processi utente (oggi vuota)
+    0x0000000000000000  meta' bassa: processi utente 
     0xFFFF800000000000  mappa diretta di tutta la RAM fisica
     0xFFFFC00000000000  heap del kernel (kmalloc/kfree)
     0xFFFFFFFF80000000  immagine del kernel
+
+## Disco (virtio-blk + ext2)
+`make` crea anche `build/disk.img`: un disco da 8 MiB con un filesystem ext2
+da 4 MiB costruito da `mke2fs -d` a partire dalla cartella `disk/`.
+`make run` lo collega come disco virtio, che Frog vede come `/dev/vda`:
+
+    mkdir -p /mnt
+    mount -t ext2 /dev/vda /mnt
+    ls -l /mnt
+    md5sum /mnt/dati.bin
+
+Il montaggio e' **in sola lettura**: al `mount` l'albero ext2 viene letto e
+copiato nel filesystem in RAM, quindi le modifiche sotto /mnt spariscono al
+riavvio. `/dev/vda` invece e' scrivibile a blocchi grezzi (ad es. con `dd`).
+Un filesystem creato con `mke2fs -t ext4` viene rifiutato con un messaggio:
+servono ext2 o ext3 senza estensioni.

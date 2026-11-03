@@ -15,9 +15,16 @@ INITRD   = build/initramfs.cpio
 # BusyBox statico (vedi README): se c'e', diventa /bin/sh e tutti i comandi Unix
 BUSYBOX ?= $(HOME)/tools/busybox/busybox
 APPEND  ?=
-QFLAGS   = -kernel build/frog.bin -initrd $(INITRD) -m $(MEM) $(if $(APPEND),-append "$(APPEND)")
+QFLAGS   = -kernel build/frog.bin -initrd $(INITRD) -m $(MEM) $(if $(APPEND),-append "$(APPEND)") \
+           -drive file=$(DISK),if=virtio,format=raw
 
-all: build/frog.bin $(INITRD)
+DISK     = build/disk.img
+all: build/frog.bin $(INITRD) $(DISK)
+
+# Disco di prova: ext2 da 4 MiB (file di disk/ + un file binario) in un
+# immagine da 8 MiB; lo spazio oltre il filesystem resta libero per dd/tar.
+$(DISK): $(shell find disk -type f) tools/mkdisk.sh
+	sh tools/mkdisk.sh $@
 
 build/%.o: src/%.asm src/vfs.inc src/task.inc src/smap.inc
 	@mkdir -p build
