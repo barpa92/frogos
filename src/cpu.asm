@@ -42,6 +42,7 @@ gdt64_ptr:
 align 16
 tss:
     dd 0
+global tss_rsp0
 tss_rsp0:   dq 0
     dq 0, 0                     ; rsp1, rsp2
     dq 0

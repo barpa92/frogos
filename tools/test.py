@@ -175,7 +175,7 @@ def main():
 
     cmd(vm, "help", "crash")
     cmd(vm, "echo ciao rana", "ciao rana")
-    cmd(vm, "uname -a", "6.1.0-frog-0.5")
+    cmd(vm, "uname -a", "6.1.0-frog-0.6")
     cmd(vm, "mem", "RAM utilizzabile: 127 MiB")
     heap_boot = heap_used(vm)              # l'albero del filesystem vive nell'heap
     cmd(vm, "memtest", "memtest: OK", 30)
@@ -317,7 +317,7 @@ def main():
     vm.send("strace hello")
     out, _ = vm.read_until("frog# ", 10)
     print(out, end="")
-    check("strace", "[strace] write(1, " in out and "[strace] exit(0" in out, "-> write ed exit tracciate")
+    check("strace", "] write(1, " in out and "] exit(0" in out, "-> write ed exit tracciate")
 
     for i in range(20):
         run_on_frog(vm, "ciao", [], b"x\n")
@@ -325,6 +325,88 @@ def main():
     check("nessuna perdita di memoria", free0 == free1,
           f"-> {free0} KiB usati prima, {free1} dopo 20 esecuzioni")
     vm.kill()
+
+    # --- BusyBox: processi, pipe, segnali ---
+    if os.path.exists("build/rootfs/bin/busybox"):
+        print("\n--- BusyBox sh ---")
+        vm = VM()
+        vm.read_until("frog# ", 10)
+        heap0 = heap_used(vm)
+        vm.send("sh")
+        out, found = vm.read_until("~ # ", 10)
+        check("BusyBox sh si avvia", found, "-> prompt '~ # '")
+        script = [
+            "echo ciao rana | tr a-z A-Z | rev",
+            "seq 1 300 | sort -rn | head -3",
+            "x=$(echo dentro); echo \"sostituzione: $x\"",
+            "for i in 1 2 3; do echo giro $i; done",
+            "f() { echo \"funzione con $# argomenti: $*\"; }; f a b c",
+            "case frog in f*) echo inizia con f;; *) echo no;; esac",
+            "echo $((6 * 7)) $((1 << 10))",
+            "printf 'a:1\\nb:2\\nc:3\\n' | cut -d: -f2 | sort -r | tr '\\n' ' '; echo",
+            "seq 1 5 | awk '{s+=$1} END {print \"somma:\", s}'",
+            "echo uno due tre | sed 's/due/DUE/'",
+            "(exit 3); echo codice $?",
+            "true && echo e || echo o; false || echo oppure",
+            "echo $(echo $(echo annidata))",
+        ]
+        frog_out, linux_out = [], []
+        for line in script:
+            vm.send(line)
+            out, _ = vm.read_until("~ # ", 15)
+            frog_out += out.replace("\r\n", "\n").split("\n")[1:-1]
+            r = subprocess.run(["build/rootfs/bin/busybox", "sh", "-c", line],
+                               capture_output=True, timeout=10)
+            linux_out += r.stdout.decode().rstrip("\n").split("\n")
+        same = frog_out == linux_out
+        check("sh: output identico a Linux", same, f"-> {len(script)} comandi, {len(linux_out)} righe")
+        if not same:
+            for l in difflib.unified_diff(linux_out, frog_out, lineterm=""):
+                print("   ", l)
+
+        vm.send("yes rana | head -3 | wc -l")
+        out, _ = vm.read_until("~ # ", 10)
+        check("yes | head: SIGPIPE ferma yes", "3\r\n" in out, "-> la pipeline termina")
+
+        t0 = time.time()
+        vm.send("sleep 30")
+        time.sleep(1)
+        vm.p.stdin.write(b"\x03")
+        vm.p.stdin.flush()
+        vm.read_until("~ # ", 10)
+        dt = time.time() - t0
+        vm.send("echo codice $?")
+        out, _ = vm.read_until("~ # ", 5)
+        check("Ctrl-C ferma il comando, non la shell", "codice 130" in out and dt < 5,
+              f"-> sleep interrotto dopo {dt:.1f} s, $? = 130")
+
+        vm.send("(sleep 1; echo in background) & echo subito; wait; echo finito")
+        out, found = vm.read_until("\r\nfinito\r\n", 10)
+        vm.read_until("~ # ", 5)
+        righe = [r.strip() for r in out.split("\r\n")]   # righe intere, non l'eco
+        ordine = found and "subito" in righe and "in background" in righe and \
+            righe.index("subito") < righe.index("in background")
+        if not ordine:
+            print("   ", repr(out))
+        check("job in background e wait (SIGCHLD)", ordine,
+              "-> 'subito', poi 'in background', poi 'finito'")
+
+        vm.send("i=0; while [ $i -lt 100 ]; do i=$((i+1)); /bin/true; done; echo fatti $i")
+        out, found = vm.read_until("fatti 100", 60)
+        vm.read_until("~ # ", 5)
+        check("100 processi in sequenza", found, "-> fork + exec + wait")
+        vm.send("exit 7")
+        out, found = vm.read_until("[sh: codice di uscita 7]", 10)
+        vm.read_until("frog# ", 5)
+        check("exit della shell", found, "-> codice 7 alla shell del kernel")
+        vm.send("sh")                   # toglie la cronologia salvata da sh
+        vm.read_until("~ # ", 10)       # (/.ash_history, un file vero)
+        vm.send("rm -f /.ash_history; exec true")
+        vm.read_until("frog# ", 10)
+        heap1 = heap_used(vm)
+        check("processi senza perdite", heap1 == heap0,
+              f"-> heap del kernel {heap0} byte prima e {heap1} dopo ~130 processi")
+        vm.kill()
 
     # --- spegnimento ---
     vm = VM()

@@ -6,6 +6,7 @@
 bits 64
 
 extern putc, puts, put_hex, put_dec, set_color, proc_fault
+extern wakeup, preempt, check_kill, timer_chan, poll_chan, signal_deliver
 
 KERNEL_CS   equ 0x08
 PIC1_CMD    equ 0x20
@@ -167,6 +168,7 @@ isr_common:
     cld
     mov rdi, rsp
     call isr_dispatch
+isr_return:                     ; uscita comune (anche per syscall con segnali)
     pop r15
     pop r14
     pop r13
@@ -209,6 +211,17 @@ isr_dispatch:
 .eoi_master:
     mov al, 0x20
     out PIC1_CMD, al
+    test byte [rbx + F_CS], 3   ; si torna nel ring 3?
+    jz .irq_out
+    cmp qword [rbx + F_VEC], 32
+    jne .irq_kill
+    call preempt                ; timer: tocca a un altro processo
+    jmp .irq_kill
+.irq_kill:
+    call check_kill             ; es. Ctrl-C mentre il processo calcola
+    mov rdi, rbx
+    call signal_deliver         ; gestori di segnale in attesa
+.irq_out:
     pop rbx
     ret
 
@@ -300,7 +313,7 @@ panic:
     jmp .hang
 
 ; ============================================================================
-global idt_init, irq_install
+global idt_init, irq_install, isr_return
 
 ; idt_init: costruisce l'IDT, rimappa il PIC, avvia il timer.
 ; Gli interrupt restano disabilitati: li abilita il chiamante con sti.
@@ -375,4 +388,7 @@ irq_install:
 
 timer_irq:
     inc qword [ticks]
-    ret
+    mov rdi, timer_chan         ; nanosleep e poll ricontrollano le scadenze
+    call wakeup
+    mov rdi, poll_chan
+    jmp wakeup

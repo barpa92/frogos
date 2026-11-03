@@ -6,7 +6,9 @@
 ; =============================================================================
 bits 64
 
-extern irq_install
+extern signal_pending
+extern irq_install, sleep_on, wakeup, kbd_chan, poll_chan, cur_task, tty_intr, tty_lflag, putc
+T_KILL equ 88
 
 COM1        equ 0x3F8
 
@@ -15,6 +17,7 @@ kbuf:       resb 256            ; indici a 8 bit: il wrap è automatico
 kbuf_head:  resb 1              ; prossima posizione di scrittura
 kbuf_tail:  resb 1              ; prossima posizione di lettura
 shift_down: resb 1
+ctrl_down:  resb 1
 caps_on:    resb 1
 
 section .rodata
@@ -32,7 +35,7 @@ keymap_shift:
 KEYMAP_LEN equ keymap_shift - keymap
 
 section .text
-global kbd_init, getc
+global kbd_init, getc, kbd_avail
 
 ; ----------------------------------------------------------------------------
 kbd_init:
@@ -59,14 +62,31 @@ kbd_init:
     jmp irq_install
 
 ; ----------------------------------------------------------------------------
-; kbuf_push: al = carattere (chiamata solo dagli IRQ, interrupt già spenti)
+; kbuf_push: al = carattere (chiamata solo dagli IRQ, interrupt già spenti).
+; Ctrl-C non entra nel buffer: diventa SIGINT per il gruppo in primo piano.
 kbuf_push:
+    cmp al, 3
+    jne .store
+    test dword [tty_lflag], 1   ; ISIG
+    jz .store
+    mov edi, '^'
+    call putc
+    mov edi, 'C'
+    call putc
+    mov edi, 10
+    call putc
+    jmp tty_intr
+.store:
     movzx ecx, byte [kbuf_head]
     lea edx, [ecx + 1]
     cmp dl, [kbuf_tail]
     je .full                    ; buffer pieno: il carattere va perso
     mov [kbuf + rcx], al
     mov [kbuf_head], dl
+    mov rdi, kbd_chan           ; sveglia chi aspetta un tasto
+    call wakeup
+    mov rdi, poll_chan
+    call wakeup
 .full:
     ret
 
@@ -83,6 +103,10 @@ kbd_irq:
     je .shift_off
     cmp al, 0x3A
     je .caps
+    cmp al, 0x1D
+    je .ctrl_on
+    cmp al, 0x9D
+    je .ctrl_off
     test al, 0x80               ; rilascio tasto
     jnz .done
     movzx ecx, al
@@ -107,7 +131,23 @@ kbd_irq:
     ja .push
     xor al, 0x20
 .push:
+    cmp byte [ctrl_down], 0     ; Ctrl + lettera = codice di controllo
+    je kbuf_push
+    mov cl, al
+    or cl, 0x20
+    cmp cl, 'a'
+    jb kbuf_push
+    cmp cl, 'z'
+    ja kbuf_push
+    mov al, cl
+    and al, 0x1F
     jmp kbuf_push
+.ctrl_on:
+    mov byte [ctrl_down], 1
+    ret
+.ctrl_off:
+    mov byte [ctrl_down], 0
+    ret
 .shift_on:
     mov byte [shift_down], 1
     ret
@@ -142,18 +182,35 @@ serial_irq:
     ret
 
 ; ----------------------------------------------------------------------------
-; getc: restituisce in al il prossimo carattere, dormendo se non ce ne sono
+; kbd_avail: eax = 1 se ci sono caratteri da leggere
+kbd_avail:
+    xor eax, eax
+    mov cl, [kbuf_tail]
+    cmp cl, [kbuf_head]
+    setne al
+    ret
+
+; getc: restituisce in al il prossimo carattere. Se il buffer e' vuoto il
+; processo dorme finche' l'IRQ della tastiera o della seriale non lo sveglia.
+; rax = -1 se un segnale fatale interrompe l'attesa.
 getc:
     cli
     movzx ecx, byte [kbuf_tail]
     cmp cl, [kbuf_head]
     jne .take
-    sti
-    hlt                         ; sti+hlt è atomico: nessun IRQ perso
+    call signal_pending
+    test rax, rax
+    jnz .intr
+    mov rdi, kbd_chan
+    call sleep_on
     jmp getc
 .take:
-    mov al, [kbuf + rcx]
+    movzx eax, byte [kbuf + rcx]
     inc cl
     mov [kbuf_tail], cl
     sti
+    ret
+.intr:
+    sti
+    mov rax, -1
     ret

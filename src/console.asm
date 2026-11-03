@@ -15,9 +15,14 @@ cur_x:      dq 0
 cur_y:      dq 0
 color:      db 0x0A             ; verde chiaro su nero (è una rana!)
 ansi_cls:   db 27, "[2J", 27, "[H", 0
+; ordine ANSI (nero rosso verde giallo blu magenta ciano bianco) -> colori VGA
+ansi_vga:   db 0, 4, 2, 6, 1, 5, 3, 7
 
 section .bss
 numbuf:     resb 32
+ansi_par:   resq 4              ; parametri della sequenza CSI
+ansi_n:     resq 1
+ansi_state: resb 1              ; 0 normale, 1 dopo ESC, 2 dentro "ESC ["
 
 section .text
 global console_init, putc, puts, put_dec, put_dec_w, put_hex, cls, set_color
@@ -81,13 +86,19 @@ putc:
     call serial_putc
     pop rax
 .to_serial:
-    call serial_putc
+    call serial_putc            ; la seriale riceve i byte cosi' come sono
 
+    cmp byte [ansi_state], 0    ; dentro una sequenza ANSI?
+    jne .ansi
+    cmp al, 27
+    je .esc
     cmp al, 10
     je .newline
     cmp al, 8
     je .backspace
     cmp al, 13
+    je .cr
+    cmp al, 7                   ; campanello: niente
     je .done
 
     mov rbx, [cur_y]
@@ -110,9 +121,193 @@ putc:
     cmp qword [cur_x], 0
     je .done
     dec qword [cur_x]
+    jmp .done
+.cr:
+    mov qword [cur_x], 0
+    jmp .done
+.esc:
+    mov byte [ansi_state], 1
+    jmp .done
+.ansi:
+    call ansi_char
 .done:
     call update_cursor
     pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
+; ansi_char: al = carattere di una sequenza di escape (solo per lo schermo VGA).
+; Riconosce "ESC [ parametri lettera": cursore (A B C D H f), cancellazione
+; (J K) e colori (m), che bastano a ls --color e all'editor di riga di BusyBox.
+ansi_char:
+    cmp byte [ansi_state], 1
+    jne .csi
+    mov byte [ansi_state], 0
+    cmp al, '['
+    jne .out                    ; altre sequenze ESC: ignorate
+    mov byte [ansi_state], 2
+    xor ecx, ecx
+    mov [ansi_n], rcx
+    mov [ansi_par], rcx
+    mov [ansi_par + 8], rcx
+    mov [ansi_par + 16], rcx
+    mov [ansi_par + 24], rcx
+    ret
+.csi:
+    cmp al, '0'
+    jb .notdigit
+    cmp al, '9'
+    ja .notdigit
+    mov rcx, [ansi_n]
+    mov rdx, [ansi_par + rcx*8]
+    imul rdx, rdx, 10
+    sub al, '0'
+    movzx eax, al
+    add rdx, rax
+    mov [ansi_par + rcx*8], rdx
+    ret
+.notdigit:
+    cmp al, ';'
+    jne .notsep
+    cmp qword [ansi_n], 3
+    jae .out_keep
+    inc qword [ansi_n]
+.out_keep:
+    ret
+.notsep:
+    cmp al, '?'                 ; sequenze private: si ignorano i parametri
+    je .out_keep
+    mov byte [ansi_state], 0
+    mov rcx, [ansi_par]         ; n = primo parametro, 1 se assente
+    mov rdx, rcx
+    test rdx, rdx
+    jnz .n
+    mov edx, 1
+.n:
+    cmp al, 'A'
+    je .up
+    cmp al, 'B'
+    je .down
+    cmp al, 'C'
+    je .right
+    cmp al, 'D'
+    je .left
+    cmp al, 'H'
+    je .pos
+    cmp al, 'f'
+    je .pos
+    cmp al, 'J'
+    je .clear
+    cmp al, 'K'
+    je .eline
+    cmp al, 'm'
+    je .sgr
+.out:
+    ret
+.up:
+    sub [cur_y], rdx
+    jns .out
+    mov qword [cur_y], 0
+    ret
+.down:
+    add [cur_y], rdx
+    cmp qword [cur_y], VGA_ROWS - 1
+    jbe .out
+    mov qword [cur_y], VGA_ROWS - 1
+    ret
+.right:
+    add [cur_x], rdx
+    cmp qword [cur_x], VGA_COLS - 1
+    jbe .out
+    mov qword [cur_x], VGA_COLS - 1
+    ret
+.left:
+    sub [cur_x], rdx
+    jns .out
+    mov qword [cur_x], 0
+    ret
+.pos:                           ; riga;colonna, contate da 1
+    mov rax, rdx
+    dec rax
+    cmp rax, VGA_ROWS - 1
+    jbe .py
+    mov eax, VGA_ROWS - 1
+.py:
+    mov [cur_y], rax
+    mov rax, [ansi_par + 8]
+    test rax, rax
+    jz .px
+    dec rax
+.px:
+    cmp rax, VGA_COLS - 1
+    jbe .pxs
+    mov eax, VGA_COLS - 1
+.pxs:
+    mov [cur_x], rax
+    ret
+.clear:                         ; J: da qui alla fine (0) o tutto lo schermo (2)
+    push rdi
+    mov rdi, [cur_y]
+    imul rdi, VGA_COLS
+    add rdi, [cur_x]
+    cmp rcx, 2
+    jne .cl
+    xor edi, edi
+.cl:
+    mov rcx, VGA_COLS * VGA_ROWS
+    sub rcx, rdi
+    jmp .fill
+.eline:                         ; K: da qui alla fine della riga (0) o tutta (2)
+    push rdi
+    mov rdi, [cur_y]
+    imul rdi, VGA_COLS
+    mov rdx, VGA_COLS
+    cmp rcx, 2
+    je .el
+    add rdi, [cur_x]
+    sub rdx, [cur_x]
+.el:
+    mov rcx, rdx
+.fill:
+    shl rdi, 1
+    mov rax, VGA
+    add rdi, rax
+    mov ah, [color]
+    and ah, 0x0F                ; sfondo nero
+    mov al, ' '
+    rep stosw
+    pop rdi
+    ret
+.sgr:                           ; colori: 0 normale, 1 brillante, 30-37 testo
+    xor ecx, ecx
+.sgr_next:
+    mov rax, [ansi_par + rcx*8]
+    test rax, rax
+    jnz .sgr1
+    mov byte [color], 0x07
+    jmp .sgr_cont
+.sgr1:
+    cmp rax, 1
+    jne .sgr2
+    or byte [color], 0x08
+    jmp .sgr_cont
+.sgr2:
+    cmp rax, 39
+    jne .sgr3
+    and byte [color], 0xF8
+    or byte [color], 0x07
+    jmp .sgr_cont
+.sgr3:
+    sub rax, 30
+    cmp rax, 7
+    ja .sgr_cont
+    movzx eax, byte [ansi_vga + rax]
+    and byte [color], 0xF8
+    or [color], al
+.sgr_cont:
+    inc ecx
+    cmp rcx, [ansi_n]
+    jbe .sgr_next
     ret
 
 ; ----------------------------------------------------------------------------

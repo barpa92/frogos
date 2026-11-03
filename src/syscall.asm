@@ -15,7 +15,10 @@ bits 64
 
 extern putc, puts, put_dec, put_hex, getc
 extern pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap
-extern kstack_top, uaccess_fixup, ticks
+extern cur_kstack_top, uaccess_fixup, ticks, cur_task, timer_chan, tty_fg_pgrp
+extern do_exit, getc, kbd_avail, sleep_on, wakeup, signal_pending, signal_deliver, isr_return
+extern sys_rt_sigprocmask, sys_rt_sigreturn, sys_rt_sigsuspend, sys_pause
+extern pmm_usable_frames, pmm_free_frames, task_list
 extern proc_exit, proc_pid, proc_brk_start, proc_brk, proc_brk_mapped
 extern proc_mmap_next, rand64
 extern vfs_read, vfs_write, vfs_ioctl, vfs_mmap_file
@@ -27,6 +30,9 @@ extern sys_rename, sys_renameat, sys_renameat2, sys_link, sys_linkat
 extern sys_symlink, sys_symlinkat, sys_chdir, sys_fchdir, sys_getcwd
 extern sys_dup, sys_dup2, sys_dup3, sys_fcntl, sys_truncate, sys_ftruncate
 extern sys_chmod, sys_fchmod, sys_fchmodat, sys_umask
+extern sys_wait4, sys_clone, sys_fork, sys_vfork, sys_kill, sys_tgkill, sys_tkill
+extern sys_getppid, sys_getpgid, sys_setpgid, sys_getpgrp, sys_setsid, sys_getsid
+extern sys_rt_sigaction, sys_execve, sys_pipe, sys_pipe2, sys_poll, sys_ppoll
 
 USER_TOP    equ 0x0000800000000000
 MMAP_LIMIT  equ 0x00007FFF00000000      ; sotto la zona dello stack
@@ -35,7 +41,14 @@ PAGE_SIZE   equ 4096
 PTE_W       equ 2
 PTE_U       equ 4
 NR_MAX      equ 440
+USER_DS_SEL equ 0x18 | 3
+USER_CS_SEL equ 0x20 | 3
 
+%macro IFERR_SYS 1
+    cmp rax, -4095
+    jae %1
+%endmacro
+EINTR       equ 4
 EPERM       equ 1
 ENOENT      equ 2
 EBADF       equ 9
@@ -56,7 +69,8 @@ kbuf:           resb 512            ; appoggio per i dati copiati da/verso l'ute
 tty_buf:        resb 256
 tty_len:        resq 1
 tty_pos:        resq 1
-global strace_on
+global strace_on, tty_lflag
+tty_lflag:      resd 1
 strace_on:      resb 1              ; i byte singoli in fondo: niente disallineamenti
 tty_eof:        resb 1
 
@@ -64,6 +78,40 @@ section .rodata
 align 8
 ; (numero, gestore) - riempie la tabella all'avvio. Tutto il resto: -ENOSYS.
 sys_list:
+    dq 7, sys_poll
+    dq 22, sys_pipe
+    dq 34, sys_pause
+    dq 37, sys_zero
+    dq 56, sys_clone
+    dq 57, sys_fork
+    dq 58, sys_vfork
+    dq 59, sys_execve
+    dq 61, sys_wait4
+    dq 62, sys_kill
+    dq 98, sys_getrusage
+    dq 99, sys_sysinfo
+    dq 100, sys_times
+    dq 105, sys_zero
+    dq 106, sys_zero
+    dq 109, sys_setpgid
+    dq 111, sys_getpgrp
+    dq 112, sys_setsid
+    dq 115, sys_zero
+    dq 116, sys_zero
+    dq 121, sys_getpgid
+    dq 124, sys_getsid
+    dq 130, sys_rt_sigsuspend
+    dq 131, sys_zero
+    dq 140, sys_zero
+    dq 141, sys_zero
+    dq 162, sys_zero
+    dq 169, sys_reboot
+    dq 170, sys_zero
+    dq 200, sys_tkill
+    dq 221, sys_zero
+    dq 234, sys_tgkill
+    dq 271, sys_ppoll
+    dq 293, sys_pipe2
     dq 0, vfs_read
     dq 1, vfs_write
     dq 2, sys_open
@@ -78,6 +126,7 @@ sys_list:
     dq 12, sys_brk
     dq 13, sys_rt_sigaction
     dq 14, sys_rt_sigprocmask
+    dq 15, sys_rt_sigreturn
     dq 16, vfs_ioctl
     dq 17, sys_pread64
     dq 18, sys_pwrite64
@@ -88,6 +137,7 @@ sys_list:
     dq 32, sys_dup
     dq 33, sys_dup2
     dq 35, sys_nanosleep
+    dq 230, sys_clock_nanosleep
     dq 39, sys_getpid
     dq 60, sys_exit
     dq 63, sys_uname
@@ -118,7 +168,7 @@ sys_list:
     dq 104, sys_zero
     dq 107, sys_zero
     dq 108, sys_zero
-    dq 110, sys_zero
+    dq 110, sys_getppid
     dq 158, sys_arch_prctl
     dq 186, sys_getpid
     dq 201, sys_time
@@ -148,6 +198,41 @@ sys_list:
 
 ; nomi per strace
 sys_names:
+    dq 7, n_poll
+    dq 15, n_rt_sigreturn
+    dq 22, n_pipe
+    dq 34, n_pause
+    dq 37, n_alarm
+    dq 56, n_clone
+    dq 57, n_fork
+    dq 58, n_vfork
+    dq 59, n_execve
+    dq 61, n_wait4
+    dq 62, n_kill
+    dq 98, n_getrusage
+    dq 99, n_sysinfo
+    dq 100, n_times
+    dq 105, n_setuid
+    dq 106, n_setgid
+    dq 109, n_setpgid
+    dq 111, n_getpgrp
+    dq 112, n_setsid
+    dq 115, n_getgroups
+    dq 116, n_setgroups
+    dq 121, n_getpgid
+    dq 124, n_getsid
+    dq 130, n_rt_sigsuspend
+    dq 131, n_sigaltstack
+    dq 140, n_getpriority
+    dq 141, n_setpriority
+    dq 162, n_sync
+    dq 169, n_reboot
+    dq 170, n_sethostname
+    dq 200, n_tkill
+    dq 221, n_fadvise64
+    dq 234, n_tgkill
+    dq 271, n_ppoll
+    dq 293, n_pipe2
     dq 0, n_read
     dq 1, n_write
     dq 2, n_open
@@ -172,6 +257,7 @@ sys_names:
     dq 32, n_dup
     dq 33, n_dup2
     dq 35, n_nanosleep
+    dq 230, n_clock_nanosleep
     dq 39, n_getpid
     dq 60, n_exit
     dq 63, n_uname
@@ -255,6 +341,7 @@ n_sched_yield: db "sched_yield", 0
 n_dup: db "dup", 0
 n_dup2: db "dup2", 0
 n_nanosleep: db "nanosleep", 0
+n_clock_nanosleep: db "clock_nanosleep", 0
 n_getpid: db "getpid", 0
 n_exit: db "exit", 0
 n_uname: db "uname", 0
@@ -314,20 +401,56 @@ n_statx: db "statx", 0
 n_rseq: db "rseq", 0
 n_faccessat2: db "faccessat2", 0
 
-st_prefix:  db "[strace] ", 0
+
+n_poll: db "poll", 0
+n_rt_sigreturn: db "rt_sigreturn", 0
+n_pipe: db "pipe", 0
+n_pause: db "pause", 0
+n_alarm: db "alarm", 0
+n_clone: db "clone", 0
+n_fork: db "fork", 0
+n_vfork: db "vfork", 0
+n_execve: db "execve", 0
+n_wait4: db "wait4", 0
+n_kill: db "kill", 0
+n_getrusage: db "getrusage", 0
+n_sysinfo: db "sysinfo", 0
+n_times: db "times", 0
+n_setuid: db "setuid", 0
+n_setgid: db "setgid", 0
+n_setpgid: db "setpgid", 0
+n_getpgrp: db "getpgrp", 0
+n_setsid: db "setsid", 0
+n_getgroups: db "getgroups", 0
+n_setgroups: db "setgroups", 0
+n_getpgid: db "getpgid", 0
+n_getsid: db "getsid", 0
+n_rt_sigsuspend: db "rt_sigsuspend", 0
+n_sigaltstack: db "sigaltstack", 0
+n_getpriority: db "getpriority", 0
+n_setpriority: db "setpriority", 0
+n_sync: db "sync", 0
+n_reboot: db "reboot", 0
+n_sethostname: db "sethostname", 0
+n_tkill: db "tkill", 0
+n_fadvise64: db "fadvise64", 0
+n_tgkill: db "tgkill", 0
+n_ppoll: db "ppoll", 0
+n_pipe2: db "pipe2", 0
+st_prefix:  db "[strace ", 0
+st_pid_end: db "] ", 0
 st_sys:     db "syscall_", 0
 st_open:    db "(", 0
 st_comma:   db ", ", 0
 st_eq:      db ") = ", 0
 st_noret:   db ") = ?", 10, 0
-ctrl_c:     db "^C", 10, 0
 
 ; struct utsname: 6 campi da 65 byte. La release ha la forma di una versione
 ; Linux perche' glibc e altri programmi la leggono come tale.
 uts_sys:    db "Frog", 0
 uts_node:   db "frog", 0
-uts_rel:    db "6.1.0-frog-0.5", 0
-uts_ver:    db "#5 Frog OS 0.5", 0
+uts_rel:    db "6.1.0-frog-0.6", 0
+uts_ver:    db "#6 Frog OS 0.6", 0
 uts_mach:   db "x86_64", 0
 uts_dom:    db "(none)", 0
 align 8
@@ -335,7 +458,7 @@ uts_fields: dq uts_sys, uts_node, uts_rel, uts_ver, uts_mach, uts_dom
 
 ; ============================================================================
 section .text
-global syscall_entry, syscall_init, tty_reset, tty_read, tty_write, tty_ioctl, sys_getrandom
+global syscall_entry, syscall_init, tty_reset, tty_read, tty_write, tty_ioctl, sys_getrandom, tty_readable
 global copy_from_user, copy_to_user
 
 syscall_init:
@@ -361,7 +484,7 @@ syscall_init:
 ; del kernel.
 syscall_entry:
     mov [user_rsp_tmp], rsp
-    mov rsp, kstack_top
+    mov rsp, [cur_kstack_top]   ; stack del kernel di questo processo
     push qword [user_rsp_tmp]
     push rcx                    ; RIP di ritorno
     push r11                    ; RFLAGS
@@ -407,6 +530,14 @@ syscall_entry:
     call strace_print
     pop rax
 .ret:
+    mov rcx, [cur_task]         ; un segnale fatale arrivato nel frattempo?
+    mov rdi, [rcx + 88]         ; T_KILL
+    test rdi, rdi
+    jnz do_exit
+    mov rdx, [rcx + 3336]       ; T_SIGMASK
+    not rdx
+    and rdx, [rcx + 3328]       ; T_SIGPEND: c'e' un gestore da chiamare?
+    jnz .signal
     cli
     pop r9
     pop r8
@@ -426,8 +557,45 @@ syscall_entry:
     pop rsp                     ; stack utente
     o64 sysret
 .bad_rip:
-    mov edi, 128 + 11
-    jmp proc_exit
+    mov edi, 11                 ; SIGSEGV
+    jmp do_exit
+.signal:                        ; si torna con iretq e un frame completo, che
+    cli                         ; signal_deliver modifica per entrare nel gestore
+    pop r9
+    pop r8
+    pop r10
+    pop rdx
+    pop rsi
+    pop rdi
+    pop r11
+    pop rcx
+    pop qword [user_rsp_tmp]
+    push USER_DS_SEL
+    push qword [user_rsp_tmp]
+    push r11
+    push USER_CS_SEL
+    push rcx
+    push 0
+    push 0
+    push rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rdi, rsp
+    call signal_deliver
+    cli
+    jmp isr_return
 
 ; ----------------------------------------------------------------------------
 ;  Accesso alla memoria utente
@@ -612,13 +780,32 @@ sys_writev:
     ret
 
 ; ----------------------------------------------------------------------------
-; read(fd, buf, count): stdin = terminale in modo canonico, come Linux:
-; eco dei caratteri, backspace, la riga arriva al programma con l'invio.
-; Ctrl-D su riga vuota = fine file, Ctrl-C = termina il processo.
+; Terminale (/dev/console), come una tty Linux:
+;   - modo canonico (ICANON): eco, backspace, la riga arriva con l'invio,
+;     Ctrl-D su riga vuota = fine file
+;   - modo raw (senza ICANON, come lo usa l'editor di riga di BusyBox): read
+;     restituisce i tasti appena arrivano, almeno uno (VMIN = 1)
+;   - ECHO decide se i tasti vengono ristampati; Ctrl-C (con ISIG) e' gestito
+;     direttamente nell'interrupt della tastiera
+ICANON equ 2
+ECHO   equ 8
+TTY_LFLAG_DEFAULT equ 0x8A3B    ; ISIG ICANON ECHO ECHOE ECHOK ECHOCTL ECHOKE IEXTEN
+
 tty_reset:
     mov qword [tty_len], 0
     mov qword [tty_pos], 0
     mov byte [tty_eof], 0
+    mov dword [tty_lflag], TTY_LFLAG_DEFAULT
+    ret
+
+; tty_readable: eax = 1 se una read sulla console non si bloccherebbe
+tty_readable:
+    mov rax, [tty_pos]
+    cmp rax, [tty_len]
+    jb .yes
+    jmp kbd_avail
+.yes:
+    mov eax, 1
     ret
 
 tty_read:
@@ -637,13 +824,41 @@ tty_read:
     jc .out
     mov rax, [tty_pos]
     cmp rax, [tty_len]
-    jb .have
+    jb .have                    ; resto di una riga gia' letta
+    test dword [tty_lflag], ICANON
+    jz .raw
     call tty_fill
+    IFERR_SYS .out
     cmp byte [tty_eof], 0
     je .have
     mov byte [tty_eof], 0
     xor eax, eax
     jmp .out
+.raw:
+    mov qword [tty_pos], 0
+    mov qword [tty_len], 0
+    call getc                   ; almeno un carattere
+    cmp rax, -1
+    je .eintr
+.raw_more:
+    mov rcx, [tty_len]
+    mov [tty_buf + rcx], al
+    inc qword [tty_len]
+    test dword [tty_lflag], ECHO
+    jz .raw_next
+    movzx edi, al
+    call putc
+.raw_next:
+    mov rax, [tty_len]
+    cmp rax, r13
+    jae .have
+    cmp rax, 255
+    jae .have
+    call kbd_avail              ; prende anche gli altri gia' arrivati
+    test eax, eax
+    jz .have
+    call getc
+    jmp .raw_more
 .have:
     mov rdx, [tty_len]
     sub rdx, [tty_pos]
@@ -661,6 +876,9 @@ tty_read:
     jnz .out
     add [tty_pos], rdx
     mov rax, rdx
+    jmp .out
+.eintr:
+    mov rax, -EINTR
 .out:
     pop r13
     pop r12
@@ -669,20 +887,21 @@ tty_read:
     xor eax, eax
     ret
 
+; tty_fill: legge una riga in modo canonico. rax = 0 oppure -EINTR
 tty_fill:
     push rbx
     xor ebx, ebx
     mov qword [tty_pos], 0
 .key:
     call getc
+    cmp rax, -1
+    je .intr
     cmp al, 10
     je .enter
     cmp al, 8
     je .bs
     cmp al, 4                   ; Ctrl-D
     je .eof
-    cmp al, 3                   ; Ctrl-C
-    je .intr
     cmp al, 32
     jb .key
     cmp al, 126
@@ -691,6 +910,8 @@ tty_fill:
     jae .key
     mov [tty_buf + rbx], al
     inc ebx
+    test dword [tty_lflag], ECHO
+    jz .key
     movzx edi, al
     call putc
     jmp .key
@@ -698,6 +919,8 @@ tty_fill:
     test ebx, ebx
     jz .key
     dec ebx
+    test dword [tty_lflag], ECHO
+    jz .key
     mov edi, 8
     call putc
     mov edi, ' '
@@ -708,6 +931,8 @@ tty_fill:
 .enter:
     mov byte [tty_buf + rbx], 10
     inc ebx
+    test dword [tty_lflag], ECHO
+    jz .done
     mov edi, 10
     call putc
     jmp .done
@@ -717,13 +942,14 @@ tty_fill:
     mov byte [tty_eof], 1
 .done:
     mov [tty_len], rbx
+    xor eax, eax
     pop rbx
     ret
 .intr:
-    mov rsi, ctrl_c
-    call puts
-    mov edi, 128 + 2            ; SIGINT
-    jmp proc_exit
+    mov [tty_len], rbx
+    mov rax, -EINTR
+    pop rbx
+    ret
 
 ; ----------------------------------------------------------------------------
 ; brk(addr): heap del processo subito dopo l'ultimo segmento caricato.
@@ -1016,10 +1242,52 @@ tty_ioctl:
     je .tcgets
     cmp esi, 0x5413             ; TIOCGWINSZ
     je .winsz
-    cmp esi, 0x5402             ; TCSETS, TCSETSW, TCSETSF: accettati
+    cmp esi, 0x540F             ; TIOCGPGRP: gruppo in primo piano
+    je .getpgrp
+    cmp esi, 0x5410             ; TIOCSPGRP
+    je .setpgrp
+    cmp esi, 0x5429             ; TIOCGSID
+    je .getpgrp
+    cmp esi, 0x540E             ; TIOCSCTTY, TIOCNOTTY: accettati
+    je .ok
+    cmp esi, 0x5422
+    je .ok
+    cmp esi, 0x5402             ; TCSETS, TCSETSW, TCSETSF: si tiene c_lflag
     jb .notty
     cmp esi, 0x5404
     ja .notty
+    mov rdi, kbuf
+    mov rsi, rdx
+    mov edx, 36
+    call copy_from_user
+    test rax, rax
+    jnz .ret
+    mov eax, [kbuf + 12]
+    mov [tty_lflag], eax
+    test eax, ICANON
+    jnz .ok
+    mov qword [tty_pos], 0      ; passando al modo raw si scarta la riga a meta'
+    mov qword [tty_len], 0
+.ok:
+    xor eax, eax
+.ret:
+    ret
+.getpgrp:
+    mov rax, [tty_fg_pgrp]
+    mov [kbuf], eax
+    mov rdi, rdx
+    mov rsi, kbuf
+    mov edx, 4
+    jmp copy_to_user
+.setpgrp:
+    mov rdi, kbuf
+    mov rsi, rdx
+    mov edx, 4
+    call copy_from_user
+    test rax, rax
+    jnz .ret
+    movsxd rax, dword [kbuf]
+    mov [tty_fg_pgrp], rax
     xor eax, eax
     ret
 .notty:
@@ -1032,7 +1300,8 @@ tty_ioctl:
     mov dword [kbuf + 0], 0x500         ; c_iflag: ICRNL | IXON
     mov dword [kbuf + 4], 0x5           ; c_oflag: OPOST | ONLCR
     mov dword [kbuf + 8], 0xBF          ; c_cflag: B38400 | CS8 | CREAD
-    mov dword [kbuf + 12], 0x8A3B       ; c_lflag: ISIG ICANON ECHO ECHOE ECHOK ECHOCTL ECHOKE IEXTEN
+    mov eax, [tty_lflag]
+    mov [kbuf + 12], eax                ; c_lflag attuale
     mov byte [kbuf + 17 + 0], 3         ; VINTR  = ^C
     mov byte [kbuf + 17 + 2], 127       ; VERASE
     mov byte [kbuf + 17 + 4], 4         ; VEOF   = ^D
@@ -1052,13 +1321,6 @@ tty_ioctl:
 ; ----------------------------------------------------------------------------
 ; rt_sigaction / rt_sigprocmask: nessun segnale ancora; si accettano e si
 ; restituisce uno stato "vuoto" se il programma chiede quello vecchio.
-sys_rt_sigaction:
-    mov rdi, rdx                ; oldact
-    mov edx, 32
-    jmp put_zeros
-sys_rt_sigprocmask:
-    mov rdi, rdx                ; oldset
-    mov edx, 8
 put_zeros:
     test rdi, rdi
     jz .ok
@@ -1135,6 +1397,87 @@ sys_getrandom:
     ret
 
 ; ----------------------------------------------------------------------------
+; sysinfo(info): uptime, memoria, processi (usata da free e uptime di BusyBox)
+sys_sysinfo:
+    push rdi
+    mov ecx, 112
+    call clear_kbuf
+    call split_ticks
+    mov [kbuf], rax                     ; uptime
+    mov rax, [pmm_usable_frames]
+    shl rax, 12
+    mov [kbuf + 32], rax                ; totalram
+    mov rax, [pmm_free_frames]
+    shl rax, 12
+    mov [kbuf + 40], rax                ; freeram
+    xor ecx, ecx
+    mov rax, [task_list]
+.count:
+    test rax, rax
+    jz .counted
+    inc ecx
+    mov rax, [rax]
+    jmp .count
+.counted:
+    mov [kbuf + 80], cx                 ; procs
+    mov dword [kbuf + 104], 1           ; mem_unit
+    pop rdi
+    mov rsi, kbuf
+    mov edx, 112
+    jmp copy_to_user
+
+; times(buf): tempi di CPU non ancora contati; restituisce i tick
+sys_times:
+    test rdi, rdi
+    jz .ret
+    mov edx, 32
+    call put_zeros
+    test rax, rax
+    jnz .out
+.ret:
+    mov rax, [ticks]
+.out:
+    ret
+
+; getrusage(who, usage): tutto a zero
+sys_getrusage:
+    mov rdi, rsi
+    mov edx, 144
+    jmp put_zeros
+
+; reboot(magic1, magic2, cmd): spegnimento e riavvio
+sys_reboot:
+    cmp edi, 0xfee1dead
+    jne .inval
+    cmp edx, 0x4321FEDC                 ; POWER_OFF
+    je .off
+    cmp edx, 0xCDEF0123                 ; HALT
+    je .off
+    cmp edx, 0x01234567                 ; RESTART
+    jne .inval
+    cli
+.kbc:
+    in al, 0x64
+    test al, 2
+    jnz .kbc
+    mov al, 0xFE
+    out 0x64, al
+    hlt
+.off:
+    cli
+    mov dx, 0x604                       ; ACPI di QEMU
+    mov ax, 0x2000
+    out dx, ax
+    mov dx, 0xB004
+    out dx, ax
+.hang:
+    hlt
+    jmp .hang
+.inval:
+    mov rax, -EINVAL
+    ret
+
+; ----------------------------------------------------------------------------
 ;  Tempo: dal timer a 100 Hz (orologio "realtime" = tempo dall'avvio, finche'
 ;  non leggeremo l'RTC)
 ; ----------------------------------------------------------------------------
@@ -1192,12 +1535,25 @@ sys_time:
 .out:
     ret
 
+; clock_nanosleep(clock, flags, req, rem): glibc implementa nanosleep() con
+; questa. Tutti gli orologi contano dall'avvio; TIMER_ABSTIME = tempo assoluto.
+sys_clock_nanosleep:
+    mov rdi, rdx
+    test esi, 1
+    jz sys_nanosleep
+    xor r9d, r9d                ; assoluto: non si somma il tempo attuale
+    jmp sleep_req
+
 ; nanosleep(req, rem)
 sys_nanosleep:
+    mov r9, [ticks]
+sleep_req:                      ; rdi = timespec utente, r9 = tick di partenza
     mov rsi, rdi
     mov rdi, kbuf
     mov edx, 16
+    push r9
     call copy_from_user
+    pop r9
     test rax, rax
     jnz .out
     mov rax, [kbuf]             ; secondi
@@ -1209,13 +1565,27 @@ sys_nanosleep:
     mov r8d, 10000000
     div r8
     add rax, rcx
-    add rax, [ticks]
+    add rax, r9
+    push rbx
+    mov rbx, rax
 .wait:
-    cmp [ticks], rax
+    cli
+    cmp [ticks], rbx
     jae .done
-    hlt
+    call signal_pending
+    test rax, rax
+    jnz .intr
+    mov rdi, timer_chan
+    call sleep_on
     jmp .wait
+.intr:
+    sti
+    pop rbx
+    mov rax, -EINTR
+    ret
 .done:
+    sti
+    pop rbx
     xor eax, eax
 .out:
     ret
@@ -1229,6 +1599,10 @@ strace_head:
     push r12
     mov r12, rdi
     mov rsi, st_prefix
+    call puts
+    mov rdi, [proc_pid]
+    call put_dec
+    mov rsi, st_pid_end
     call puts
     mov rax, [cur_sysno]
     mov rbx, sys_names

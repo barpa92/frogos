@@ -12,11 +12,13 @@ PROGS    = $(patsubst user/%.c,build/rootfs/bin/%,$(USER_C)) \
            $(patsubst user/%.asm,build/rootfs/bin/%,$(USER_ASM)) \
            build/rootfs/bin/ciao-pie
 INITRD   = build/initramfs.cpio
+# BusyBox statico (vedi README): se c'e', diventa /bin/sh e tutti i comandi Unix
+BUSYBOX ?= $(HOME)/tools/busybox/busybox
 QFLAGS   = -kernel build/frog.bin -initrd $(INITRD) -m $(MEM)
 
 all: build/frog.bin $(INITRD)
 
-build/%.o: src/%.asm src/vfs.inc
+build/%.o: src/%.asm src/vfs.inc src/task.inc
 	@mkdir -p build
 	$(ASM) -f elf64 -w+all -I src/ $< -o $@
 
@@ -51,6 +53,11 @@ ROOTFS_FILES = $(shell find rootfs -type f)
 $(INITRD): $(PROGS) $(ROOTFS_FILES) tools/mkinitramfs.py
 	cp -r rootfs/. build/rootfs/
 	ln -sfn ciao build/rootfs/bin/saluta
+	if [ -x $(BUSYBOX) ]; then \
+	  cp $(BUSYBOX) build/rootfs/bin/busybox; \
+	  for a in $$($(BUSYBOX) --list); do \
+	    [ -e build/rootfs/bin/$$a ] || ln -sfn busybox build/rootfs/bin/$$a; done; \
+	fi
 	python3 tools/mkinitramfs.py build/rootfs $@
 
 run: all

@@ -6,7 +6,8 @@
 bits 64
 
 extern putc, puts, put_dec, put_hex, cls, set_color, getc
-extern ticks, cmd_mem, cmd_free, cmd_memtest, cmd_ls, cmd_cat, cmd_cd, cmd_pwd, exec_lookup, proc_exec, strace_on
+extern ticks, cmd_mem, cmd_free, cmd_memtest, cmd_ls, cmd_cat, cmd_cd, cmd_pwd, exec_lookup, spawn, kwait
+extern strace_on, tty_fg_pgrp, tty_reset
 
 LINE_MAX equ 256
 
@@ -19,7 +20,7 @@ cpubuf:     resb 64
 section .rodata
 banner:
     db 10
-    db "   _  _     Frog OS 0.5 - x86_64", 10
+    db "   _  _     Frog OS 0.6 - x86_64", 10
     db "  (o)(o)    kernel Unix-like in assembly", 10
     db " (  __  )   compatibile (presto) con l'ABI Linux", 10
     db "  `----'    scrivi 'help' per i comandi", 10, 10, 0
@@ -50,7 +51,7 @@ help_text:
     db "  halt          spegne la macchina", 10, 0
 
 uname_s:    db "Frog", 10, 0
-uname_a:    db "Frog frog 6.1.0-frog-0.5 #5 Frog OS 0.5 x86_64 Frog", 10, 0
+uname_a:    db "Frog frog 6.1.0-frog-0.6 #6 Frog OS 0.6 x86_64 Frog", 10, 0
 cpu_vendor: db "Produttore: ", 0
 cpu_brand:  db "Modello:    ", 0
 halt_msg:   db "Sistema arrestato. Ciao!", 10, 0
@@ -481,11 +482,28 @@ run_line:
     mov rsi, [rax + 16]         ; I_SIZE
     mov rdx, argv
     mov rcx, rbx
-    call proc_exec
+    call spawn                  ; nuovo processo in primo piano
     mov r12, rax
     test rax, rax
-    jz .ok
     js .error
+    mov rdi, rax
+    call kwait                  ; la shell del kernel aspetta che finisca
+    mov qword [tty_fg_pgrp], 0
+    push rax
+    call tty_reset
+    pop rax
+    mov ecx, eax                ; stato di wait: segnale o codice di uscita
+    and ecx, 0x7F
+    jz .exited
+    lea r12d, [ecx + 128]       ; ucciso dal segnale N: come bash, 128 + N
+    jmp .code
+.exited:
+    shr eax, 8
+    and eax, 0xFF
+    mov r12d, eax
+.code:
+    test r12d, r12d
+    jz .ok
     mov rsi, run_code1          ; uscito con un codice diverso da 0
     call puts
     mov rsi, [argv]

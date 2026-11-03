@@ -38,6 +38,7 @@ S_IFDIR     equ 0x4000
 S_IFREG     equ 0x8000
 S_IFLNK     equ 0xA000
 S_IFCHR     equ 0x2000
+S_IFIFO     equ 0x1000
 
 DEV_NULL    equ 1
 DEV_ZERO    equ 2

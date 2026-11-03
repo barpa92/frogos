@@ -2,22 +2,25 @@
 ;  Frog OS - process.asm
 ;    - initramfs: archivio cpio "newc" (lo stesso formato di Linux) passato
 ;      dal bootloader come primo modulo
-;    - loader ELF64 statico (ET_EXEC e static-pie ET_DYN)
-;    - stack iniziale secondo l'ABI System V: argc, argv, envp, auxv
-;    - spazio di indirizzamento per processo: PML4 propria, meta' alta
-;      (kernel) condivisa con tutti
-;    - ingresso nel ring 3 con iretq, uscita (exit o eccezione) e pulizia
-;
-;  Per ora un processo alla volta: la shell lo avvia e aspetta che finisca.
-;  Il contesto della shell viene salvato come in setjmp/longjmp.
+;    - load_image: loader ELF64 statico (ET_EXEC e static-pie ET_DYN) in un
+;      nuovo spazio di indirizzamento, con stack iniziale argc/argv/envp/auxv
+;    - spawn: la shell del kernel crea un processo
+;    - execve: un processo sostituisce la propria immagine
+;    - eccezioni dal ring 3: il processo muore con il segnale giusto
 ; =============================================================================
 bits 64
+%include "vfs.inc"
+%include "task.inc"
 
 extern putc, puts, put_dec, put_dec_w, put_hex
 extern pmm_alloc_zero, pmm_free, vmm_map, vmm_lookup
-extern initrd_phys, initrd_size, kernel_cr3, tty_reset, vfs_proc_start, vfs_proc_exit
+extern initrd_phys, initrd_size, kernel_cr3, tty_reset
+extern cur_task, cur_kstack_top, tty_fg_pgrp, fx_clean, child_entry
+extern task_new, task_link, do_exit, sig_reset_on_exec
+extern namei, get_user_path, file_new, file_put, copy_from_user
+extern cwd_inode, umask_val, fd_table, fd_cloexec, upath
+extern kfree
 
-HHDM        equ 0xFFFF800000000000
 PHYS_MASK   equ 0x000FFFFFFFFFF000
 PAGE_SIZE   equ 4096
 PTE_W       equ 2
@@ -27,14 +30,15 @@ USER_DS     equ 0x18 | 3
 USER_CS     equ 0x20 | 3
 
 USER_LOAD_MAX equ 0x00007F0000000000    ; sopra: mmap e stack
+MMAP_BASE   equ 0x00007F0000000000
 DYN_BASE    equ 0x0000555555554000      ; static-pie: stessa base di Linux
 STACK_TOP   equ 0x00007FFFFFFFF000
 STACK_SIZE  equ 128 * 1024
-MAX_ARGS    equ 32
+MAX_ARGS    equ 256
+STRINGS_MAX equ 65536
 
-ENOENT      equ 2
 ENOEXEC     equ 8
-ENOMEM      equ 12
+E2BIG       equ 7
 
 PT_LOAD     equ 1
 PT_PHDR     equ 6
@@ -42,20 +46,18 @@ PT_PHDR     equ 6
 ; ----------------------------------------------------------------------------
 section .bss
 global proc_cr3, proc_pid, proc_brk_start, proc_brk, proc_brk_mapped, proc_mmap_next
-global proc_name
-proc_cr3:        resq 1         ; 0 = nessun processo in esecuzione
+proc_cr3:        resq 1         ; stato del processo corrente (vedi task.inc)
 proc_pid:        resq 1
 proc_brk_start:  resq 1
 proc_brk:        resq 1
 proc_brk_mapped: resq 1
 proc_mmap_next:  resq 1
-proc_saved_rsp:  resq 1
-proc_exit_code:  resq 1
-proc_name:       resq 1         ; argv[0] nel kernel, per i messaggi
 ex_data:         resq 1
 ex_size:         resq 1
 ex_argv:         resq 1
 ex_argc:         resq 1
+ex_envp:         resq 1
+ex_envc:         resq 1
 ex_bias:         resq 1
 ex_phoff:        resq 1
 ex_phnum:        resq 1
@@ -63,18 +65,30 @@ ex_phdr:         resq 1
 ex_seg_end:      resq 1
 ex_random:       resq 1
 ex_platform:     resq 1
+ex_cr3:          resq 1         ; nuovo spazio in costruzione
+ex_saved_cr3:    resq 1
+ex_entry:        resq 1
+ex_sp:           resq 1
+ex_brk:          resq 1         ; ex_brk_start: fine dei segmenti
+ex_cur:          resq 1         ; cursore in exec_strings
 ex_uargv:        resq MAX_ARGS
-ex_uenvp:        resq 8
+ex_uenvp:        resq MAX_ARGS
+exec_argv:       resq MAX_ARGS  ; copie nel kernel per execve
+exec_envp:       resq MAX_ARGS
+exec_strings:    resb STRINGS_MAX
 rng_state:       resq 1
 
 section .rodata
 plat_str:   db "x86_64", 0
-env_path:   db "PATH=/bin", 0
+env_path:   db "PATH=/bin:/sbin:/usr/bin:/usr/sbin", 0
 env_home:   db "HOME=/", 0
 env_term:   db "TERM=linux", 0
-env_shell:  db "SHELL=/bin/frogsh", 0
+env_shell:  db "SHELL=/bin/sh", 0
+env_ps1:    db "PS1=\w # ", 0
 align 8
-env_list:   dq env_path, env_home, env_term, env_shell, 0
+env_list:   dq env_path, env_home, env_term, env_shell, env_ps1, 0
+ENV_COUNT   equ 5
+s_console:  db "/dev/console", 0
 
 trailer:    db "TRAILER!!!", 0
 sig_fpe:    db "Floating point exception", 0
@@ -92,7 +106,7 @@ nl:         db 10, 0
 ;  Header da 110 byte in ASCII esadecimale; nome e dati allineati a 4 byte.
 ; ============================================================================
 section .text
-global cpio_entry, skip_root, proc_exec, proc_exit, proc_fault, proc_free_space, rand64
+global cpio_entry, skip_root, load_image, spawn, sys_execve, proc_fault, proc_free_space, free_table, rand64
 
 ; hex8: rsi -> eax = valore di 8 cifre esadecimali ASCII
 hex8:
@@ -194,7 +208,6 @@ skip_root:
 ; ============================================================================
 ;  Esecuzione
 ; ============================================================================
-
 ; rand64: rax = numero pseudo-casuale (xorshift64 rimescolato col TSC)
 rand64:
     push rdx
@@ -216,10 +229,11 @@ rand64:
     ret
 
 ; ----------------------------------------------------------------------------
-; proc_exec: rdi = immagine ELF, rsi = dimensione, rdx = argv (kernel),
-;            rcx = argc
-; Ritorna rax = stato di uscita (0-255) oppure -errno se non e' partito.
-proc_exec:
+; load_image: rdi = immagine ELF, rsi = dimensione, rdx = argv (kernel),
+;   rcx = argc, r8 = envp (kernel), r9 = envc
+; Costruisce un nuovo spazio di indirizzamento senza toccare quello corrente.
+; -> rax = PML4 nuova (fisico) oppure -errno; ex_entry, ex_sp, ex_brk.
+load_image:
     push rbx
     push rbp
     push r12
@@ -229,13 +243,11 @@ proc_exec:
     mov [ex_data], rdi
     mov [ex_size], rsi
     mov [ex_argv], rdx
-    cmp rcx, MAX_ARGS - 1
-    jbe .argc_ok
-    mov ecx, MAX_ARGS - 1
-.argc_ok:
     mov [ex_argc], rcx
-    mov rax, [rdx]
-    mov [proc_name], rax
+    mov [ex_envp], r8
+    mov [ex_envc], r9
+    mov rax, cr3
+    mov [ex_saved_cr3], rax
 
     ; --- controlli sull'header ELF -------------------------------------------
     mov rax, -ENOEXEC
@@ -272,7 +284,7 @@ proc_exec:
     call pmm_alloc_zero
     test rax, rax
     jz .early_nomem
-    mov [proc_cr3], rax
+    mov [ex_cr3], rax
     mov rdi, HHDM
     add rdi, rax
     add rdi, 256 * 8
@@ -285,9 +297,7 @@ proc_exec:
 
     xor eax, eax
     mov [ex_phdr], rax
-    mov [proc_brk_start], rax
-    mov rax, 0x00007F0000000000
-    mov [proc_mmap_next], rax
+    mov [ex_brk], rax
 
     ; --- segmenti PT_LOAD ----------------------------------------------------
     xor r13d, r13d
@@ -323,13 +333,10 @@ proc_exec:
     inc r13
     jmp .ph
 .ph_done:
-    mov rax, [proc_brk_start]
+    mov rax, [ex_brk]
     test rax, rax
     mov rax, -ENOEXEC
     jz .fail                            ; nessun segmento caricabile
-    mov rax, [proc_brk_start]
-    mov [proc_brk], rax
-    mov [proc_brk_mapped], rax
 
     ; --- stack ---------------------------------------------------------------
     mov r12, STACK_TOP - STACK_SIZE
@@ -368,9 +375,10 @@ proc_exec:
 
     xor ebx, ebx                        ; stringhe dell'ambiente
 .env:
-    mov rsi, [env_list + rbx*8]
-    test rsi, rsi
-    jz .env_done
+    cmp rbx, [ex_envc]
+    jae .env_done
+    mov rax, [ex_envp]
+    mov rsi, [rax + rbx*8]
     call push_string
     mov [ex_uenvp + rbx*8], r15
     inc ebx
@@ -455,53 +463,39 @@ proc_exec:
     AUX 17, 100                         ; AT_CLKTCK
     AUX 23, 0                           ; AT_SECURE
     AUX 25, [ex_random]                 ; AT_RANDOM
-    AUX 31, [ex_uargv]                  ; AT_EXECFN
+    AUX 31, [ex_platform]               ; AT_EXECFN (nome non disponibile qui)
     AUX 0,  0                           ; AT_NULL
     pop r8
-
-    ; --- via! ----------------------------------------------------------------
-    inc qword [proc_pid]
-    call tty_reset
-    push r8
-    call vfs_proc_start         ; fd 0, 1, 2 = /dev/console
-    pop r8
-    mov [proc_saved_rsp], rsp           ; "setjmp": proc_exit tornera' qui
-    cli
-    push USER_DS                        ; SS
-    push r15                            ; RSP
-    push 0x202                          ; RFLAGS: IF
-    push USER_CS                        ; CS
-    push r8                             ; RIP
-    xor eax, eax                        ; registri puliti, rdx = 0 (atexit)
-    xor ebx, ebx
-    xor ecx, ecx
-    xor edx, edx
-    xor esi, esi
-    xor edi, edi
-    xor ebp, ebp
-    xor r8d, r8d
-    xor r9d, r9d
-    xor r10d, r10d
-    xor r11d, r11d
-    xor r12d, r12d
-    xor r13d, r13d
-    xor r14d, r14d
-    xor r15d, r15d
-    iretq
-
+    mov [ex_entry], r8
+    mov [ex_sp], r15
+    mov rax, [ex_saved_cr3]
+    mov cr3, rax
+    mov rax, [ex_cr3]
+    jmp .ret
 .nomem_free:
     call pmm_free
 .nomem:
     mov rax, -ENOMEM
 .fail:
-    mov [proc_exit_code], rax
-    call proc_free_space
-    mov rax, [proc_exit_code]
-    jmp proc_return
+    push rax
+    mov rax, [ex_saved_cr3]
+    mov cr3, rax
+    mov rdi, [ex_cr3]
+    mov esi, 4
+    call free_table
+    pop rax
+    jmp .ret
 .early_nomem:
     mov rax, -ENOMEM
 .early_err:
-    jmp proc_return
+.ret:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
 
 ; push_string: rsi = stringa (kernel) -> copiata sotto r15, r15 = indirizzo
 push_string:
@@ -540,9 +534,9 @@ load_segment:
     add rcx, PAGE_SIZE - 1
     and rcx, -PAGE_SIZE
     mov [ex_seg_end], rcx
-    cmp rcx, [proc_brk_start]
+    cmp rcx, [ex_brk]
     jbe .pages
-    mov [proc_brk_start], rcx
+    mov [ex_brk], rcx
 .pages:
     mov r12, r14
     and r12, -PAGE_SIZE
@@ -591,31 +585,308 @@ load_segment:
     pop r12
     ret
 
+
 ; ----------------------------------------------------------------------------
-; proc_exit: edi = stato di uscita. Non ritorna al chiamante: riprende la
-; shell dal punto salvato in proc_exec ("longjmp").
-proc_exit:
-    cli
-    movzx edi, dil
-    mov [proc_exit_code], rdi
-    mov rsp, [proc_saved_rsp]
-    mov ecx, 0xC0000100                 ; FS_BASE del processo: azzerato
+; build_kstack: rdi = task, rsi = rip utente, rdx = rsp utente.
+; Prepara lo stack del kernel per partire da zero nel ring 3.
+build_kstack:
+    mov rax, [rdi + T_KTOP]
+    sub rax, 8 * 20
+    mov [rdi + T_RSP], rax
+    push rdi
+    mov rdi, rax
     xor eax, eax
+    mov ecx, 20
+    rep stosq
+    pop rdi
+    mov rax, [rdi + T_RSP]
+    mov qword [rax], 0x2                ; rflags per popfq
+    mov rcx, child_entry
+    mov [rax + 56], rcx
+    mov [rax + 112], rsi                ; rip
+    mov qword [rax + 120], USER_CS
+    mov qword [rax + 128], 0x202        ; IF acceso nel ring 3
+    mov [rax + 136], rdx                ; rsp
+    mov qword [rax + 144], USER_DS
+    ret
+
+; spawn: rdi = immagine, rsi = dimensione, rdx = argv, rcx = argc
+; La shell del kernel crea un processo (gruppo nuovo, in primo piano).
+; -> rax = pid oppure -errno
+spawn:
+    push rbx
+    push r12
+    push r13
+    mov r13, rdx
+    mov r8, env_list
+    mov r9d, ENV_COUNT
+    call load_image
+    IFERR .out
+    mov r12, rax
+    call task_new
+    test rax, rax
+    jz .nomem
+    mov rbx, rax
+    mov [rbx + T_CR3], r12
+    mov rax, [ex_brk]
+    mov [rbx + T_BRK_START], rax
+    mov [rbx + T_BRK], rax
+    mov [rbx + T_BRK_MAPPED], rax
+    mov rax, MMAP_BASE
+    mov [rbx + T_MMAP_NEXT], rax
+    mov rax, [cur_task]
+    mov [rbx + T_PARENT], rax
+    mov rax, [rbx + T_PID]
+    mov [rbx + T_PGID], rax
+    mov [rbx + T_SID], rax
+    mov rax, [cwd_inode]
+    mov [rbx + T_CWD], rax
+    inc qword [rax + I_REFS]
+    mov rax, [umask_val]
+    mov [rbx + T_UMASK], rax
+    mov rsi, [r13]                      ; nome: argv[0] senza cartella
+    lea rdi, [rbx + T_NAME]
+    call set_name
+    lea rdi, [rbx + T_FX]
+    mov rsi, fx_clean
+    mov ecx, 512 / 8
+    rep movsq
+    mov rdi, s_console                  ; 0, 1, 2 = /dev/console
+    mov rsi, [cwd_inode]
+    mov edx, NF_FOLLOW
+    call namei
+    IFERR .fds_done
+    mov rdi, rax
+    mov esi, O_RDWR
+    call file_new
+    test rax, rax
+    jz .fds_done
+    mov qword [rax + F_REFS], 3
+    mov [rbx + T_FDS], rax
+    mov [rbx + T_FDS + 8], rax
+    mov [rbx + T_FDS + 16], rax
+.fds_done:
+    mov rdi, rbx
+    mov rsi, [ex_entry]
+    mov rdx, [ex_sp]
+    call build_kstack
+    mov rdi, rbx
+    call task_link
+    mov rax, [rbx + T_PID]
+    mov [tty_fg_pgrp], rax
+    call tty_reset
+    mov rax, [rbx + T_PID]
+    jmp .out
+.nomem:
+    mov rdi, r12
+    mov esi, 4
+    call free_table
+    mov rax, -ENOMEM
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; set_name: rsi = percorso, rdi = destinazione (32 byte) -> nome senza cartella
+set_name:
+    mov rdx, rsi
+.find:
+    mov al, [rsi]
+    test al, al
+    jz .copy
+    inc rsi
+    cmp al, '/'
+    jne .find
+    mov rdx, rsi
+    jmp .find
+.copy:
+    mov rsi, rdx
+    mov ecx, 31
+.c:
+    lodsb
+    stosb
+    test al, al
+    jz .out
+    dec ecx
+    jnz .c
+    mov byte [rdi], 0
+.out:
+    ret
+
+; copy_vec: rsi = vettore utente di stringhe (NULL-terminato), rdi = array del
+; kernel -> rax = numero di stringhe, o -errno. Le stringhe vanno in exec_strings.
+copy_vec:
+    push rbx
+    push r12
+    push r13
+    mov r12, rsi
+    mov r13, rdi
+    xor ebx, ebx
+    test r12, r12
+    jz .done                            ; argv NULL: zero argomenti
+.next:
+    cmp ebx, MAX_ARGS - 1
+    jae .big
+    sub rsp, 8
+    mov rdi, rsp
+    lea rsi, [r12 + rbx*8]
+    mov edx, 8
+    call copy_from_user
+    pop rsi                             ; puntatore utente alla stringa
+    test rax, rax
+    jnz .out
+    test rsi, rsi
+    jz .done
+    mov rdi, [ex_cur]
+    mov rax, exec_strings + STRINGS_MAX
+    sub rax, rdi
+    cmp rax, 4096
+    jb .big                             ; spazio per le stringhe finito
+    mov [r13 + rbx*8], rdi
+    call get_user_path                  ; copia fino a 4096 byte
+    IFERR .out
+    add rax, 1
+    add [ex_cur], rax
+    inc ebx
+    jmp .next
+.done:
+    mov qword [r13 + rbx*8], 0
+    mov rax, rbx
+    jmp .out
+.big:
+    mov rax, -E2BIG
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; execve(path, argv, envp)
+sys_execve:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rsi
+    mov r13, rdx
+    mov rsi, rdi
+    mov rdi, upath
+    call get_user_path
+    IFERR .out
+    test rax, rax
+    mov rax, -ENOENT
+    jz .out
+    mov rdi, upath
+    mov rsi, [cwd_inode]
+    mov edx, NF_FOLLOW
+    call namei
+    IFERR .out
+    mov rbx, rax
+    mov ecx, [rbx + I_MODE]
+    mov edx, ecx
+    and edx, S_IFMT
+    cmp edx, S_IFREG
+    jne .acces
+    test ecx, 0o111
+    jz .acces
+    mov rax, exec_strings
+    mov [ex_cur], rax
+    mov rsi, r12
+    mov rdi, exec_argv
+    call copy_vec
+    IFERR .out
+    mov r14, rax                        ; argc
+    mov rsi, r13
+    mov rdi, exec_envp
+    call copy_vec
+    IFERR .out
+    mov r15, rax                        ; envc
+    mov rdi, [rbx + I_DATA]
+    mov rsi, [rbx + I_SIZE]
+    mov rdx, exec_argv
+    mov rcx, r14
+    mov r8, exec_envp
+    mov r9, r15
+    call load_image
+    IFERR .out
+
+    ; --- punto di non ritorno: la vecchia immagine sparisce ---
+    cli
+    mov rdi, [proc_cr3]
+    mov [proc_cr3], rax
+    mov cr3, rax
+    mov rcx, [cur_task]
+    mov [rcx + T_CR3], rax
+    test rdi, rdi
+    jz .freed
+    mov esi, 4
+    call free_table
+.freed:
+    mov rax, [ex_brk]
+    mov [proc_brk_start], rax
+    mov [proc_brk], rax
+    mov [proc_brk_mapped], rax
+    mov rax, MMAP_BASE
+    mov [proc_mmap_next], rax
+    xor ebx, ebx                        ; chiude i file con FD_CLOEXEC
+.cloexec:
+    cmp byte [fd_cloexec + rbx], 0
+    je .ncx
+    mov byte [fd_cloexec + rbx], 0
+    mov rdi, [fd_table + rbx*8]
+    mov qword [fd_table + rbx*8], 0
+    test rdi, rdi
+    jz .ncx
+    call file_put
+.ncx:
+    inc ebx
+    cmp ebx, FD_MAX
+    jne .cloexec
+    call sig_reset_on_exec
+    mov rsi, upath
+    mov rdi, [cur_task]
+    add rdi, T_NAME
+    call set_name
+    xor eax, eax                        ; FS_BASE e FPU puliti
     xor edx, edx
+    mov ecx, 0xC0000100
     wrmsr
-    call proc_free_space
-    call vfs_proc_exit          ; chiude i file, ripristina cwd e umask
-    sti
-    mov rax, [proc_exit_code]
-proc_return:
+    fxrstor [fx_clean]
+    mov rsp, [cur_kstack_top]           ; lo stack della syscall non serve piu'
+    push USER_DS
+    push qword [ex_sp]
+    push 0x202
+    push USER_CS
+    push qword [ex_entry]
+    xor eax, eax
+    xor ebx, ebx
+    xor ecx, ecx
+    xor edx, edx
+    xor esi, esi
+    xor edi, edi
+    xor ebp, ebp
+    xor r8d, r8d
+    xor r9d, r9d
+    xor r10d, r10d
+    xor r11d, r11d
+    xor r12d, r12d
+    xor r13d, r13d
+    xor r14d, r14d
+    xor r15d, r15d
+    iretq
+.acces:
+    mov rax, -EACCES
+.out:
     pop r15
     pop r14
     pop r13
     pop r12
-    pop rbp
     pop rbx
     ret
 
+; ----------------------------------------------------------------------------
 ; proc_free_space: torna alla PML4 del kernel e libera tutta la meta' bassa
 proc_free_space:
     mov rax, [kernel_cr3]
@@ -674,11 +945,12 @@ free_table:
 
 ; ----------------------------------------------------------------------------
 ; proc_fault: rdi = frame dell'eccezione arrivata dal ring 3.
-; Stampa un messaggio stile shell Unix e termina il processo con 128+segnale.
+; Messaggio stile shell Unix, poi il processo muore con il segnale.
 F_VEC equ 120
 F_RIP equ 136
 
 proc_fault:
+    sti
     mov rbx, rdi
     mov rax, [rbx + F_VEC]
     mov r12, sig_segv
@@ -698,7 +970,8 @@ proc_fault:
     mov r12, sig_trap
     mov r13d, 5                         ; SIGTRAP
 .f3:
-    mov rsi, [proc_name]
+    mov rsi, [cur_task]
+    add rsi, T_NAME
     call puts
     mov rsi, f_colon
     call puts
@@ -717,5 +990,5 @@ proc_fault:
 .end:
     mov rsi, f_end
     call puts
-    lea edi, [r13d + 128]
-    jmp proc_exit
+    mov edi, r13d
+    jmp do_exit

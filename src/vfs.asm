@@ -14,7 +14,7 @@ bits 64
 %include "vfs.inc"
 
 extern kmalloc, kfree, putc, puts, put_dec, put_dec_w, ticks
-extern cpio_entry, skip_root, initrd_phys
+extern cpio_entry, skip_root, initrd_phys, pipe_release
 
 ; ----------------------------------------------------------------------------
 section .bss
@@ -76,7 +76,7 @@ global vfs_init, namei, now_sec, strlen, is_dot
 global inode_new, inode_put, dir_lookup, dir_add, dir_remove
 global file_new, file_put, fd_get, fd_alloc, at_start
 global get_user_path, lookup_parent, resolve_path, file_reserve, set_cwd, build_path
-global exec_lookup, vfs_proc_start, vfs_proc_exit
+global exec_lookup
 global cmd_ls, cmd_cat, cmd_cd, cmd_pwd, print_errmsg
 
 ; now_sec: rax = secondi (dall'avvio, finche' non c'e' l'RTC)
@@ -296,6 +296,15 @@ file_new:
 file_put:
     dec qword [rdi + F_REFS]
     jnz .out
+    mov rax, [rdi + F_INODE]
+    mov ecx, [rax + I_MODE]
+    and ecx, S_IFMT
+    cmp ecx, S_IFIFO
+    jne .close
+    push rdi
+    call pipe_release           ; un estremo di una pipe si chiude
+    pop rdi
+.close:
     push qword [rdi + F_INODE]
     call kfree
     pop rdi
@@ -924,58 +933,6 @@ vfs_init:
 ; ============================================================================
 ;  Processi: file descriptor standard, cwd e umask
 ; ============================================================================
-; vfs_proc_start: apre /dev/console come 0, 1 e 2 (una sola descrizione
-; condivisa, come fa init su Linux) e ricorda cwd e umask della shell
-vfs_proc_start:
-    mov rax, [cwd_inode]
-    mov [saved_cwd], rax
-    inc qword [rax + I_REFS]
-    mov rax, [umask_val]
-    mov [saved_umask], rax
-    mov rdi, s_console
-    mov rsi, [root_inode]
-    mov edx, NF_FOLLOW
-    call namei
-    IFERR .out
-    mov rdi, rax
-    mov esi, O_RDWR
-    call file_new
-    test rax, rax
-    jz .out
-    mov qword [rax + F_REFS], 3
-    mov [fd_table], rax
-    mov [fd_table + 8], rax
-    mov [fd_table + 16], rax
-.out:
-    ret
-
-; vfs_proc_exit: chiude tutti i file del processo, ripristina cwd e umask
-vfs_proc_exit:
-    push rbx
-    xor ebx, ebx
-.fd:
-    mov rdi, [fd_table + rbx*8]
-    test rdi, rdi
-    jz .next
-    mov qword [fd_table + rbx*8], 0
-    call file_put
-.next:
-    inc ebx
-    cmp ebx, FD_MAX
-    jne .fd
-    mov rdi, [saved_cwd]
-    test rdi, rdi
-    jz .umask
-    call set_cwd                ; set_cwd prende un riferimento in piu':
-    mov rdi, [saved_cwd]        ; quello preso in vfs_proc_start si rilascia
-    dec qword [rdi + I_REFS]
-    mov qword [saved_cwd], 0
-.umask:
-    mov rax, [saved_umask]
-    mov [umask_val], rax
-    pop rbx
-    ret
-
 ; exec_lookup: rdi = nome del programma (kernel) -> rax = inode o -errno.
 ; Un nome senza "/" si cerca in /bin, come farebbe PATH=/bin.
 exec_lookup:
