@@ -118,7 +118,7 @@ _start:
 
 ; ============================================================================
 bits 64
-extern console_init, shell_main
+extern console_init, idt_init, kbd_init, shell_main
 
 long_mode_entry:
     mov ax, DATA_SEG
@@ -131,6 +131,9 @@ long_mode_entry:
     mov rsp, stack_top
 
     call console_init
+    call idt_init
+    call kbd_init
+    sti
     call shell_main
 
 .hang:

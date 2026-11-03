@@ -6,7 +6,7 @@
 bits 64
 
 extern putc, puts, put_dec, put_hex, cls, set_color, getc
-extern mb_info_ptr
+extern mb_info_ptr, ticks
 
 LINE_MAX equ 256
 
@@ -17,7 +17,7 @@ cpubuf:     resb 64
 section .rodata
 banner:
     db 10
-    db "   _  _     Frog OS 0.1 - x86_64", 10
+    db "   _  _     Frog OS 0.2 - x86_64", 10
     db "  (o)(o)    kernel Unix-like in assembly", 10
     db " (  __  )   compatibile (presto) con l'ABI Linux", 10
     db "  `----'    scrivi 'help' per i comandi", 10, 10, 0
@@ -33,11 +33,15 @@ help_text:
     db "  uname [-a]    informazioni sul sistema", 10
     db "  mem           memoria rilevata", 10
     db "  cpu           informazioni sulla CPU", 10
+    db "  uptime        tempo dall'avvio", 10
+    db "  sleep N       attende N secondi", 10
+    db "  int3          prova un'eccezione recuperabile", 10
+    db "  crash         provoca un page fault (panico)", 10
     db "  reboot        riavvia", 10
     db "  halt          spegne la macchina", 10, 0
 
 uname_s:    db "Frog", 10, 0
-uname_a:    db "Frog frog 0.1.0 #1 SMP x86_64 Frog", 10, 0
+uname_a:    db "Frog frog 0.2.0 #2 SMP x86_64 Frog", 10, 0
 mem_kb1:    db "Memoria bassa: ", 0
 mem_kb2:    db " KiB, memoria alta: ", 0
 mem_kb3:    db " KiB (totale ~", 0
@@ -56,6 +60,16 @@ s_mem:      db "mem", 0
 s_cpu:      db "cpu", 0
 s_reboot:   db "reboot", 0
 s_halt:     db "halt", 0
+s_uptime:   db "uptime", 0
+s_sleep:    db "sleep", 0
+s_int3:     db "int3", 0
+s_crash:    db "crash", 0
+up_msg:     db "acceso da ", 0
+up_sec:     db " secondi (", 0
+up_ticks:   db " tick del timer a 100 Hz)", 10, 0
+sleep_usage: db "uso: sleep N  (secondi, 1-3600)", 10, 0
+int3_after: db "...e la shell e' ancora viva.", 10, 0
+crash_msg:  db "Leggo l'indirizzo 0x40000000 (oltre il primo GiB mappato)...", 10, 0
 
 align 8
 cmd_table:
@@ -67,6 +81,10 @@ cmd_table:
     dq s_cpu,    cmd_cpu
     dq s_reboot, cmd_reboot
     dq s_halt,   cmd_halt
+    dq s_uptime, cmd_uptime
+    dq s_sleep,  cmd_sleep
+    dq s_int3,   cmd_int3
+    dq s_crash,  cmd_crash
     dq 0, 0
 
 section .text
@@ -329,3 +347,84 @@ cmd_halt:
     cli
     hlt
     jmp .hang
+
+; ----------------------------------------------------------------------------
+cmd_uptime:
+    push rbx
+    mov rbx, [ticks]
+    mov rsi, up_msg
+    call puts
+    mov rax, rbx
+    xor edx, edx
+    mov ecx, 100
+    div rcx
+    push rdx
+    mov rdi, rax
+    call put_dec
+    mov edi, '.'
+    call putc
+    pop rdi
+    cmp rdi, 10
+    jae .two
+    push rdi
+    mov edi, '0'
+    call putc
+    pop rdi
+.two:
+    call put_dec
+    mov rsi, up_sec
+    call puts
+    mov rdi, rbx
+    call put_dec
+    mov rsi, up_ticks
+    call puts
+    pop rbx
+    ret
+
+; parse_dec: rsi = testo -> rax = numero, CF=1 se non c'e' nessuna cifra
+parse_dec:
+    xor eax, eax
+    xor ecx, ecx
+.d:
+    movzx edx, byte [rsi]
+    sub edx, '0'
+    cmp edx, 9
+    ja .end
+    imul rax, rax, 10
+    add rax, rdx
+    inc rsi
+    inc ecx
+    jmp .d
+.end:
+    cmp ecx, 1                  ; CF=1 se ecx == 0
+    ret
+
+cmd_sleep:
+    call parse_dec
+    jc .usage
+    test rax, rax
+    jz .usage
+    cmp rax, 3600
+    ja .usage
+    imul rax, rax, 100
+    add rax, [ticks]
+.wait:
+    hlt                         ; il timer ci sveglia ogni 10 ms
+    cmp [ticks], rax
+    jb .wait
+    ret
+.usage:
+    mov rsi, sleep_usage
+    jmp puts
+
+cmd_int3:
+    int3
+    mov rsi, int3_after
+    jmp puts
+
+cmd_crash:
+    mov rsi, crash_msg
+    call puts
+    mov rax, 0x40000000
+    mov rax, [rax]
+    ret

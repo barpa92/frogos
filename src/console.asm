@@ -124,8 +124,8 @@ scroll:
     mov rcx, VGA_COLS*(VGA_ROWS-1)*2/8
     rep movsq
     mov rdi, VGA + VGA_COLS*(VGA_ROWS-1)*2
-    mov ah, [color]
-    mov al, ' '
+    mov ax, 0x0720              ; riga nuova sempre su sfondo nero, non col colore corrente
+
     mov rcx, VGA_COLS
     rep stosw
     mov qword [cur_y], VGA_ROWS-1
