@@ -1,0 +1,8 @@
+#!/bin/sh
+# Avvio del sistema: eseguito da init prima della shell.
+cat /etc/motd
+echo
+echo "Kernel: $(uname -sr), processi attivi: $(ls -d /proc/[0-9]* | wc -l)"
+echo "Memoria: $(grep MemTotal /proc/meminfo | tr -s ' ')"
+echo "Comandi: ps, top, free, uptime, ls /proc ... Per spegnere: poweroff"
+echo

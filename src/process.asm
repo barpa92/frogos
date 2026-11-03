@@ -77,6 +77,8 @@ exec_argv:       resq MAX_ARGS  ; copie nel kernel per execve
 exec_envp:       resq MAX_ARGS
 exec_strings:    resb STRINGS_MAX
 rng_state:       resq 1
+ex_cmdline:      resb 128       ; argv uniti da NUL, per /proc/<pid>/cmdline
+ex_cmdlen:       resq 1
 
 section .rodata
 plat_str:   db "x86_64", 0
@@ -248,6 +250,30 @@ load_image:
     mov [ex_envc], r9
     mov rax, cr3
     mov [ex_saved_cr3], rax
+    push rsi
+    push rdi
+    mov rdi, ex_cmdline         ; argv -> "a\0b\0c\0" (al massimo 128 byte)
+    xor ecx, ecx
+.cmd_arg:
+    cmp rcx, [ex_argc]
+    jae .cmd_done
+    mov rax, [ex_argv]
+    mov rsi, [rax + rcx*8]
+.cmd_ch:
+    cmp rdi, ex_cmdline + 127
+    jae .cmd_done
+    lodsb
+    stosb
+    test al, al
+    jnz .cmd_ch
+    inc ecx
+    jmp .cmd_arg
+.cmd_done:
+    mov rax, rdi
+    sub rax, ex_cmdline
+    mov [ex_cmdlen], rax
+    pop rdi
+    pop rsi
 
     ; --- controlli sull'header ELF -------------------------------------------
     mov rax, -ENOEXEC
@@ -647,6 +673,12 @@ spawn:
     mov rsi, [r13]                      ; nome: argv[0] senza cartella
     lea rdi, [rbx + T_NAME]
     call set_name
+    lea rdi, [rbx + T_CMDLINE]
+    mov rsi, ex_cmdline
+    mov ecx, 128 / 8
+    rep movsq
+    mov rax, [ex_cmdlen]
+    mov [rbx + T_CMDLEN], rax
     lea rdi, [rbx + T_FX]
     mov rsi, fx_clean
     mov ecx, 512 / 8
@@ -845,6 +877,13 @@ sys_execve:
     cmp ebx, FD_MAX
     jne .cloexec
     call sig_reset_on_exec
+    mov rdi, [cur_task]
+    mov rax, [ex_cmdlen]
+    mov [rdi + T_CMDLEN], rax
+    add rdi, T_CMDLINE
+    mov rsi, ex_cmdline
+    mov ecx, 128 / 8
+    rep movsq
     mov rsi, upath
     mov rdi, [cur_task]
     add rdi, T_NAME

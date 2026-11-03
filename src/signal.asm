@@ -10,6 +10,7 @@ bits 64
 %include "task.inc"
 
 extern cur_task, cur_kstack_top, copy_to_user, copy_from_user, do_exit, sleep_on
+extern ticks, timer_chan
 
 USER_TOP    equ 0x0000800000000000
 USER_DS     equ 0x18 | 3
@@ -44,7 +45,7 @@ mc_map: db 56, 48, 40, 32, 24, 16, 8, 0, 72, 80, 64, 104, 88, 112, 96, 160, 136,
 
 section .text
 global signal_pending, signal_deliver, sys_rt_sigreturn, sys_rt_sigprocmask
-global sys_rt_sigsuspend, sys_pause
+global sys_rt_sigsuspend, sys_pause, sys_rt_sigtimedwait
 
 ; signal_pending: rax != 0 se il task corrente ha un segnale fatale o
 ; consegnabile in sospeso (le attese bloccanti allora restituiscono -EINTR)
@@ -356,4 +357,98 @@ sys_pause:
 .intr:
     sti
     mov rax, -EINTR
+    ret
+
+; rt_sigtimedwait(set, info, timeout, size): preleva un segnale dell'insieme
+; tra quelli in attesa (di solito bloccati). Usato da BusyBox init.
+EAGAIN equ 11
+sys_rt_sigtimedwait:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rsi                ; info
+    mov r14, rdx                ; timeout
+    sub rsp, 16
+    mov rsi, rdi
+    mov rdi, rsp
+    mov edx, 8
+    call copy_from_user
+    test rax, rax
+    jnz .out
+    mov rbx, [rsp]              ; insieme dei segnali attesi
+    mov r13, -1                 ; scadenza in tick (-1 = mai)
+    test r14, r14
+    jz .wait
+    mov rdi, rsp
+    mov rsi, r14
+    mov edx, 16
+    call copy_from_user
+    test rax, rax
+    jnz .out
+    mov rax, [rsp]
+    imul rax, rax, 100
+    mov rcx, rax
+    mov rax, [rsp + 8]
+    add rax, 9999999
+    xor edx, edx
+    mov r8d, 10000000
+    div r8
+    add rax, rcx
+    add rax, [ticks]
+    mov r13, rax
+.wait:
+    cli
+    mov rdx, [cur_task]
+    mov rax, [rdx + T_SIGPEND]
+    and rax, rbx
+    jnz .got
+    cmp qword [rdx + T_KILL], 0
+    jne .eintr
+    mov rax, [rdx + T_SIGMASK]
+    not rax
+    and rax, [rdx + T_SIGPEND]
+    jnz .eintr                  ; un altro segnale va consegnato al suo gestore
+    mov rax, [ticks]
+    cmp rax, r13
+    jae .again
+    mov rdi, timer_chan         ; ricontrolla a ogni tick
+    call sleep_on
+    jmp .wait
+.got:
+    bsf rcx, rax
+    btr [rdx + T_SIGPEND], rcx
+    sti
+    lea ebx, [ecx + 1]
+    test r12, r12
+    jz .ret
+    sub rsp, 128                ; siginfo: solo si_signo
+    mov rdi, rsp
+    xor eax, eax
+    mov ecx, 16
+    rep stosq
+    mov [rsp], ebx
+    mov rdi, r12
+    mov rsi, rsp
+    mov edx, 128
+    call copy_to_user
+    add rsp, 128
+    test rax, rax
+    jnz .out
+.ret:
+    mov eax, ebx
+    jmp .out
+.again:
+    sti
+    mov rax, -EAGAIN
+    jmp .out
+.eintr:
+    sti
+    mov rax, -EINTR
+.out:
+    add rsp, 16
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
     ret

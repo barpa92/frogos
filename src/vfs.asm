@@ -14,7 +14,7 @@ bits 64
 %include "vfs.inc"
 
 extern kmalloc, kfree, putc, puts, put_dec, put_dec_w, ticks
-extern cpio_entry, skip_root, initrd_phys, pipe_release
+extern cpio_entry, skip_root, initrd_phys, pipe_release, proc_init, proc_self_target
 
 ; ----------------------------------------------------------------------------
 section .bss
@@ -72,7 +72,7 @@ e_other:    db "errore", 10, 0
 
 ; ============================================================================
 section .text
-global vfs_init, namei, now_sec, strlen, is_dot
+global vfs_init, namei, now_sec, strlen, is_dot, mknode_path
 global inode_new, inode_put, dir_lookup, dir_add, dir_remove
 global file_new, file_put, fd_get, fd_alloc, at_start
 global get_user_path, lookup_parent, resolve_path, file_reserve, set_cwd, build_path
@@ -284,6 +284,8 @@ file_new:
     jz .out
     mov [rax + F_INODE], rbx
     mov qword [rax + F_POS], 0
+    mov qword [rax + F_DATA], 0
+    mov qword [rax + F_LEN], 0
     mov [rax + F_FLAGS], r12
     mov qword [rax + F_REFS], 1
     inc qword [rbx + I_REFS]
@@ -305,6 +307,13 @@ file_put:
     call pipe_release           ; un estremo di una pipe si chiude
     pop rdi
 .close:
+    push rdi
+    mov rdi, [rdi + F_DATA]     ; contenuto generato da /proc
+    test rdi, rdi
+    jz .nodata
+    call kfree
+.nodata:
+    pop rdi
     push qword [rdi + F_INODE]
     call kfree
     pop rdi
@@ -535,6 +544,11 @@ namei:
     cmp r15d, 8
     ja .eloop
     mov r9, rax
+    cmp qword [r9 + I_DEV], DEV_PROC    ; /proc/self: destinazione = pid attuale
+    jne .static_link
+    mov rdi, r9
+    call proc_self_target
+.static_link:
     mov rdi, r13
     call strlen
     mov r10, rax                ; lunghezza del resto del percorso
@@ -924,6 +938,7 @@ vfs_init:
     MKNODE s_urandom, S_IFCHR | 0o666, DEV_RANDOM, 0x109
     MKNODE s_console, S_IFCHR | 0o600, DEV_CONSOLE, 0x501
     MKNODE s_tty, S_IFCHR | 0o666, DEV_CONSOLE, 0x500
+    call proc_init
     pop r14
     pop r13
     pop r12

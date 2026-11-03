@@ -7,7 +7,7 @@ bits 64
 
 extern putc, puts, put_dec, put_hex, cls, set_color, getc
 extern ticks, cmd_mem, cmd_free, cmd_memtest, cmd_ls, cmd_cat, cmd_cd, cmd_pwd, exec_lookup, spawn, kwait
-extern strace_on, tty_fg_pgrp, tty_reset
+extern strace_on, tty_fg_pgrp, tty_reset, boot_cmdline
 
 LINE_MAX equ 256
 
@@ -20,7 +20,7 @@ cpubuf:     resb 64
 section .rodata
 banner:
     db 10
-    db "   _  _     Frog OS 0.6 - x86_64", 10
+    db "   _  _     Frog OS 0.7 - x86_64", 10
     db "  (o)(o)    kernel Unix-like in assembly", 10
     db " (  __  )   compatibile (presto) con l'ABI Linux", 10
     db "  `----'    scrivi 'help' per i comandi", 10, 10, 0
@@ -51,7 +51,7 @@ help_text:
     db "  halt          spegne la macchina", 10, 0
 
 uname_s:    db "Frog", 10, 0
-uname_a:    db "Frog frog 6.1.0-frog-0.6 #6 Frog OS 0.6 x86_64 Frog", 10, 0
+uname_a:    db "Frog frog 6.1.0-frog-0.7 #7 Frog OS 0.7 x86_64 Frog", 10, 0
 cpu_vendor: db "Produttore: ", 0
 cpu_brand:  db "Modello:    ", 0
 halt_msg:   db "Sistema arrestato. Ciao!", 10, 0
@@ -88,6 +88,13 @@ run_code1:  db "[", 0
 run_code2:  db ": codice di uscita ", 0
 run_code3:  db "]", 10, 0
 colon_sp:   db "frog: ", 0
+s_frogsh:   db "frogsh", 0
+p_init1:    db "/sbin/init", 0
+p_init2:    db "/bin/sh", 0
+align 8
+init_paths: dq p_init1, p_init2, 0
+init_ended: db 10, "frog: init e' terminato, modalita' di emergenza (shell del kernel)", 10, 0
+init_missing: db "frog: nessun /sbin/init: shell del kernel", 10, 0
 up_msg:     db "acceso da ", 0
 up_sec:     db " secondi (", 0
 up_ticks:   db " tick del timer a 100 Hz)", 10, 0
@@ -123,7 +130,67 @@ section .text
 global shell_main
 
 ; ----------------------------------------------------------------------------
+; start_init: se la riga di comando del kernel non contiene "frogsh", avvia
+; /sbin/init (o /bin/sh) come processo 1 e aspetta. Se finisce, o non c'e',
+; si cade nella shell del kernel: la modalita' di emergenza.
+start_init:
+    mov rsi, boot_cmdline
+.scan:
+    cmp byte [rsi], 0
+    je .try
+    mov rdi, s_frogsh
+    push rsi
+.cmp:
+    mov al, [rdi]
+    test al, al
+    jz .match
+    cmp al, [rsi]
+    jne .no
+    inc rdi
+    inc rsi
+    jmp .cmp
+.no:
+    pop rsi
+    inc rsi
+    jmp .scan
+.match:
+    pop rsi
+    ret                         ; "frogsh": direttamente la shell del kernel
+.try:
+    mov rsi, init_paths
+.next:
+    mov rdi, [rsi]
+    test rdi, rdi
+    jz .none
+    push rsi
+    mov [argv], rdi
+    mov qword [argv + 8], 0
+    call exec_lookup
+    pop rsi
+    cmp rax, -4095
+    jb .found
+    add rsi, 8
+    jmp .next
+.found:
+    mov rdi, [rax + 24]         ; I_DATA
+    mov rsi, [rax + 16]         ; I_SIZE
+    mov rdx, argv
+    mov ecx, 1
+    call spawn
+    test rax, rax
+    js .none
+    mov rdi, rax
+    call kwait
+    mov qword [tty_fg_pgrp], 0
+    call tty_reset
+    mov rsi, init_ended
+    jmp puts
+.none:
+    mov rsi, init_missing
+    jmp puts
+
 shell_main:
+    call start_init
     mov dil, 0x0A
     call set_color
     mov rsi, banner

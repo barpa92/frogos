@@ -14,7 +14,8 @@ PROGS    = $(patsubst user/%.c,build/rootfs/bin/%,$(USER_C)) \
 INITRD   = build/initramfs.cpio
 # BusyBox statico (vedi README): se c'e', diventa /bin/sh e tutti i comandi Unix
 BUSYBOX ?= $(HOME)/tools/busybox/busybox
-QFLAGS   = -kernel build/frog.bin -initrd $(INITRD) -m $(MEM)
+APPEND  ?=
+QFLAGS   = -kernel build/frog.bin -initrd $(INITRD) -m $(MEM) $(if $(APPEND),-append "$(APPEND)")
 
 all: build/frog.bin $(INITRD)
 
@@ -55,6 +56,7 @@ $(INITRD): $(PROGS) $(ROOTFS_FILES) tools/mkinitramfs.py
 	ln -sfn ciao build/rootfs/bin/saluta
 	if [ -x $(BUSYBOX) ]; then \
 	  cp $(BUSYBOX) build/rootfs/bin/busybox; \
+	  mkdir -p build/rootfs/sbin; ln -sfn ../bin/busybox build/rootfs/sbin/init; \
 	  for a in $$($(BUSYBOX) --list); do \
 	    [ -e build/rootfs/bin/$$a ] || ln -sfn busybox build/rootfs/bin/$$a; done; \
 	fi

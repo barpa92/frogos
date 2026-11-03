@@ -34,7 +34,13 @@ T_SIGPEND   equ 3328        ; segnali in attesa (bit n-1 = segnale n)
 T_SIGMASK   equ 3336        ; segnali bloccati
 T_SIGSAVED  equ 3344        ; maschera da ripristinare dopo sigsuspend
 T_SIGRESTORE equ 3352
-T_SIZEOF    equ 3360
+T_UTIME     equ 3360        ; tick passati nel ring 3
+T_STIME     equ 3368        ; tick passati nel kernel
+T_START     equ 3376        ; tick alla nascita
+T_CMDLEN    equ 3384
+T_PROCDIR   equ 3392        ; inode di /proc/<pid>
+T_CMDLINE   equ 3400        ; argv separati da NUL (128 byte), per /proc
+T_SIZEOF    equ 3536
 
 TS_READY    equ 1
 TS_BLOCKED  equ 2

@@ -17,7 +17,7 @@ extern putc, puts, put_dec, put_hex, getc
 extern pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap
 extern cur_kstack_top, uaccess_fixup, ticks, cur_task, timer_chan, tty_fg_pgrp
 extern do_exit, getc, kbd_avail, sleep_on, wakeup, signal_pending, signal_deliver, isr_return
-extern sys_rt_sigprocmask, sys_rt_sigreturn, sys_rt_sigsuspend, sys_pause
+extern sys_rt_sigprocmask, sys_rt_sigreturn, sys_rt_sigsuspend, sys_pause, sys_rt_sigtimedwait
 extern pmm_usable_frames, pmm_free_frames, task_list
 extern proc_exit, proc_pid, proc_brk_start, proc_brk, proc_brk_mapped
 extern proc_mmap_next, rand64
@@ -78,6 +78,7 @@ section .rodata
 align 8
 ; (numero, gestore) - riempie la tabella all'avvio. Tutto il resto: -ENOSYS.
 sys_list:
+    dq 128, sys_rt_sigtimedwait
     dq 7, sys_poll
     dq 22, sys_pipe
     dq 34, sys_pause
@@ -198,6 +199,7 @@ sys_list:
 
 ; nomi per strace
 sys_names:
+    dq 128, n_rt_sigtimedwait
     dq 7, n_poll
     dq 15, n_rt_sigreturn
     dq 22, n_pipe
@@ -437,6 +439,7 @@ n_fadvise64: db "fadvise64", 0
 n_tgkill: db "tgkill", 0
 n_ppoll: db "ppoll", 0
 n_pipe2: db "pipe2", 0
+n_rt_sigtimedwait: db "rt_sigtimedwait", 0
 st_prefix:  db "[strace ", 0
 st_pid_end: db "] ", 0
 st_sys:     db "syscall_", 0
@@ -449,8 +452,8 @@ st_noret:   db ") = ?", 10, 0
 ; Linux perche' glibc e altri programmi la leggono come tale.
 uts_sys:    db "Frog", 0
 uts_node:   db "frog", 0
-uts_rel:    db "6.1.0-frog-0.6", 0
-uts_ver:    db "#6 Frog OS 0.6", 0
+uts_rel:    db "6.1.0-frog-0.7", 0
+uts_ver:    db "#7 Frog OS 0.7", 0
 uts_mach:   db "x86_64", 0
 uts_dom:    db "(none)", 0
 align 8
@@ -1248,7 +1251,9 @@ tty_ioctl:
     je .setpgrp
     cmp esi, 0x5429             ; TIOCGSID
     je .getpgrp
-    cmp esi, 0x540E             ; TIOCSCTTY, TIOCNOTTY: accettati
+    cmp esi, 0x540E             ; TIOCSCTTY: il terminale diventa del gruppo
+    je .sctty
+    cmp esi, 0x5422             ; TIOCNOTTY: accettato
     je .ok
     cmp esi, 0x5422
     je .ok
@@ -1271,6 +1276,12 @@ tty_ioctl:
 .ok:
     xor eax, eax
 .ret:
+    ret
+.sctty:
+    mov rax, [cur_task]
+    mov rax, [rax + 72]         ; T_PGID
+    mov [tty_fg_pgrp], rax
+    xor eax, eax
     ret
 .getpgrp:
     mov rax, [tty_fg_pgrp]

@@ -8,7 +8,7 @@ bits 64
 %include "vfs.inc"
 
 extern copy_to_user, copy_from_user, tty_read, tty_write, tty_ioctl, sys_getrandom
-extern pipe_read, pipe_write
+extern pipe_read, pipe_write, proc_generate
 extern namei, now_sec, strlen, is_dot, inode_new, inode_put, dir_lookup, dir_add
 extern dir_remove, file_new, file_put, fd_get, fd_alloc, at_start, get_user_path
 extern lookup_parent, resolve_path, file_reserve, set_cwd, build_path
@@ -162,7 +162,15 @@ sys_openat:
     test rax, rax
     jz .nomem
     mov r13, rax
+    cmp qword [rbx + I_DEV], DEV_PROC
+    jne .alloc
+    TYPE ecx, rbx
+    cmp ecx, S_IFREG
+    jne .alloc
     mov rdi, rax
+    call proc_generate          ; /proc: il contenuto si fotografa adesso
+.alloc:
+    mov rdi, r13
     xor esi, esi
     call fd_alloc
     IFERR .full
@@ -234,6 +242,12 @@ vfs_read:
     jne ret_einval
     mov rax, [r8 + F_POS]
     mov rcx, [r9 + I_SIZE]
+    mov r10, [r9 + I_DATA]
+    cmp qword [r9 + I_DEV], DEV_PROC
+    jne .regular
+    mov rcx, [r8 + F_LEN]       ; file di /proc: la fotografia fatta all'open
+    mov r10, [r8 + F_DATA]
+.regular:
     cmp rax, rcx
     jae .zero                   ; fine del file
     sub rcx, rax
@@ -244,7 +258,7 @@ vfs_read:
     push r8
     push rdx
     mov rdi, rsi
-    mov rsi, [r9 + I_DATA]
+    mov rsi, r10
     add rsi, rax
     call copy_to_user
     pop rdx

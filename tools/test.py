@@ -16,11 +16,11 @@ results = []
 
 
 class VM:
-    def __init__(self, mem=None):
+    def __init__(self, mem=None, append="frogsh"):
         if os.path.exists(MON):
             os.remove(MON)
         self.p = subprocess.Popen(
-            [QEMU, "-kernel", KERNEL, "-initrd", INITRD, "-m", mem or MEM, "-display", "none",
+            [QEMU, "-kernel", KERNEL, "-initrd", INITRD, "-m", mem or MEM] + (["-append", append] if append else []) + [ "-display", "none",
              "-serial", "stdio", "-monitor", f"unix:{MON},server,nowait",
              "-no-reboot"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -175,7 +175,7 @@ def main():
 
     cmd(vm, "help", "crash")
     cmd(vm, "echo ciao rana", "ciao rana")
-    cmd(vm, "uname -a", "6.1.0-frog-0.6")
+    cmd(vm, "uname -a", "6.1.0-frog-0.7")
     cmd(vm, "mem", "RAM utilizzabile: 127 MiB")
     heap_boot = heap_used(vm)              # l'albero del filesystem vive nell'heap
     cmd(vm, "memtest", "memtest: OK", 30)
@@ -407,6 +407,40 @@ def main():
         check("processi senza perdite", heap1 == heap0,
               f"-> heap del kernel {heap0} byte prima e {heap1} dopo ~130 processi")
         vm.kill()
+
+    # --- avvio normale: /sbin/init (BusyBox) come processo 1, /proc ---
+    if os.path.exists("build/rootfs/bin/busybox"):
+        print("\n--- avvio con init ---")
+        vm = VM(append=None)
+        out, found = vm.read_until("~ # ", 30)
+        check("init esegue rcS e apre la shell", found and "Benvenuto su Frog OS!" in out,
+              "-> /etc/inittab, /etc/init.d/rcS, poi sh")
+
+        def sh(cmd, t=15):
+            vm.send(cmd)
+            out, _ = vm.read_until("~ # ", t)
+            return out.replace("\r\n", "\n")
+        out = sh("ps")
+        check("ps legge /proc", "    1 root" in out and "/sbin/init" in out and " ps" in out,
+              "-> init e' il processo 1")
+        out = sh("cat /proc/meminfo | head -2")
+        check("/proc/meminfo", "MemTotal:" in out and "MemFree:" in out, "-> memoria vera")
+        out = sh("top -bn1 | head -4")
+        check("top", "CPU:" in out and "idle" in out and "Load average" in out, "-> /proc/stat e /proc/<pid>/stat")
+        out = sh("readlink /proc/self; echo $$")
+        righe = out.split("\n")
+        check("/proc/self", len(righe) > 2 and righe[1].isdigit() and righe[1] != righe[2],
+              f"-> self = {righe[1] if len(righe) > 1 else '?'} (readlink), shell = {righe[2] if len(righe) > 2 else '?'}")
+        out = sh("exit")
+        check("init riapre la shell (respawn)", out.endswith("~ # "), "-> nuova shell dopo exit")
+        vm.send("poweroff")
+        try:
+            vm.p.wait(15)
+            out, _ = vm.read_until("zzz", 1)
+            check("poweroff", "Requesting system poweroff" in out, "-> init chiude tutto e QEMU si spegne")
+        except subprocess.TimeoutExpired:
+            check("poweroff", False, "-> QEMU non si e' spento")
+            vm.kill()
 
     # --- spegnimento ---
     vm = VM()

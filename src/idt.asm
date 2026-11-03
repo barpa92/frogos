@@ -7,6 +7,7 @@ bits 64
 
 extern putc, puts, put_hex, put_dec, set_color, proc_fault
 extern wakeup, preempt, check_kill, timer_chan, poll_chan, signal_deliver
+extern cur_task, in_idle, cpu_user, cpu_sys, cpu_idle
 
 KERNEL_CS   equ 0x08
 PIC1_CMD    equ 0x20
@@ -386,8 +387,25 @@ irq_install:
     out PIC1_DATA, al
     ret
 
-timer_irq:
+timer_irq:                      ; rdi = frame interrotto
     inc qword [ticks]
+    mov rax, [cur_task]         ; contabilita' del tempo di CPU (per top)
+    test byte [rdi + F_CS], 3
+    jz .kernel
+    inc qword [rax + 3360]      ; T_UTIME
+    inc qword [cpu_user]
+    jmp .counted
+.kernel:
+    cmp byte [in_idle], 0
+    jne .idle
+    cmp qword [rax + 8], 0      ; il task 0 (shell del kernel) aspetta: inattivo
+    je .idle
+    inc qword [rax + 3368]      ; T_STIME
+    inc qword [cpu_sys]
+    jmp .counted
+.idle:
+    inc qword [cpu_idle]
+.counted:
     mov rdi, timer_chan         ; nanosleep e poll ricontrollano le scadenze
     call wakeup
     mov rdi, poll_chan

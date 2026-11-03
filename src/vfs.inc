@@ -27,7 +27,9 @@ F_INODE     equ 0
 F_POS       equ 8
 F_FLAGS     equ 16
 F_REFS      equ 24
-F_SIZEOF    equ 32
+F_DATA      equ 32          ; /proc: contenuto generato all'open
+F_LEN       equ 40
+F_SIZEOF    equ 48
 
 FD_MAX      equ 64
 PATH_MAX    equ 1024
@@ -44,6 +46,7 @@ DEV_NULL    equ 1
 DEV_ZERO    equ 2
 DEV_CONSOLE equ 3
 DEV_RANDOM  equ 4
+DEV_PROC    equ 5
 
 O_ACCMODE   equ 3
 O_RDONLY    equ 0

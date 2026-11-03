@@ -18,7 +18,8 @@ extern kmalloc, kfree, pmm_alloc, pmm_alloc_zero, pmm_free, file_put, inode_put
 extern copy_to_user, copy_from_user, putc, puts
 extern proc_cr3, proc_pid, proc_brk_start, proc_brk, proc_brk_mapped, proc_mmap_next
 extern cwd_inode, umask_val, fd_table, fd_cloexec, kernel_cr3
-extern tss_rsp0, kstack_top, proc_free_space, free_table
+extern tss_rsp0, kstack_top, proc_free_space, free_table, ticks
+extern proc_add_task, proc_remove_task, cpu_idle
 
 PHYS_MASK   equ 0x000FFFFFFFFFF000
 USER_DS     equ 0x18 | 3
@@ -42,6 +43,8 @@ kbd_chan:       resq 1              ; canali: conta solo l'indirizzo
 timer_chan:     resq 1
 poll_chan:      resq 1
 pause_chan:     resq 1
+global in_idle
+in_idle:        resb 1
 
 section .rodata
 s_shell:    db "frog", 0
@@ -197,9 +200,11 @@ schedule:
     je .found
     cmp rdi, rax
     jne .next
-    sti                         ; nessuno pronto: aspetta un interrupt
+    mov byte [in_idle], 1       ; nessuno pronto: aspetta un interrupt
+    sti
     hlt
     cli
+    mov byte [in_idle], 0
     jmp .retry
 .found:
     call switch_to
@@ -328,6 +333,8 @@ reap:
     mov [rcx], rax
     push qword [rbx + T_PID]
     push qword [rbx + T_STATUS]
+    mov rdi, rbx
+    call proc_remove_task       ; sparisce da /proc
     mov rdi, [rbx + T_KSTACK]
     call kfree
     mov rdi, rbx
@@ -467,6 +474,13 @@ do_kill:
     mov rax, [rdi + T_SIGACT + rax]
     cmp rax, SIG_IGN
     je .out
+    lea ecx, [esi - 1]          ; bloccato? resta in attesa (sigtimedwait, o
+    mov rdx, [rdi + T_SIGMASK]  ; consegna quando verra' sbloccato), anche se
+    bt rdx, rcx                 ; l'azione predefinita e' terminare
+    jnc .unblocked
+    bts [rdi + T_SIGPEND], rcx
+    ret
+.unblocked:
     cmp rax, SIG_DFL
     jne .handler
     cmp esi, 31
@@ -567,12 +581,14 @@ sys_kill:
     jz .srch
     xor eax, eax
     ret
-.all:                           ; -1: tutti tranne il task 0
+.all:                           ; -1: tutti tranne task 0, init e se stesso
     mov rdi, [task_list]
-.at:
+.at:                            ; come Linux: escluso init (pid 1) e il chiamante
     test rdi, rdi
     jz .done
-    cmp qword [rdi + T_PID], 0
+    cmp qword [rdi + T_PID], 1
+    jbe .an
+    cmp rdi, [cur_task]
     je .an
     push rdi
     push rsi
@@ -790,6 +806,8 @@ task_new:
     mov rax, [next_pid]
     inc qword [next_pid]
     mov [rbx + T_PID], rax
+    mov rax, [ticks]
+    mov [rbx + T_START], rax
     mov rax, rbx
     jmp .out
 .nostack:
@@ -802,6 +820,9 @@ task_new:
 
 ; task_link: rdi = task -> in coda alla lista, pronto
 task_link:
+    push rdi
+    call proc_add_task          ; compare in /proc
+    pop rdi
     mov dword [rdi + T_STATE], TS_READY
     lea rcx, [task_list]
 .t:
@@ -987,6 +1008,13 @@ sys_clone:
     lea rsi, [rcx + T_NAME]
     lea rdi, [rbx + T_NAME]
     mov ecx, 32 / 8
+    rep movsq
+    mov rcx, [cur_task]
+    mov rax, [rcx + T_CMDLEN]
+    mov [rbx + T_CMDLEN], rax
+    lea rsi, [rcx + T_CMDLINE]
+    lea rdi, [rbx + T_CMDLINE]
+    mov ecx, 128 / 8
     rep movsq
     mov rcx, [cur_task]
     lea rsi, [rcx + T_SIGACT]

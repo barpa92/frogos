@@ -37,6 +37,8 @@ section .bss
 global mmap_table, mmap_count
 global pmm_total_frames, pmm_usable_frames, pmm_free_frames, pmm_reserved_frames
 global heap_in_use, initrd_phys, initrd_size, kernel_cr3
+global boot_cmdline
+boot_cmdline:       resb 256            ; riga di comando del kernel (Multiboot)
 initrd_phys:        resq 1              ; primo modulo Multiboot (initramfs)
 initrd_size:        resq 1
 kernel_cr3:         resq 1              ; PML4 del kernel (fisico)
@@ -135,6 +137,20 @@ mem_init:
     jbe .no_mods
     mov [bitmap_phys], rcx
 .no_mods:
+    test dword [rbx], 1 << 2    ; riga di comando del kernel
+    jz .no_cmdline
+    mov esi, [rbx + 16]
+    mov rax, HHDM
+    add rsi, rax
+    mov rdi, boot_cmdline
+    mov ecx, 255
+.cmdc:
+    lodsb
+    stosb
+    test al, al
+    jz .no_cmdline
+    loop .cmdc
+.no_cmdline:
     mov qword [mb_info_ptr], 0  ; da qui in poi quella memoria non è più sua
     mov rax, cr3
     mov [kernel_cr3], rax
