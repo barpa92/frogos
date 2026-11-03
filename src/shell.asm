@@ -6,18 +6,20 @@
 bits 64
 
 extern putc, puts, put_dec, put_hex, cls, set_color, getc
-extern ticks, cmd_mem, cmd_free, cmd_memtest
+extern ticks, cmd_mem, cmd_free, cmd_memtest, cmd_ls, cpio_find, proc_exec, strace_on
 
 LINE_MAX equ 256
 
 section .bss
 line:       resb LINE_MAX
+argv:       resq 32
+pathbuf:    resb LINE_MAX + 8
 cpubuf:     resb 64
 
 section .rodata
 banner:
     db 10
-    db "   _  _     Frog OS 0.3 - x86_64", 10
+    db "   _  _     Frog OS 0.4 - x86_64", 10
     db "  (o)(o)    kernel Unix-like in assembly", 10
     db " (  __  )   compatibile (presto) con l'ABI Linux", 10
     db "  `----'    scrivi 'help' per i comandi", 10, 10, 0
@@ -39,11 +41,14 @@ help_text:
     db "  sleep N       attende N secondi", 10
     db "  int3          prova un'eccezione recuperabile", 10
     db "  crash         provoca un page fault (panico)", 10
+    db "  ls            file dell'initramfs", 10
+    db "  run PROG ARG  esegue un programma Linux (basta anche PROG ARG)", 10
+    db "  strace PROG   esegue PROG mostrando le chiamate di sistema", 10
     db "  reboot        riavvia", 10
     db "  halt          spegne la macchina", 10, 0
 
 uname_s:    db "Frog", 10, 0
-uname_a:    db "Frog frog 0.3.0 #3 SMP x86_64 Frog", 10, 0
+uname_a:    db "Frog frog 6.1.0-frog-0.4 #4 Frog OS 0.4 x86_64 Frog", 10, 0
 cpu_vendor: db "Produttore: ", 0
 cpu_brand:  db "Modello:    ", 0
 halt_msg:   db "Sistema arrestato. Ciao!", 10, 0
@@ -63,6 +68,19 @@ s_uptime:   db "uptime", 0
 s_sleep:    db "sleep", 0
 s_int3:     db "int3", 0
 s_crash:    db "crash", 0
+s_ls:       db "ls", 0
+s_run:      db "run", 0
+s_strace:   db "strace", 0
+bin_prefix: db "bin/", 0
+run_usage:  db "uso: run PROGRAMMA [ARGOMENTI...]", 10, 0
+run_nf:     db ": file non trovato", 10, 0
+run_noexec: db ": formato eseguibile non valido", 10, 0
+run_nomem:  db ": memoria esaurita", 10, 0
+run_err:    db ": errore ", 0
+run_code1:  db "[", 0
+run_code2:  db ": codice di uscita ", 0
+run_code3:  db "]", 10, 0
+colon_sp:   db "frog: ", 0
 up_msg:     db "acceso da ", 0
 up_sec:     db " secondi (", 0
 up_ticks:   db " tick del timer a 100 Hz)", 10, 0
@@ -86,6 +104,9 @@ cmd_table:
     dq s_sleep,  cmd_sleep
     dq s_int3,   cmd_int3
     dq s_crash,  cmd_crash
+    dq s_ls,     cmd_ls
+    dq s_run,    cmd_run
+    dq s_strace, cmd_strace
     dq 0, 0
 
 section .text
@@ -129,6 +150,10 @@ shell_main:
     jmp .loop
 
 .unknown:
+    mov rsi, r12                ; e' un programma dell'initramfs?
+    call run_line
+    cmp rax, -2
+    jne .loop
     mov rsi, msg_unk
     call puts
     mov r13, r12
@@ -397,4 +422,145 @@ cmd_crash:
     call puts
     mov rax, 0x40000000
     mov rax, [rax]
+    ret
+
+; ============================================================================
+;  Esecuzione di programmi
+; ============================================================================
+; run_line: rsi = riga "PROG ARG..." (viene spezzata in place).
+; Cerca PROG nell'initramfs (anche come bin/PROG) e lo esegue.
+; rax = -2 (ENOENT) se il programma non esiste, altrimenti 0.
+run_line:
+    push rbx
+    push r12
+    xor ebx, ebx                ; argc
+.arg:
+    call skip_spaces
+    cmp byte [rsi], 0
+    je .parsed
+    cmp ebx, 31
+    jae .parsed
+    mov [argv + rbx*8], rsi
+    inc ebx
+.word:
+    mov al, [rsi]
+    test al, al
+    jz .parsed
+    cmp al, ' '
+    je .cut
+    inc rsi
+    jmp .word
+.cut:
+    mov byte [rsi], 0
+    inc rsi
+    jmp .arg
+.parsed:
+    mov qword [argv + rbx*8], 0
+    mov rax, -2
+    test ebx, ebx
+    jz .out
+    mov rdi, [argv]
+    call cpio_find
+    test rax, rax
+    jnz .found
+    mov rsi, [argv]             ; nome senza '/': prova in bin/
+.slash:
+    lodsb
+    test al, al
+    jz .try_bin
+    cmp al, '/'
+    jne .slash
+    jmp .notfound
+.try_bin:
+    mov rdi, pathbuf
+    mov rsi, bin_prefix
+    mov ecx, 4
+    rep movsb
+    mov rsi, [argv]
+.cp:
+    lodsb
+    stosb
+    test al, al
+    jnz .cp
+    mov rdi, pathbuf
+    call cpio_find
+    test rax, rax
+    jnz .found
+.notfound:
+    mov rax, -2
+    jmp .out
+.found:
+    mov rdi, rax
+    mov rsi, rdx
+    mov rdx, argv
+    mov rcx, rbx
+    call proc_exec
+    mov r12, rax
+    test rax, rax
+    jz .ok
+    js .error
+    mov rsi, run_code1          ; uscito con un codice diverso da 0
+    call puts
+    mov rsi, [argv]
+    call puts
+    mov rsi, run_code2
+    call puts
+    mov rdi, r12
+    call put_dec
+    mov rsi, run_code3
+    call puts
+    jmp .ok
+.error:
+    mov rsi, colon_sp
+    call puts
+    mov rsi, [argv]
+    call puts
+    mov rsi, run_noexec
+    cmp r12, -8
+    je .msg
+    mov rsi, run_nomem
+    cmp r12, -12
+    je .msg
+    mov rsi, run_err
+    call puts
+    mov rdi, r12
+    neg rdi
+    call put_dec
+    mov rsi, nl
+.msg:
+    call puts
+.ok:
+    xor eax, eax
+.out:
+    pop r12
+    pop rbx
+    ret
+
+cmd_run:
+    cmp byte [rsi], 0
+    je .usage
+    push rsi
+    call run_line
+    pop rsi
+    cmp rax, -2
+    jne .done
+    push rsi
+    mov rsi, colon_sp
+    call puts
+    pop rsi
+    call puts                   ; argv[0], gia' terminato da run_line
+    mov rsi, run_nf
+    call puts
+.done:
+    ret
+.usage:
+    mov rsi, run_usage
+    jmp puts
+
+cmd_strace:
+    cmp byte [rsi], 0
+    je cmd_run.usage
+    mov byte [strace_on], 1
+    call cmd_run
+    mov byte [strace_on], 0
     ret

@@ -5,7 +5,7 @@
 ; =============================================================================
 bits 64
 
-extern putc, puts, put_hex, put_dec, set_color
+extern putc, puts, put_hex, put_dec, set_color, proc_fault
 
 KERNEL_CS   equ 0x08
 PIC1_CMD    equ 0x20
@@ -34,6 +34,8 @@ global ticks
 ticks:      resq 1
 
 section .data
+global uaccess_fixup
+uaccess_fixup: dq 0             ; != 0: un #PF del kernel salta qui invece del panico
 idt_ptr:
     dw 16 * 48 - 1
     dq idt
@@ -211,6 +213,21 @@ isr_dispatch:
     ret
 
 .exception:
+    test byte [rbx + F_CS], 3   ; dal ring 3? muore solo il processo
+    jz .kernel_exc
+    mov rdi, rbx
+    call proc_fault             ; non ritorna
+.kernel_exc:
+    cmp rax, 14                 ; #PF mentre il kernel legge memoria utente?
+    jne .not_uaccess
+    mov rcx, [uaccess_fixup]
+    test rcx, rcx
+    jz .not_uaccess
+    mov [rbx + F_RIP], rcx      ; riprendi dal codice di recupero (-EFAULT)
+    mov qword [uaccess_fixup], 0
+    pop rbx
+    ret
+.not_uaccess:
     cmp rax, 3                  ; breakpoint: recuperabile, continua
     jne panic
     mov rsi, bp_msg
@@ -306,6 +323,7 @@ idt_init:
     inc ecx
     cmp ecx, 48
     jne .entry
+    mov byte [idt + 8*16 + 4], 1        ; #DF su IST1: stack sicuramente valido
     lidt [idt_ptr]
 
     ; --- PIC: IRQ 0-7 -> vettori 32-39, IRQ 8-15 -> 40-47 ---

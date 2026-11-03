@@ -10,6 +10,7 @@ import os, socket, subprocess, sys, time
 QEMU = os.environ.get("QEMU", "qemu-system-x86_64")
 KERNEL = "build/frog.bin"
 MEM = os.environ.get("MEM", "128M")
+INITRD = "build/initramfs.cpio"
 MON = "build/monitor.sock"
 results = []
 
@@ -19,7 +20,7 @@ class VM:
         if os.path.exists(MON):
             os.remove(MON)
         self.p = subprocess.Popen(
-            [QEMU, "-kernel", KERNEL, "-m", mem or MEM, "-display", "none",
+            [QEMU, "-kernel", KERNEL, "-initrd", INITRD, "-m", mem or MEM, "-display", "none",
              "-serial", "stdio", "-monitor", f"unix:{MON},server,nowait",
              "-no-reboot"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -118,6 +119,41 @@ def cmd(vm, text, expect, timeout=5):
     check(repr(text), found, f"-> atteso {expect!r}")
 
 
+def free_used(vm):
+    vm.send("free")
+    out, _ = vm.read_until("frog# ", 5)
+    for line in out.splitlines():
+        if line.startswith("Mem (KiB):"):
+            return int(line.split()[3])
+    return -1
+
+
+def run_on_linux(prog, args, stdin):
+    r = subprocess.run([prog] + args, executable=f"build/rootfs/bin/{prog}",
+                       input=stdin, capture_output=True, timeout=10)
+    # il terminale di Frog fa l'eco dell'input: lo aggiungiamo per confrontare
+    return r.stdout.decode().replace("chiami? ", "chiami? " + stdin.decode())
+
+
+def run_on_frog(vm, prog, args, stdin):
+    vm.send(" ".join([prog] + args))
+    head = ""
+    if stdin:
+        head, _ = vm.read_until("chiami? ", 10)
+        vm.p.stdin.write(stdin.replace(b"\n", b"\r"))
+        vm.p.stdin.flush()
+    out, _ = vm.read_until("frog# ", 10)
+    out = (head + out).replace("\r\n", "\n")
+    first = out.find("\n")                  # via l'eco del comando
+    return "Come ti chiami? ".join(out[first + 1:].rsplit("frog# ", 1)[0].split("Come ti chiami? "))
+
+
+def normalize(text):
+    """Toglie le righe che devono differire tra i due sistemi."""
+    skip = ("Sistema:", "Il mio PID")
+    return [l.rstrip() for l in text.strip().splitlines() if not l.startswith(skip)]
+
+
 def main():
     # --- avvio 1: shell, timer, interrupt, eccezioni ---
     vm = VM()
@@ -130,7 +166,7 @@ def main():
 
     cmd(vm, "help", "crash")
     cmd(vm, "echo ciao rana", "ciao rana")
-    cmd(vm, "uname -a", "0.3.0")
+    cmd(vm, "uname -a", "6.1.0-frog-0.4")
     cmd(vm, "mem", "RAM utilizzabile: 127 MiB")
     cmd(vm, "free", "Heap kernel: 0 byte in uso, 0 KiB mappati")
     cmd(vm, "memtest", "memtest: OK", 30)
@@ -183,6 +219,66 @@ def main():
         cmd(vm, "mem", f"RAM utilizzabile: {mib} MiB")
         cmd(vm, "memtest", "memtest: OK", 120)
         vm.kill()
+
+    # --- programmi Linux nel ring 3 ---
+    print("\n--- programmi Linux ---")
+    vm = VM()
+    vm.read_until("frog# ", 10)
+    cmd(vm, "ls", "6 file nell'initramfs")
+    free0 = free_used(vm)
+
+    # stesso binario, stesso input: l'output deve essere identico a Linux
+    for prog, args, stdin in [("hello", [], b""),
+                              ("ciao", ["uno", "due"], b"Paolo\n"),
+                              ("ciao-pie", ["x"], b"Rana\n")]:
+        linux = run_on_linux(prog, args, stdin)
+        frog = run_on_frog(vm, prog, args, stdin)
+        same = normalize(linux) == normalize(frog)
+        check(f"{prog}: output uguale a Linux", same,
+              f"-> {len(normalize(frog))} righe confrontate")
+        if not same:
+            print("   Linux:", normalize(linux))
+            print("   Frog: ", normalize(frog))
+
+    vm.p.stdin.write(b"ciao\r")
+    vm.p.stdin.flush()
+    vm.read_until("chiami? ", 10)
+    vm.p.stdin.write(b"\x04")                       # Ctrl-D su riga vuota
+    vm.p.stdin.flush()
+    out, found = vm.read_until("[ciao: codice di uscita 3]", 10)
+    vm.read_until("frog# ", 3)
+    check("Ctrl-D = fine file", found, "-> fgets NULL, codice 3")
+
+    vm.p.stdin.write(b"ciao\r")
+    vm.p.stdin.flush()
+    vm.read_until("chiami? ", 10)
+    vm.p.stdin.write(b"\x03")                       # Ctrl-C
+    vm.p.stdin.flush()
+    out, found = vm.read_until("[ciao: codice di uscita 130]", 10)
+    vm.read_until("frog# ", 3)
+    check("Ctrl-C = SIGINT", found, "-> codice 130")
+
+    cmd(vm, "segv", "Segmentation fault (RIP=")
+    cmd(vm, "echo ancora viva", "ancora viva")
+
+    vm.send("ostile")
+    out, _ = vm.read_until("frog# ", 20)
+    print(out, end="")
+    check("ostile: ogni attacco respinto", out.count(" ok") == 8 and "SBAGLIATO" not in out
+          and "codice di uscita 139" in out, f"-> {out.count(' ok')}/8 syscall rifiutate, poi SIGSEGV")
+    cmd(vm, "ostile cli", "codice di uscita 139")
+
+    vm.send("strace hello")
+    out, _ = vm.read_until("frog# ", 10)
+    print(out, end="")
+    check("strace", "[strace] write(1, " in out and "[strace] exit(0" in out, "-> write ed exit tracciate")
+
+    for i in range(20):
+        run_on_frog(vm, "ciao", [], b"x\n")
+    free1 = free_used(vm)
+    check("nessuna perdita di memoria", free0 == free1,
+          f"-> {free0} KiB usati prima, {free1} dopo 20 esecuzioni")
+    vm.kill()
 
     # --- spegnimento ---
     vm = VM()

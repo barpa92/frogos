@@ -3,7 +3,8 @@
 Kernel Unix-like per x86-64 scritto in NASM, con obiettivo di compatibilità binaria con Linux.
 
 ## Requisiti
-`nasm`, `binutils` (ld, objcopy), `qemu-system-x86_64`, `make`.
+`nasm`, `binutils` (ld, objcopy), `gcc` con glibc statica (`libc6-dev`),
+`python3`, `qemu-system-x86_64`, `make`.
 
 ## Uso
     make                # compila build/frog.bin (immagine) e build/frog.elf (simboli)
@@ -12,6 +13,19 @@ Kernel Unix-like per x86-64 scritto in NASM, con obiettivo di compatibilità bin
     make run-serial     # avvia in QEMU nel terminale (seriale)
     make test           # test automatici (128 MiB e 2 GiB)
     FROG_BIGMEM=1 make test   # anche 5 GiB: serve molta RAM sul PC
+
+## Programmi Linux
+I programmi in `user/` sono normali eseguibili Linux statici (C con glibc o
+assembly). `make` li compila in `build/rootfs/bin/` e li impacchetta in
+`build/initramfs.cpio` (formato cpio newc, come Linux), che QEMU passa al
+kernel come modulo. Dalla shell di Frog:
+
+    ls                  # file dell'initramfs
+    ciao uno due        # esegue /bin/ciao con due argomenti
+    strace hello        # mostra le chiamate di sistema
+
+Per provarne uno tuo: mettilo in `user/` (oppure copia un binario statico in
+`build/rootfs/bin/`) e rilancia `make run`.
 
 ## Mappa della memoria virtuale (come Linux x86-64)
     0x0000000000000000  meta' bassa: processi utente (oggi vuota)

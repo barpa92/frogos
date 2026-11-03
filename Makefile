@@ -6,7 +6,15 @@ MEM    ?= 128M
 SRC     = $(wildcard src/*.asm)
 OBJ     = $(patsubst src/%.asm,build/%.o,$(SRC))
 
-all: build/frog.bin
+USER_C   = $(wildcard user/*.c)
+USER_ASM = $(wildcard user/*.asm)
+PROGS    = $(patsubst user/%.c,build/rootfs/bin/%,$(USER_C)) \
+           $(patsubst user/%.asm,build/rootfs/bin/%,$(USER_ASM)) \
+           build/rootfs/bin/ciao-pie
+INITRD   = build/initramfs.cpio
+QFLAGS   = -kernel build/frog.bin -initrd $(INITRD) -m $(MEM)
+
+all: build/frog.bin $(INITRD)
 
 build/%.o: src/%.asm
 	@mkdir -p build
@@ -20,13 +28,33 @@ build/frog.elf: $(OBJ) linker.ld
 build/frog.bin: build/frog.elf
 	objcopy -O binary $< $@
 
-run: build/frog.bin
-	$(QEMU) -kernel $< -m $(MEM)
+# Programmi utente: normali eseguibili Linux statici
+build/rootfs/bin/%: user/%.c
+	@mkdir -p $(dir $@)
+	gcc -static -O2 -o $@ $<
+	strip $@
 
-run-serial: build/frog.bin
-	$(QEMU) -kernel $< -m $(MEM) -nographic
+# la stessa ciao, ma static-pie (ELF ET_DYN): verifica il caricamento rilocato
+build/rootfs/bin/ciao-pie: user/ciao.c
+	@mkdir -p $(dir $@)
+	gcc -static-pie -O2 -o $@ $<
+	strip $@
 
-test: build/frog.bin
+build/rootfs/bin/%: user/%.asm
+	@mkdir -p $(dir $@) build/user
+	$(ASM) -f elf64 $< -o build/user/$*.o
+	$(LD) -o $@ build/user/$*.o
+
+$(INITRD): $(PROGS) tools/mkinitramfs.py
+	python3 tools/mkinitramfs.py build/rootfs $@
+
+run: all
+	$(QEMU) $(QFLAGS)
+
+run-serial: all
+	$(QEMU) $(QFLAGS) -nographic
+
+test: all
 	python3 tools/test.py
 
 clean:

@@ -125,16 +125,6 @@ long_mode_low:
     jmp rax
 
 ; ============================================================================
-section .rodata
-align 8
-gdt64:
-    dq 0
-    dq (1<<43) | (1<<44) | (1<<47) | (1<<53)        ; 0x08 codice kernel
-    dq (1<<41) | (1<<44) | (1<<47)                  ; 0x10 dati kernel
-gdt64_ptr:
-    dw $ - gdt64 - 1
-    dq gdt64
-
 section .bss
 align 16
 stack_bottom:   resb 16384
@@ -147,18 +137,15 @@ mb_magic:       dq 0
 
 ; ----------------------------------------------------------------------------
 section .text
-extern console_init, mem_init, idt_init, kbd_init, shell_main
+extern cpu_init, console_init, mem_init, idt_init, kbd_init, syscall_init, shell_main
 
 higher_half:
     mov rsp, stack_top
-    lgdt [gdt64_ptr]            ; GDT nella metà alta: serve anche dopo l'unmap
-    mov ax, 0x10
-    mov ds, ax
-    mov es, ax
-    mov ss, ax
-    xor eax, eax
-    mov fs, ax
-    mov gs, ax
+    push rdi
+    push rsi
+    call cpu_init               ; GDT definitiva (nella meta' alta), TSS, SSE, syscall
+    pop rsi
+    pop rdi
 
     mov rax, HHDM
     mov edi, edi
@@ -175,6 +162,7 @@ higher_half:
     call console_init
     call idt_init               ; prima le eccezioni: un errore dopo e' leggibile
     call mem_init
+    call syscall_init
     call kbd_init
     sti
     call shell_main

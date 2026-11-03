@@ -36,7 +36,11 @@ MAGIC_USED  equ 0x4445535547_4F5246     ; "FROGUSED"
 section .bss
 global mmap_table, mmap_count
 global pmm_total_frames, pmm_usable_frames, pmm_free_frames, pmm_reserved_frames
-global heap_in_use
+global heap_in_use, initrd_phys, initrd_size, kernel_cr3
+initrd_phys:        resq 1              ; primo modulo Multiboot (initramfs)
+initrd_size:        resq 1
+kernel_cr3:         resq 1              ; PML4 del kernel (fisico)
+bitmap_phys:        resq 1
 mmap_table:         resq 3 * MAX_MMAP   ; base, lunghezza, tipo
 mmap_count:         resq 1
 pmm_bitmap:         resq 1              ; indirizzo virtuale della bitmap
@@ -60,7 +64,7 @@ msg_nl:         db 10, 0
 
 ; ============================================================================
 section .text
-global mem_init, pmm_alloc, pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap, kmalloc, kfree
+global mem_init, pmm_alloc, pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap, vmm_lookup, kmalloc, kfree
 
 ; ----------------------------------------------------------------------------
 mem_init:
@@ -106,9 +110,36 @@ mem_init:
     jmp .entry
 .copied:
     mov [mmap_count], r14
-    mov qword [mb_info_ptr], 0  ; da qui in poi quella memoria non è più sua
 
-    ; --- 2. bitmap: subito dopo il kernel, tutta a 1 (= occupato) ------------
+    ; --- 1b. initramfs: il primo modulo. La bitmap andra' dopo di esso -------
+    mov rax, _kernel_end
+    mov rcx, KERNEL_VMA
+    sub rax, rcx
+    mov [bitmap_phys], rax
+    test dword [rbx], 1 << 3
+    jz .no_mods
+    cmp dword [rbx + 20], 0     ; mods_count
+    je .no_mods
+    mov eax, [rbx + 24]         ; mods_addr
+    mov rcx, HHDM
+    add rax, rcx
+    mov ecx, [rax]              ; mod_start
+    mov edx, [rax + 4]          ; mod_end
+    mov [initrd_phys], rcx
+    sub edx, ecx
+    mov [initrd_size], rdx
+    add rcx, rdx
+    add rcx, PAGE_SIZE - 1
+    and rcx, -PAGE_SIZE
+    cmp rcx, [bitmap_phys]
+    jbe .no_mods
+    mov [bitmap_phys], rcx
+.no_mods:
+    mov qword [mb_info_ptr], 0  ; da qui in poi quella memoria non è più sua
+    mov rax, cr3
+    mov [kernel_cr3], rax
+
+    ; --- 2. bitmap: dopo kernel e initramfs, tutta a 1 (= occupato) ----------
     mov rax, MAX_PHYS
     cmp r15, rax
     jbe .cap_ok
@@ -119,7 +150,8 @@ mem_init:
     lea rcx, [r15 + 63]
     shr rcx, 6
     mov [pmm_bitmap_qwords], rcx
-    mov rdi, _kernel_end
+    mov rdi, HHDM
+    add rdi, [bitmap_phys]
     mov [pmm_bitmap], rdi
     mov rax, -1
     rep stosq
@@ -141,12 +173,12 @@ mem_init:
     inc r14
     jmp .free_loop
 
-    ; --- 4. riserva [0, fine bitmap): primo MiB, kernel, bitmap --------------
+    ; --- 4. riserva [0, fine bitmap): primo MiB, kernel, initramfs, bitmap ---
 .reserve:
     mov rax, [pmm_free_frames]
     mov [pmm_reserved_frames], rax
     xor edi, edi
-    mov rsi, KERNEL_VMA
+    mov rsi, HHDM
     sub r13, rsi                ; fine della bitmap in fisico
     mov rsi, r13
     call pmm_range_used
@@ -405,6 +437,13 @@ hhdm_extend:
 
 ; ----------------------------------------------------------------------------
 heap_init:
+    ; PDPT dell'heap creato subito: ogni processo copia le voci 256-511 della
+    ; PML4 del kernel all'avvio, quindi devono esistere tutte gia' adesso.
+    call pmm_alloc_zero
+    or rax, PTE_P | PTE_W
+    mov rdx, [kernel_cr3]
+    mov rcx, HHDM
+    mov [rdx + rcx + ((HEAP_BASE >> 39) & 511) * 8], rax
     mov rax, HEAP_BASE
     mov [heap_brk], rax
     mov [heap_mapped], rax
@@ -621,6 +660,37 @@ vmm_unmap:
 .leaf:
     mov qword [r8], 0
     invlpg [rdi]
+    and rax, r9
+    ret
+.none:
+    xor eax, eax
+    ret
+
+; ----------------------------------------------------------------------------
+; vmm_lookup: rdi = virtuale -> rax = fisico della pagina da 4 KiB (0 se assente)
+vmm_lookup:
+    mov rdx, cr3
+    and rdx, ~0xFFF
+    mov ecx, 39
+    mov r9, PHYS_MASK
+.level:
+    mov rax, rdi
+    shr rax, cl
+    and eax, 511
+    mov r8, HHDM
+    add r8, rdx
+    mov rax, [r8 + rax*8]
+    test al, PTE_P
+    jz .none
+    cmp ecx, 12
+    je .leaf
+    test al, PTE_PS
+    jnz .none
+    mov rdx, rax
+    and rdx, r9
+    sub ecx, 9
+    jmp .level
+.leaf:
     and rax, r9
     ret
 .none:
