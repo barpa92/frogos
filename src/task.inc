@@ -41,11 +41,29 @@ T_CMDLEN    equ 3384
 T_PROCDIR   equ 3392        ; inode di /proc/<pid>
 T_CMDLINE   equ 3400        ; argv separati da NUL (128 byte), per /proc
 T_SCRATCH   equ 3528        ; copia dei buffer di lavoro mentre dorme sul disco
-T_SIZEOF    equ 3536
+; --- thread: un thread e' un task che condivide col suo capogruppo memoria,
+; file, cartella corrente e gestori dei segnali. Lo stato condiviso (da T_CR3
+; a T_SIGACT) vale solo nella struttura del capogruppo.
+T_LEADER    equ 3536        ; capogruppo (un processo normale: se stesso)
+T_TGID      equ 3544        ; pid del processo (quello di getpid)
+T_NTHREADS  equ 3552        ; (capogruppo) thread ancora vivi
+T_CTID      equ 3560        ; CLONE_CHILD_CLEARTID: azzerato e svegliato all'uscita
+T_DEADLINE  equ 3568        ; attesa a tempo: tick di scadenza (-1 scaduta, -2 svegliata)
+T_GEXIT     equ 3576        ; (capogruppo) 1 = tutto il processo sta uscendo
+T_GSTATUS   equ 3584        ; (capogruppo) stato di uscita del processo
+; --- credenziali del processo (nel capogruppo): reale, effettivo, salvato ---
+T_UID       equ 3600        ; dword
+T_EUID      equ 3604
+T_SUID      equ 3608
+T_GID       equ 3612
+T_EGID      equ 3616
+T_SGID      equ 3620
+T_SIZEOF    equ 3624
 
 TS_READY    equ 1
 TS_BLOCKED  equ 2
 TS_ZOMBIE   equ 3
+TS_DEAD     equ 4           ; thread finito (o capogruppo uscito prima degli altri)
 
 KSTACK_SIZE equ 16384
 

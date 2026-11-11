@@ -30,8 +30,8 @@ EINTR       equ 4
 
 ; ----------------------------------------------------------------------------
 section .bss nobits alloc noexec write align=16
+fx_clean:       resb 512            ; stato FPU/SSE pulito: per primo, allineato a 16
 task0:          resb T_SIZEOF
-fx_clean:       resb 512            ; stato FPU/SSE pulito per i processi nuovi
 global cur_task, task_list, cur_kstack_top, tty_fg_pgrp
 global kbd_chan, timer_chan, poll_chan
 cur_task:       resq 1
@@ -51,7 +51,12 @@ s_shell:    db "frog", 0
 
 ; ============================================================================
 section .text
-global sleep_disk
+global sleep_disk, sys_exit_thread, sys_futex, sys_set_tid_address, sys_gettid
+global sys_sched_yield, sys_sched_getaffinity, timer_deadlines
+extern boot_epoch, signal_pending
+ETIMEDOUT equ 110
+EAGAIN equ 11
+ENOSYS equ 38
 extern scratch_start, scratch_end
 global sched_init, schedule, sleep_on, wakeup, preempt, check_kill
 global do_exit, proc_exit, do_kill, tty_intr, kwait, task_new, task_link
@@ -73,6 +78,8 @@ sched_init:
     mov ecx, 5
     rep movsb
     mov rax, task0
+    mov [rax + T_LEADER], rax
+    mov qword [rax + T_NTHREADS], 1
     mov [task_list], rax
     mov [cur_task], rax
     mov rcx, kstack_top
@@ -94,9 +101,16 @@ sched_init:
     mov [%2], rax
 %endmacro
 
-save_globals:                   ; rdi = task
+save_globals:                   ; rdi = task: lo stato condiviso va al capogruppo
+    push rdi
+    mov rdi, [rdi + T_LEADER]
+    call .shared
+    pop rdi
+    mov rax, [proc_cr3]
+    mov [rdi + T_CR3], rax
+    ret
+.shared:
     SAVE T_CR3, proc_cr3
-    SAVE T_PID, proc_pid
     SAVE T_BRK_START, proc_brk_start
     SAVE T_BRK, proc_brk
     SAVE T_BRK_MAPPED, proc_brk_mapped
@@ -111,9 +125,16 @@ save_globals:                   ; rdi = task
     pop rdi
     ret
 
-load_globals:
+load_globals:                   ; rdi = task (non viene toccato)
+    mov rax, [rdi + T_TGID]
+    mov [proc_pid], rax
+    push rdi
+    mov rdi, [rdi + T_LEADER]
+    call .shared
+    pop rdi
+    ret
+.shared:
     LOAD T_CR3, proc_cr3
-    LOAD T_PID, proc_pid
     LOAD T_BRK_START, proc_brk_start
     LOAD T_BRK, proc_brk
     LOAD T_BRK_MAPPED, proc_brk_mapped
@@ -154,7 +175,7 @@ switch_to:
     mov rdi, rbx
     mov [cur_task], rdi
     call load_globals
-    mov rax, [rdi + T_CR3]
+    mov rax, [proc_cr3]         ; quello del capogruppo
     test rax, rax
     jnz .cr3
     mov rax, [kernel_cr3]
@@ -302,11 +323,74 @@ proc_exit:
     movzx edi, dil
     shl edi, 8
 
-; do_exit: edi = stato nel formato di wait4. Non ritorna.
+; do_exit: edi = stato nel formato di wait4. Muore tutto il processo: gli
+; altri thread ricevono un segnale fatale e usciranno da soli. Non ritorna.
 do_exit:
     cli
     mov rbx, [cur_task]
-    mov [rbx + T_STATUS], edi
+    mov r13, [rbx + T_LEADER]
+    cmp qword [r13 + T_GEXIT], 0
+    jne thread_exit
+    mov qword [r13 + T_GEXIT], 1
+    mov edi, edi
+    mov [r13 + T_GSTATUS], rdi
+    mov rax, [task_list]
+.others:
+    test rax, rax
+    jz thread_exit
+    cmp rax, rbx
+    je .next
+    cmp [rax + T_LEADER], r13
+    jne .next
+    cmp dword [rax + T_STATE], TS_DEAD
+    je .next
+    cmp qword [rax + T_KILL], 0
+    jne .wake
+    mov qword [rax + T_KILL], SIGKILL
+.wake:
+    cmp dword [rax + T_STATE], TS_BLOCKED
+    jne .next
+    mov dword [rax + T_STATE], TS_READY
+    mov qword [rax + T_WCHAN], 0
+.next:
+    mov rax, [rax + T_NEXT]
+    jmp .others
+
+; sys_exit_thread: exit(code) - finisce solo il thread che la chiama; se e'
+; l'ultimo, il suo codice diventa quello del processo
+sys_exit_thread:
+    cli
+    movzx edi, dil
+    shl edi, 8
+    mov rbx, [cur_task]
+    mov r13, [rbx + T_LEADER]
+    cmp qword [r13 + T_GEXIT], 0
+    jne thread_exit
+    mov [r13 + T_GSTATUS], rdi
+
+; thread_exit: rbx = task corrente, r13 = capogruppo. Non ritorna.
+thread_exit:
+    mov rdi, [rbx + T_CTID]     ; pthread_join aspetta su questo indirizzo
+    test rdi, rdi
+    jz .noctid
+    mov qword [rbx + T_CTID], 0
+    cmp qword [r13 + T_NTHREADS], 1
+    je .noctid                  ; ultimo thread: nessuno puo' aspettare
+    push rdi
+    push 0
+    mov rsi, rsp
+    mov edx, 4
+    call copy_to_user
+    pop rax
+    pop rdi
+    mov esi, 1
+    call futex_wake
+.noctid:
+    dec qword [r13 + T_NTHREADS]
+    jnz .dead                   ; restano altri thread: il processo continua
+    ; --- ultimo thread: il processo finisce ---
+    mov rax, [r13 + T_GSTATUS]
+    mov [r13 + T_STATUS], eax
     xor r12d, r12d              ; chiude tutti i file
 .fd:
     mov rdi, [fd_table + r12*8]
@@ -314,6 +398,7 @@ do_exit:
     jz .nfd
     mov qword [fd_table + r12*8], 0
     call file_put
+    cli
 .nfd:
     inc r12d
     cmp r12d, FD_MAX
@@ -324,6 +409,7 @@ do_exit:
     jz .nocwd
     dec qword [rdi + I_REFS]
     call inode_put
+    cli
 .nocwd:
     xor eax, eax
     xor edx, edx
@@ -334,7 +420,7 @@ do_exit:
 .orphans:
     test rax, rax
     jz .orph_done
-    cmp [rax + T_PARENT], rbx
+    cmp [rax + T_PARENT], r13
     jne .on
     mov rcx, task0
     mov [rax + T_PARENT], rcx
@@ -348,18 +434,310 @@ do_exit:
     mov rax, [rax + T_NEXT]
     jmp .orphans
 .orph_done:
-    mov dword [rbx + T_STATE], TS_ZOMBIE
-    mov rdi, [rbx + T_PARENT]
+    mov dword [rbx + T_STATE], TS_DEAD
+    mov dword [r13 + T_STATE], TS_ZOMBIE
+    mov rdi, [r13 + T_PARENT]
     mov esi, SIGCHLD            ; il padre viene avvisato, come su Linux
     call do_kill
-    mov rdi, [rbx + T_PARENT]
+    mov rdi, [r13 + T_PARENT]
     call wakeup                 ; il padre aspetta sul proprio indirizzo
     mov rdi, poll_chan
     call wakeup
-    call schedule               ; uno zombie non viene piu' scelto
+    jmp .gone
+.dead:
+    mov dword [rbx + T_STATE], TS_DEAD
+.gone:
+    call schedule               ; un task finito non viene piu' scelto
 .forever:
     hlt
     jmp .forever
+
+; reap_dead: libera i thread finiti (non i capigruppo: quelli li raccoglie
+; wait4 quando diventano zombie). Chi e' sulla CPU non viene toccato.
+reap_dead:
+    push rbx
+    push r12
+    pushfq
+    cli
+    lea r12, [task_list]
+.t:
+    mov rbx, [r12]
+    test rbx, rbx
+    jz .out
+    cmp dword [rbx + T_STATE], TS_DEAD
+    jne .keep
+    cmp [rbx + T_LEADER], rbx
+    je .keep
+    cmp rbx, [cur_task]
+    je .keep
+    mov rax, [rbx + T_NEXT]
+    mov [r12], rax
+    mov rdi, [rbx + T_KSTACK]
+    call kfree
+    mov rdi, [rbx + T_SCRATCH]
+    test rdi, rdi
+    jz .nos
+    call kfree
+.nos:
+    mov rdi, rbx
+    call kfree
+    jmp .t
+.keep:
+    mov r12, rbx                ; T_NEXT e' all'offset 0
+    jmp .t
+.out:
+    popfq
+    pop r12
+    pop rbx
+    ret
+
+; ============================================================================
+;  futex: le attese dei thread (mutex, condizioni, pthread_join)
+; ============================================================================
+; futex_wake: rdi = indirizzo utente, esi = quanti al massimo -> eax = svegliati
+; (solo thread dello stesso processo: i futex condivisi tra processi non ci sono)
+futex_wake:
+    xor eax, eax
+    mov rcx, [cur_task]
+    mov r8, [rcx + T_LEADER]
+    mov rcx, [task_list]
+.t:
+    test rcx, rcx
+    jz .out
+    cmp eax, esi
+    jae .out
+    cmp dword [rcx + T_STATE], TS_BLOCKED
+    jne .n
+    cmp [rcx + T_WCHAN], rdi
+    jne .n
+    cmp [rcx + T_LEADER], r8
+    jne .n
+    mov dword [rcx + T_STATE], TS_READY
+    mov qword [rcx + T_WCHAN], 0
+    mov qword [rcx + T_DEADLINE], -2
+    inc eax
+.n:
+    mov rcx, [rcx + T_NEXT]
+    jmp .t
+.out:
+    ret
+
+; timer_deadlines: a ogni tick, sveglia chi ha un'attesa a tempo scaduta
+timer_deadlines:
+    mov rdx, [ticks]
+    mov rax, [task_list]
+.t:
+    test rax, rax
+    jz .out
+    cmp dword [rax + T_STATE], TS_BLOCKED
+    jne .n
+    mov rcx, [rax + T_DEADLINE]
+    test rcx, rcx
+    jle .n
+    cmp rdx, rcx
+    jb .n
+    mov dword [rax + T_STATE], TS_READY
+    mov qword [rax + T_WCHAN], 0
+    mov qword [rax + T_DEADLINE], -1
+.n:
+    mov rax, [rax + T_NEXT]
+    jmp .t
+.out:
+    ret
+
+; futex(uaddr, op, val, timeout / val2, uaddr2, val3)
+sys_futex:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    mov r12d, edx
+    mov r13, rcx
+    mov r14, r8
+    mov r15d, esi
+    mov eax, esi
+    and eax, 0x7F               ; senza FUTEX_PRIVATE e FUTEX_CLOCK_REALTIME
+    cmp eax, 0
+    je .wait
+    cmp eax, 9                  ; WAIT_BITSET: scadenza assoluta
+    je .wait
+    cmp eax, 1
+    je .wake
+    cmp eax, 10
+    je .wake
+    cmp eax, 3
+    je .requeue
+    cmp eax, 4
+    je .cmp_requeue
+    mov rax, -ENOSYS
+    jmp .out
+.wake:
+    cli
+    mov rdi, rbx
+    mov esi, r12d
+    call futex_wake
+    sti
+    jmp .out
+.cmp_requeue:
+    sub rsp, 8
+    mov rdi, rsp
+    mov rsi, rbx
+    mov edx, 4
+    push r9
+    call copy_from_user
+    pop r9
+    pop rcx
+    test rax, rax
+    jnz .out
+    cmp ecx, r9d
+    mov rax, -EAGAIN
+    jne .out
+.requeue:                       ; sveglia val, sposta fino a val2 su uaddr2
+    cli
+    mov rdi, rbx
+    mov esi, r12d
+    call futex_wake
+    mov rcx, [cur_task]
+    mov r8, [rcx + T_LEADER]
+    mov rcx, [task_list]
+    xor edx, edx
+.rq:
+    test rcx, rcx
+    jz .rq_done
+    cmp rdx, r13
+    jae .rq_done
+    cmp dword [rcx + T_STATE], TS_BLOCKED
+    jne .rq_n
+    cmp [rcx + T_WCHAN], rbx
+    jne .rq_n
+    cmp [rcx + T_LEADER], r8
+    jne .rq_n
+    mov [rcx + T_WCHAN], r14
+    inc rdx
+.rq_n:
+    mov rcx, [rcx + T_NEXT]
+    jmp .rq
+.rq_done:
+    sti
+    add rax, rdx
+    jmp .out
+.wait:
+    xor r14d, r14d              ; scadenza in tick (0 = nessuna)
+    test r13, r13
+    jz .nolimit
+    sub rsp, 16
+    mov rdi, rsp
+    mov rsi, r13
+    mov edx, 16
+    call copy_from_user
+    pop rcx                     ; secondi
+    pop r8                      ; nanosecondi
+    test rax, rax
+    jnz .out
+    mov rax, r8
+    add rax, 9999999
+    xor edx, edx
+    mov r9d, 10000000
+    div r9
+    imul rcx, rcx, 100
+    add rax, rcx
+    mov r14, rax
+    mov eax, r15d
+    and eax, 0x7F
+    cmp eax, 9
+    je .absolute
+    add r14, [ticks]            ; FUTEX_WAIT: durata
+    jmp .limit
+.absolute:
+    test r15d, 256              ; FUTEX_CLOCK_REALTIME: dall'ora Unix ai tick
+    jz .limit
+    mov rax, [boot_epoch]
+    imul rax, rax, 100
+    sub r14, rax
+.limit:
+    mov rax, -ETIMEDOUT
+    cmp r14, 0
+    jle .out
+    cmp r14, [ticks]
+    jbe .out
+.nolimit:
+    call signal_pending
+    test rax, rax
+    mov rax, -EINTR
+    jnz .out
+    cli                         ; da qui nessun wake puo' andare perso
+    sub rsp, 8
+    mov rdi, rsp
+    mov rsi, rbx
+    mov edx, 4
+    call copy_from_user
+    pop rcx
+    test rax, rax
+    jnz .unlock
+    cmp ecx, r12d
+    mov rax, -EAGAIN
+    jne .unlock                 ; il valore e' gia' cambiato: non si dorme
+    mov rax, [cur_task]
+    mov [rax + T_DEADLINE], r14
+    mov rdi, rbx
+    call sleep_on
+    mov rcx, [cur_task]
+    mov rdx, [rcx + T_DEADLINE]
+    mov qword [rcx + T_DEADLINE], 0
+    xor eax, eax
+    cmp rdx, -2                 ; svegliato da FUTEX_WAKE
+    je .unlock
+    mov rax, -ETIMEDOUT
+    cmp rdx, -1
+    je .unlock
+    call signal_pending
+    test rax, rax
+    mov rax, -EINTR
+    jnz .unlock
+    xor eax, eax                ; risveglio spurio: chi chiama ricontrolla
+.unlock:
+    sti
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; set_tid_address(tidptr) / gettid() / sched_yield() / sched_getaffinity()
+sys_set_tid_address:
+    mov rax, [cur_task]
+    mov [rax + T_CTID], rdi
+    mov rax, [rax + T_PID]
+    ret
+sys_gettid:
+    mov rax, [cur_task]
+    mov rax, [rax + T_PID]
+    ret
+sys_sched_yield:
+    call schedule
+    xor eax, eax
+    ret
+sys_sched_getaffinity:          ; una CPU sola
+    cmp rsi, 8
+    jb .inval
+    push 1
+    mov rdi, rdx
+    mov rsi, rsp
+    mov edx, 8
+    call copy_to_user
+    add rsp, 8
+    test rax, rax
+    jnz .out
+    mov eax, 8
+.out:
+    ret
+.inval:
+    mov rax, -EINVAL
+    ret
 
 ; reap: rdi = task zombie -> eax = pid, edx = stato. Lo toglie dalla lista.
 reap:
@@ -556,9 +934,12 @@ do_kill:
     jz .out
     cmp esi, SIGKILL
     je .fatal
+    cmp dword [rdi + T_STATE], TS_DEAD
+    je .out
     mov eax, esi
     shl eax, 5
-    mov rax, [rdi + T_SIGACT + rax]
+    mov rcx, [rdi + T_LEADER]
+    mov rax, [rcx + T_SIGACT + rax]
     cmp rax, SIG_IGN
     je .out
     lea ecx, [esi - 1]          ; bloccato? resta in attesa (sigtimedwait, o
@@ -691,6 +1072,20 @@ sys_kill:
     pop rsi
     test rax, rax
     jz .srch
+    mov rcx, [cur_task]         ; root, oppure lo stesso utente
+    mov rcx, [rcx + T_LEADER]
+    mov edx, [rcx + T_EUID]
+    test edx, edx
+    jz .allowed
+    mov r8, [rax + T_LEADER]
+    cmp edx, [r8 + T_UID]
+    je .allowed
+    mov edx, [rcx + T_UID]
+    cmp edx, [r8 + T_UID]
+    je .allowed
+    mov rax, -EPERM
+    ret
+.allowed:
     mov rdi, rax
     call do_kill
 .done:
@@ -734,6 +1129,7 @@ sys_rt_sigaction:
     mov r12, rsi
     mov r13, rdx
     mov rax, [cur_task]
+    mov rax, [rax + T_LEADER]           ; i gestori sono del processo
     shl rbx, 5
     lea rbx, [rax + T_SIGACT + rbx]     ; la struttura di questo segnale
     test r13, r13
@@ -749,6 +1145,7 @@ sys_rt_sigaction:
     jz .ok
     mov eax, ebx                ; SIGKILL e SIGSTOP non si toccano
     mov rax, [cur_task]
+    mov rax, [rax + T_LEADER]
     lea rcx, [rax + T_SIGACT + SIGKILL * 32]
     cmp rbx, rcx
     je .inval_pop
@@ -777,6 +1174,7 @@ sys_rt_sigaction:
 ; sig_reset_on_exec: i gestori tornano a SIG_DFL, gli ignorati restano tali
 sig_reset_on_exec:
     mov rax, [cur_task]
+    mov rax, [rax + T_LEADER]
     lea rcx, [rax + T_SIGACT]
     mov edx, 64
 .s:
@@ -874,6 +1272,7 @@ sys_setsid:
 ; task_new: -> rax = task azzerato con stack del kernel e pid (0 se manca memoria)
 task_new:
     push rbx
+    call reap_dead              ; prima si liberano i thread finiti
     mov edi, T_SIZEOF
     call kmalloc
     test rax, rax
@@ -893,6 +1292,9 @@ task_new:
     mov rax, [next_pid]
     inc qword [next_pid]
     mov [rbx + T_PID], rax
+    mov [rbx + T_TGID], rax
+    mov [rbx + T_LEADER], rbx
+    mov qword [rbx + T_NTHREADS], 1
     mov rax, [ticks]
     mov [rbx + T_START], rax
     mov rax, rbx
@@ -910,6 +1312,7 @@ task_link:
     push rdi
     call proc_add_task          ; compare in /proc
     pop rdi
+task_link_thread:               ; un thread non ha una voce sua in /proc
     mov dword [rdi + T_STATE], TS_READY
     lea rcx, [task_list]
 .t:
@@ -962,7 +1365,16 @@ copy_table:
     add rax, rbx
     mov rdx, [rax + r14*8]
     test dl, 1
+    jnz .present
+    cmp r12d, 1                 ; pagina pigra mai usata: resta tale nel figlio
+    jne .next
+    test edx, 1 << 10
     jz .next
+    mov rcx, HHDM
+    add rcx, r13
+    mov [rcx + r14*8], rdx
+    jmp .next
+.present:
     push rdx
     cmp r12d, 1
     jne .down
@@ -1034,6 +1446,7 @@ CLONE_VM            equ 0x100
 CLONE_THREAD        equ 0x10000
 CLONE_SETTLS        equ 0x80000
 CLONE_PARENT_SETTID equ 0x100000
+CLONE_CHILD_CLEARTID equ 0x200000
 CLONE_CHILD_SETTID  equ 0x1000000
 
 sys_fork:
@@ -1044,8 +1457,6 @@ sys_vfork:                      ; vfork = fork (la memoria viene copiata)
     xor ecx, ecx
     xor r8d, r8d
 sys_clone:
-    test edi, CLONE_THREAD
-    jnz .inval
     ; rbx, rbp, r12-r15 contengono ancora i valori dell'utente (nessuno li
     ; ha toccati dall'istruzione syscall): li salviamo per il figlio
     push rbx
@@ -1071,9 +1482,32 @@ sys_clone:
     jz .nomem
     mov rbx, rax
     mov r12, [rbx + T_PID]
+    mov rax, [rsp]
+    and eax, CLONE_VM | CLONE_THREAD
+    cmp eax, CLONE_VM | CLONE_THREAD
+    jne .process
+    ; --- thread: stessa memoria, stessi file, stessi gestori del capogruppo.
+    ; (CLONE_VM senza CLONE_THREAD, cioe' vfork/posix_spawn, resta una copia) ---
+    mov rcx, [cur_task]
+    mov rcx, [rcx + T_LEADER]
+    mov [rbx + T_LEADER], rcx
+    mov rax, [rcx + T_TGID]
+    mov [rbx + T_TGID], rax
+    inc qword [rcx + T_NTHREADS]
+    mov rax, [proc_cr3]
+    mov [rbx + T_CR3], rax
+    jmp .inherit
+.process:
     mov rdi, rbx
     call save_globals           ; brk, mmap, cwd, umask, file descriptor...
-    mov [rbx + T_PID], r12      ; ...ma pid e cr3 sono quelli nuovi
+    mov rcx, [cur_task]         ; stesso utente del padre
+    mov rcx, [rcx + T_LEADER]
+    mov rax, [rcx + T_UID]
+    mov [rbx + T_UID], rax
+    mov rax, [rcx + T_UID + 8]
+    mov [rbx + T_UID + 8], rax
+    mov rax, [rcx + T_UID + 16]
+    mov [rbx + T_UID + 16], rax
     mov rdi, [proc_cr3]
     mov esi, 4
     call copy_table
@@ -1116,6 +1550,7 @@ sys_clone:
     lea rdi, [rbx + T_SIGACT]
     mov ecx, 64 * 32 / 8
     rep movsq
+.inherit:
     mov rcx, [cur_task]
     mov rax, [rcx + T_SIGMASK]  ; maschera ereditata, nessun segnale in coda
     mov [rbx + T_SIGMASK], rax
@@ -1196,13 +1631,21 @@ sys_clone:
     call copy_to_user
     mov cr3, r13
 .link:
+    test qword [rsp], CLONE_CHILD_CLEARTID
+    jz .noclear
+    mov rax, [rsp + 24]
+    mov [rbx + T_CTID], rax
+.noclear:
     mov rdi, rbx
+    cmp [rbx + T_LEADER], rbx
+    je .proc_link
+    call task_link_thread
+    jmp .linked
+.proc_link:
     call task_link
-    mov rax, r12                ; al padre: il pid del figlio
+.linked:
+    mov rax, r12                ; al padre: il pid (o il tid) del figlio
     jmp .out
-.inval:
-    mov rax, -EINVAL
-    ret
 .nomem_task:
     mov rdi, [rbx + T_KSTACK]
     call kfree

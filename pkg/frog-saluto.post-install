@@ -1,0 +1,3 @@
+#!/bin/sh
+echo "frog-saluto installato il $(date -u +%Y-%m-%d)" > /etc/frog-saluto.conf
+exit 0

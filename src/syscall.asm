@@ -18,8 +18,11 @@ extern putc, puts, put_dec, put_hex, getc
 extern pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap
 extern cur_kstack_top, uaccess_fixup, ticks, cur_task, timer_chan, tty_fg_pgrp
 extern do_exit, getc, kbd_avail, sleep_on, wakeup, signal_pending, signal_deliver, isr_return
+extern sys_exit_thread, sys_futex, sys_set_tid_address, sys_gettid, sys_sched_yield
+extern sys_sched_getaffinity
+PTE_LAZY    equ 1 << 10         ; pagina di mmap non ancora toccata (vedi lazy_fault)
 extern sys_sync, sys_mount, sys_umount2, sys_statfs, sys_fstatfs, ext2_shutdown
-extern inode_data, inode_data_done
+extern inode_data, inode_data_done, inode_pread
 extern sys_rt_sigprocmask, sys_rt_sigreturn, sys_rt_sigsuspend, sys_pause, sys_rt_sigtimedwait
 extern pmm_usable_frames, pmm_free_frames, task_list, nx_mask, vmm_pte, pmm_refs
 extern epoch_now, boot_epoch
@@ -27,6 +30,11 @@ extern proc_exit, proc_pid, proc_brk_start, proc_brk, proc_brk_mapped
 extern proc_mmap_next, rand64
 extern vfs_read, vfs_write, vfs_ioctl, vfs_mmap_file
 extern sys_open, sys_openat, sys_creat, sys_close, sys_lseek, sys_pread64, sys_pwrite64
+extern sys_statx
+extern sys_chown, sys_lchown, sys_fchown, sys_fchownat
+extern sys_getuid, sys_geteuid, sys_getgid, sys_getegid, sys_setuid, sys_setgid
+extern sys_setreuid, sys_setregid, sys_setresuid, sys_setresgid
+extern sys_getresuid, sys_getresgid, sys_setfsuid, sys_setfsgid
 extern sys_readv, sys_getdents64, sys_stat, sys_fstat, sys_lstat, sys_newfstatat
 extern sys_access, sys_faccessat, sys_readlink, sys_readlinkat
 extern sys_mkdir, sys_mkdirat, sys_rmdir, sys_unlink, sys_unlinkat
@@ -85,6 +93,28 @@ section .rodata
 align 8
 ; (numero, gestore) - riempie la tabella all'avvio. Tutto il resto: -ENOSYS.
 sys_list:
+    dq 113, sys_setreuid
+    dq 114, sys_setregid
+    dq 117, sys_setresuid
+    dq 118, sys_getresuid
+    dq 119, sys_setresgid
+    dq 120, sys_getresgid
+    dq 122, sys_setfsuid
+    dq 123, sys_setfsgid
+    dq 332, sys_statx
+    dq 188, sys_enotsup         ; setxattr, lsetxattr, fsetxattr
+    dq 189, sys_enotsup
+    dq 190, sys_enotsup
+    dq 191, sys_enodata         ; getxattr, lgetxattr, fgetxattr: nessun attributo
+    dq 192, sys_enodata
+    dq 193, sys_enodata
+    dq 194, sys_zero            ; listxattr...: lista vuota
+    dq 195, sys_zero
+    dq 196, sys_zero
+    dq 41, sys_eafnosupport     ; socket: la rete non c'e' ancora
+    dq 51, sys_enotsock         ; getsockname, getpeername
+    dq 52, sys_enotsock
+    dq 73, sys_zero             ; flock: un solo utente, niente contese
     dq 165, sys_mount
     dq 166, sys_umount2
     dq 137, sys_statfs
@@ -103,8 +133,8 @@ sys_list:
     dq 98, sys_getrusage
     dq 99, sys_sysinfo
     dq 100, sys_times
-    dq 105, sys_zero
-    dq 106, sys_zero
+    dq 105, sys_setuid
+    dq 106, sys_setgid
     dq 109, sys_setpgid
     dq 111, sys_getpgrp
     dq 112, sys_setsid
@@ -146,13 +176,16 @@ sys_list:
     dq 19, sys_readv
     dq 20, sys_writev
     dq 21, sys_access
-    dq 24, sys_zero
+    dq 24, sys_sched_yield
     dq 32, sys_dup
     dq 33, sys_dup2
     dq 35, sys_nanosleep
     dq 230, sys_clock_nanosleep
     dq 39, sys_getpid
-    dq 60, sys_exit
+    dq 60, sys_exit_thread
+    dq 202, sys_futex
+    dq 204, sys_sched_getaffinity
+    dq 28, sys_madvise
     dq 63, sys_uname
     dq 72, sys_fcntl
     dq 74, sys_sync
@@ -172,26 +205,26 @@ sys_list:
     dq 89, sys_readlink
     dq 90, sys_chmod
     dq 91, sys_fchmod
-    dq 92, sys_zero
-    dq 93, sys_zero
-    dq 94, sys_zero
+    dq 92, sys_chown
+    dq 93, sys_fchown
+    dq 94, sys_lchown
     dq 95, sys_umask
     dq 96, sys_gettimeofday
-    dq 102, sys_zero
-    dq 104, sys_zero
-    dq 107, sys_zero
-    dq 108, sys_zero
+    dq 102, sys_getuid
+    dq 104, sys_getgid
+    dq 107, sys_geteuid
+    dq 108, sys_getegid
     dq 110, sys_getppid
     dq 158, sys_arch_prctl
-    dq 186, sys_getpid
+    dq 186, sys_gettid
     dq 201, sys_time
     dq 217, sys_getdents64
-    dq 218, sys_getpid
+    dq 218, sys_set_tid_address
     dq 228, sys_clock_gettime
     dq 231, sys_exit
     dq 257, sys_openat
     dq 258, sys_mkdirat
-    dq 260, sys_zero
+    dq 260, sys_fchownat
     dq 262, sys_newfstatat
     dq 263, sys_unlinkat
     dq 264, sys_renameat
@@ -472,8 +505,8 @@ st_noret:   db ") = ?", 10, 0
 ; Linux perche' glibc e altri programmi la leggono come tale.
 uts_sys:    db "Frog", 0
 uts_node:   db "frog", 0
-uts_rel:    db "6.1.0-frog-0.11", 0
-uts_ver:    db "#11 Frog OS 0.11", 0
+uts_rel:    db "6.1.0-frog-0.12", 0
+uts_ver:    db "#12 Frog OS 0.12", 0
 uts_mach:   db "x86_64", 0
 uts_dom:    db "(none)", 0
 align 8
@@ -519,8 +552,8 @@ syscall_entry:
     push r9
     sti
     mov [cur_sysno], rax
-    cmp byte [strace_on], 0
-    je .call
+    cmp byte [strace_on], 1
+    jne .call
     cmp rax, 60                 ; exit non ritorna: strace la stampa prima
     je .pre
     cmp rax, 231
@@ -547,6 +580,17 @@ syscall_entry:
 .done:
     cmp byte [strace_on], 0
     je .ret
+    cmp byte [strace_on], 1
+    je .trace
+    cmp byte [strace_on], 3     ; "errsys" all'avvio: tutte quelle fallite
+    jne .only_nosys
+    cmp rax, -4095
+    jae .trace
+    jmp .ret
+.only_nosys:                    ; "nosys": solo le chiamate mancanti
+    cmp rax, -ENOSYS
+    jne .ret
+.trace:
     push rax
     lea rdi, [rsp + 8]
     mov rsi, rax
@@ -698,6 +742,18 @@ sys_enosys:
     ret
 sys_enoent:
     mov rax, -ENOENT
+    ret
+sys_enotsup:
+    mov rax, -95                ; EOPNOTSUPP
+    ret
+sys_enodata:
+    mov rax, -61                ; ENODATA
+    ret
+sys_eafnosupport:
+    mov rax, -97                ; EAFNOSUPPORT
+    ret
+sys_enotsock:
+    mov rax, -88                ; ENOTSOCK
     ret
 sys_zero:
     xor eax, eax
@@ -1104,6 +1160,17 @@ sys_mmap:
 .page:
     cmp r12, r13
     jae .ok
+    test r14, r14
+    jnz .eager
+    lea rdi, [rbx + r12]        ; memoria anonima: "pigra", il frame arriva
+    xor esi, esi                ; al primo accesso (lazy_fault)
+    mov edx, PTE_LAZY | PTE_W | PTE_U
+    call vmm_map
+    test rax, rax
+    jnz .undo
+    add r12, PAGE_SIZE
+    jmp .page
+.eager:
     call pmm_alloc_zero
     test rax, rax
     jz .undo
@@ -1127,21 +1194,12 @@ sys_mmap:
     jbe .n
     mov rcx, r13
 .n:
-    push rcx
-    mov rdi, r14
-    call inode_data             ; ext2: il contenuto letto dal disco
-    pop rcx
+    mov rdi, r14                ; solo il pezzo che serve: dalla RAM o, per
+    mov rsi, rbx                ; ext2, dalla buffer cache / dal disco
+    mov rdx, r15
+    call inode_pread
     cmp rax, -4095
     jae .undo
-    push rax
-    mov rdi, rbx
-    lea rsi, [rax + r15]
-    STAC
-    rep movsb
-    CLAC
-    pop rsi
-    mov rdi, r14
-    call inode_data_done
 .done:
     mov rdi, rbx                ; ora i permessi chiesti (PROT_*)
     mov rsi, r13
@@ -1214,7 +1272,22 @@ apply_prot:
     jz .next
     mov rcx, [rax]
     test cl, 1
+    jnz .have
+    test ecx, PTE_LAZY          ; pagina pigra: cambiano i permessi futuri
     jz .next
+    mov ecx, PTE_LAZY
+    test ebx, ebx
+    jz .store
+    or rcx, PTE_U
+    test ebx, 4
+    jnz .lw
+    or rcx, [nx_mask]
+.lw:
+    test ebx, 2
+    jz .store
+    or rcx, PTE_W
+    jmp .store
+.have:
     and rcx, ~(PTE_W | PTE_U | (1 << 9))
     mov rdx, [nx_mask]
     not rdx
@@ -1280,6 +1353,65 @@ sys_munmap:
     xor eax, eax
     pop r12
     pop rbx
+    ret
+.inval_pop:
+    pop r12
+    pop rbx
+.inval:
+    mov rax, -EINVAL
+    ret
+
+; madvise(addr, len, advice): con MADV_DONTNEED le pagine tornano "pigre"
+; (la memoria si libera subito; al prossimo accesso sono di nuovo zeri)
+sys_madvise:
+    cmp edx, 4                  ; MADV_DONTNEED
+    jne .ok
+    test rdi, PAGE_SIZE - 1
+    jnz .inval
+    push rbx
+    push r12
+    mov rbx, rdi
+    lea r12, [rsi + PAGE_SIZE - 1]
+    and r12, -PAGE_SIZE
+    mov rsi, r12
+    call user_range
+    jc .inval_pop
+    add r12, rbx
+.page:
+    cmp rbx, r12
+    jae .done
+    mov rdi, rbx
+    call vmm_pte
+    test rax, rax
+    jz .next
+    mov rcx, [rax]
+    test cl, 1
+    jz .next
+    test cl, PTE_U
+    jz .next
+    mov rdx, rcx                ; permessi che restano: W (anche se COW), U, NX
+    and edx, PTE_W | PTE_U
+    test ecx, 1 << 9
+    jz .nocow
+    or edx, PTE_W
+.nocow:
+    mov r8, rcx
+    and r8, [nx_mask]
+    or rdx, r8
+    or rdx, PTE_LAZY
+    mov [rax], rdx
+    invlpg [rbx]
+    mov rdi, 0x000FFFFFFFFFF000
+    and rdi, rcx
+    call pmm_free
+.next:
+    add rbx, PAGE_SIZE
+    jmp .page
+.done:
+    pop r12
+    pop rbx
+.ok:
+    xor eax, eax
     ret
 .inval_pop:
     pop r12

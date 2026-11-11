@@ -14,7 +14,7 @@ bits 64
 %include "task.inc"
 
 extern putc, puts, put_dec, put_dec_w, put_hex
-extern inode_data, inode_data_done, inode_put
+extern inode_data, inode_data_done, inode_put, inode_perm
 extern pmm_alloc_zero, pmm_free, vmm_map, vmm_lookup
 extern initrd_phys, initrd_size, kernel_cr3, tty_reset
 extern cur_task, cur_kstack_top, tty_fg_pgrp, fx_clean, child_entry
@@ -44,6 +44,8 @@ E2BIG       equ 7
 
 PT_LOAD     equ 1
 PT_PHDR     equ 6
+PT_INTERP   equ 3
+INTERP_BASE equ 0x00007EFFF0000000      ; qui va il linker dinamico (ld.so)
 
 ; ----------------------------------------------------------------------------
 section .bss
@@ -70,18 +72,30 @@ ex_platform:     resq 1
 ex_cr3:          resq 1         ; nuovo spazio in costruzione
 ex_saved_cr3:    resq 1
 ex_entry:        resq 1
+global ex_interp_data, ex_interp_size, ex_euid, ex_egid, ex_secure
+ex_euid:         resq 1         ; credenziali effettive dopo l'exec (bit setuid)
+ex_egid:         resq 1
+ex_secure:       resq 1
+ex_interp_data:  resq 1         ; linker dinamico da caricare (0 = nessuno):
+ex_interp_size:  resq 1         ; lo imposta chi chiama load_image
+ex_at_base:      resq 1
+ex_ientry:       resq 1
 ex_sp:           resq 1
 ex_brk:          resq 1         ; ex_brk_start: fine dei segmenti
 ex_cur:          resq 1         ; cursore in exec_strings
 ex_uargv:        resq MAX_ARGS
 ex_uenvp:        resq MAX_ARGS
-exec_argv:       resq MAX_ARGS  ; copie nel kernel per execve
+exec_argv:       resq MAX_ARGS + 4  ; copie nel kernel per execve
 exec_envp:       resq MAX_ARGS
 exec_strings:    resb STRINGS_MAX
 rng_state:       resq 1
 ex_cmdline:      resb 128       ; argv uniti da NUL, per /proc/<pid>/cmdline
 ex_cmdlen:       resq 1
 
+section .scratch nobits alloc noexec write align=16
+sb_script:  resb 1024           ; execve di uno script: il suo percorso,
+sb_line:    resb 256            ; la riga "#!interprete argomento"
+sb_arg:     resq 1
 section .rodata
 plat_str:   db "x86_64", 0
 env_path:   db "PATH=/bin:/sbin:/usr/bin:/usr/sbin", 0
@@ -329,44 +343,74 @@ load_image:
     mov [ex_brk], rax
 
     ; --- segmenti PT_LOAD ----------------------------------------------------
-    xor r13d, r13d
-.ph:
-    cmp r13, [ex_phnum]
-    jae .ph_done
-    mov rbx, [ex_data]
-    add rbx, [ex_phoff]
-    imul rax, r13, 56
-    add rbx, rax
-    mov eax, [rbx]
-    cmp eax, PT_PHDR
-    jne .not_phdr
-    mov rax, [rbx + 16]
-    add rax, rbp
-    mov [ex_phdr], rax
-    jmp .ph_next
-.not_phdr:
-    cmp eax, PT_LOAD
-    jne .ph_next
-    call load_segment
+    call load_phdrs
     test rax, rax
     jnz .fail
-    cmp qword [rbx + 8], 0              ; segmento che contiene l'header ELF:
-    jne .ph_next                        ; i program header stanno li'
-    cmp qword [ex_phdr], 0
-    jne .ph_next
-    mov rax, [rbx + 16]
-    add rax, rbp
-    add rax, [ex_phoff]
-    mov [ex_phdr], rax
-.ph_next:
-    inc r13
-    jmp .ph
 .ph_done:
     mov rax, [ex_brk]
     test rax, rax
     mov rax, -ENOEXEC
     jz .fail                            ; nessun segmento caricabile
     call protect_segments               ; W^X secondo i flag dei segmenti
+
+    ; --- linker dinamico (PT_INTERP): caricato a INTERP_BASE; si parte da lui,
+    ; che trova il programma con AT_PHDR/AT_ENTRY e carica le librerie ---------
+    mov qword [ex_at_base], 0
+    mov qword [ex_ientry], 0
+    mov rdi, [ex_interp_data]
+    test rdi, rdi
+    jz .no_interp
+    mov rax, -ENOEXEC
+    cmp qword [ex_interp_size], 64
+    jb .fail
+    cmp dword [rdi], 0x464C457F
+    jne .fail
+    cmp word [rdi + 16], 3              ; ET_DYN
+    jne .fail
+    cmp word [rdi + 54], 56
+    jne .fail
+    movzx ecx, word [rdi + 56]
+    mov rdx, [rdi + 32]
+    imul rax, rcx, 56
+    add rax, rdx
+    cmp rax, [ex_interp_size]
+    mov rax, -ENOEXEC
+    ja .fail
+    push qword [ex_data]
+    push qword [ex_size]
+    push qword [ex_phoff]
+    push qword [ex_phnum]
+    push qword [ex_brk]
+    push qword [ex_phdr]
+    push rbp
+    mov [ex_data], rdi
+    mov rax, [ex_interp_size]
+    mov [ex_size], rax
+    mov [ex_phoff], rdx
+    mov [ex_phnum], rcx
+    mov rbp, INTERP_BASE
+    mov [ex_bias], rbp
+    mov [ex_at_base], rbp
+    mov rax, [rdi + 24]
+    add rax, rbp
+    mov [ex_ientry], rax
+    call load_phdrs
+    test rax, rax
+    jnz .interp_done
+    call protect_segments
+    xor eax, eax
+.interp_done:
+    pop rbp
+    mov [ex_bias], rbp
+    pop qword [ex_phdr]
+    pop qword [ex_brk]
+    pop qword [ex_phnum]
+    pop qword [ex_phoff]
+    pop qword [ex_size]
+    pop qword [ex_data]
+    test rax, rax
+    jnz .fail
+.no_interp:
 
     ; --- stack ---------------------------------------------------------------
     mov r12, STACK_TOP - STACK_SIZE
@@ -482,21 +526,32 @@ load_image:
     AUX 4,  56                          ; AT_PHENT
     AUX 5,  [ex_phnum]                  ; AT_PHNUM
     AUX 6,  PAGE_SIZE                   ; AT_PAGESZ
-    AUX 7,  0                           ; AT_BASE: nessun interprete
+    AUX 7,  [ex_at_base]                ; AT_BASE: dove sta ld.so (0 = statico)
     AUX 8,  0                           ; AT_FLAGS
     AUX 9,  r8                          ; AT_ENTRY
-    AUX 11, 0                           ; AT_UID
-    AUX 12, 0                           ; AT_EUID
-    AUX 13, 0                           ; AT_GID
-    AUX 14, 0                           ; AT_EGID
+    mov rcx, [cur_task]
+    mov rcx, [rcx + T_LEADER]
+    mov r10d, [rcx + T_UID]
+    mov r11d, [rcx + T_GID]
+    mov edx, [ex_euid]
+    mov ecx, [ex_egid]
+    AUX 11, r10                         ; AT_UID
+    AUX 12, rdx                         ; AT_EUID
+    AUX 13, r11                         ; AT_GID
+    AUX 14, rcx                         ; AT_EGID
     AUX 15, [ex_platform]               ; AT_PLATFORM
     AUX 16, r9                          ; AT_HWCAP
     AUX 17, 100                         ; AT_CLKTCK
-    AUX 23, 0                           ; AT_SECURE
+    AUX 23, [ex_secure]                 ; AT_SECURE: programma setuid
     AUX 25, [ex_random]                 ; AT_RANDOM
     AUX 31, [ex_platform]               ; AT_EXECFN (nome non disponibile qui)
     AUX 0,  0                           ; AT_NULL
     pop r8
+    mov rax, [ex_ientry]                ; con un interprete si parte da lui
+    test rax, rax
+    jz .entry
+    mov r8, rax
+.entry:
     mov [ex_entry], r8
     mov [ex_sp], r15
     mov rax, [ex_saved_cr3]
@@ -526,6 +581,50 @@ load_image:
     pop r13
     pop r12
     pop rbp
+    pop rbx
+    ret
+
+; load_phdrs: carica i PT_LOAD dell'ELF in ex_data (ex_phoff, ex_phnum) con il
+; bias rbp; annota ex_phdr -> rax = 0 o -errno
+load_phdrs:
+    push rbx
+    push r13
+    xor r13d, r13d
+.ph:
+    cmp r13, [ex_phnum]
+    jae .ph_done
+    mov rbx, [ex_data]
+    add rbx, [ex_phoff]
+    imul rax, r13, 56
+    add rbx, rax
+    mov eax, [rbx]
+    cmp eax, PT_PHDR
+    jne .not_phdr
+    mov rax, [rbx + 16]
+    add rax, rbp
+    mov [ex_phdr], rax
+    jmp .ph_next
+.not_phdr:
+    cmp eax, PT_LOAD
+    jne .ph_next
+    call load_segment
+    test rax, rax
+    jnz .out
+    cmp qword [rbx + 8], 0              ; segmento che contiene l'header ELF:
+    jne .ph_next                        ; i program header stanno li'
+    cmp qword [ex_phdr], 0
+    jne .ph_next
+    mov rax, [rbx + 16]
+    add rax, rbp
+    add rax, [ex_phoff]
+    mov [ex_phdr], rax
+.ph_next:
+    inc r13
+    jmp .ph
+.ph_done:
+    xor eax, eax
+.out:
+    pop r13
     pop rbx
     ret
 
@@ -722,6 +821,10 @@ spawn:
     push rbx
     push r12
     push r13
+    xor eax, eax                ; lanciato dal kernel: root
+    mov [ex_euid], rax
+    mov [ex_egid], rax
+    mov [ex_secure], rax
     mov r13, rdx
     mov r8, env_list
     mov r9d, ENV_COUNT
@@ -880,6 +983,13 @@ sys_execve:
     push r13
     push r14
     push r15
+    push rbp
+    sub rsp, 40                         ; inode e contenuto di programma e ld.so
+    mov rbp, rsp
+    xor eax, eax
+    mov [rbp + 16], rax
+    mov [rbp + 24], rax
+    mov [rbp + 32], rax                 ; 1 = script con "#!"
     mov r12, rsi
     mov r13, rdx
     mov rsi, rdi
@@ -889,59 +999,209 @@ sys_execve:
     test rax, rax
     mov rax, -ENOENT
     jz .out
+    mov rsi, upath
+    mov rdi, sb_script
+.cp:
+    lodsb
+    stosb
+    test al, al
+    jnz .cp
+    ; prima si leggono i file (da un disco ext2 si puo' dormire), poi argv ed
+    ; envp nei buffer globali: da li' a load_image nessuno deve poterli toccare
     mov rdi, upath
-    mov rsi, [cwd_inode]
-    mov edx, NF_FOLLOW
-    call namei
+    call open_exec
     IFERR .out
-    mov rbx, rax
-    mov ecx, [rbx + I_MODE]
-    mov edx, ecx
-    and edx, S_IFMT
-    cmp edx, S_IFREG
-    jne .acces
-    test ecx, 0o111
-    jz .acces
-    ; prima il programma (da un disco ext2 si puo' dormire), poi argv ed envp
-    ; nei buffer globali: da qui a load_image nessuno deve poterli toccare
-    inc qword [rbx + I_REFS]            ; l'inode resta vivo mentre si legge
-    mov rdi, rbx
-    call inode_data
-    cmp rax, -4095
-    jae .drop
-    push rax                            ; contenuto del file
+    mov [rbp], rax
+    mov [rbp + 8], rdx
+    cmp qword [rax + I_SIZE], 2
+    jb .elf
+    cmp word [rdx], '#!'
+    jne .elf
+    ; --- script: "#!interprete [argomento]" -> si esegue l'interprete --------
+    mov rcx, [rax + I_SIZE]
+    cmp rcx, 255
+    jbe .ln
+    mov ecx, 255
+.ln:
+    lea rsi, [rdx + 2]
+    sub rcx, 2
+    mov rdi, sb_line
+.skip:
+    jrcxz .eol
+    mov al, [rsi]
+    cmp al, ' '
+    je .sk1
+    cmp al, 9
+    jne .word
+.sk1:
+    inc rsi
+    dec rcx
+    jmp .skip
+.word:
+    jrcxz .eol
+    lodsb
+    dec rcx
+    cmp al, 10
+    je .eol
+    stosb
+    jmp .word
+.eol:
+    mov byte [rdi], 0
+.trim:                                  ; via gli spazi in coda
+    cmp rdi, sb_line
+    je .trimmed
+    cmp byte [rdi - 1], ' '
+    ja .trimmed
+    dec rdi
+    mov byte [rdi], 0
+    jmp .trim
+.trimmed:
+    mov qword [sb_arg], 0
+    mov rsi, sb_line                    ; separa interprete e argomento
+.sp:
+    mov al, [rsi]
+    test al, al
+    jz .split_done
+    cmp al, ' '
+    je .cut
+    cmp al, 9
+    je .cut
+    inc rsi
+    jmp .sp
+.cut:
+    mov byte [rsi], 0
+    inc rsi
+.sp2:
+    cmp byte [rsi], ' '
+    je .sp3
+    cmp byte [rsi], 9
+    jne .arg
+.sp3:
+    inc rsi
+    jmp .sp2
+.arg:
+    cmp byte [rsi], 0
+    je .split_done
+    mov [sb_arg], rsi
+.split_done:
+    mov rdi, [rbp]
+    mov rsi, [rbp + 8]
+    call close_exec
+    mov qword [rbp], 0
+    mov rax, -ENOEXEC
+    cmp byte [sb_line], 0
+    je .out
+    mov qword [rbp + 32], 1
+    mov rdi, sb_line
+    call open_exec
+    IFERR .out
+    mov [rbp], rax
+    mov [rbp + 8], rdx
+.elf:
+    mov rdi, [rbp + 8]                  ; programma dinamico: serve il suo ld.so
+    mov rax, [rbp]
+    mov rsi, [rax + I_SIZE]
+    call find_interp
+    test rax, rax
+    jz .args
+    mov rdi, rax
+    call open_exec
+    IFERR .close
+    mov [rbp + 16], rax
+    mov [rbp + 24], rdx
+.args:
     mov rax, exec_strings
     mov [ex_cur], rax
-    mov rsi, r12
     mov rdi, exec_argv
+    cmp qword [rbp + 32], 0
+    je .user_argv
+    mov rsi, sb_line                    ; argv = interprete [arg] script argv[1..]
+    call .push_arg
+    mov rsi, [sb_arg]
+    test rsi, rsi
+    jz .noarg
+    call .push_arg
+.noarg:
+    mov rsi, sb_script
+    call .push_arg
+    test r12, r12
+    jz .user_argv
+    push rdi
+    sub rsp, 8
+    mov rdi, rsp
+    mov rsi, r12
+    mov edx, 8
+    call copy_from_user
+    pop rcx
+    pop rdi
+    test rax, rax
+    jnz .close
+    add r12, 8                          ; l'argv[0] dello script e' gia' sostituito
+    test rcx, rcx
+    jnz .user_argv
+    xor r12d, r12d
+.user_argv:
+    push rdi
+    mov rsi, r12
     call copy_vec
-    IFERR .loaded
-    mov r14, rax                        ; argc
+    pop rdi
+    IFERR .close
+    sub rdi, exec_argv
+    shr rdi, 3
+    lea r14, [rax + rdi]                ; argc
     mov rsi, r13
     mov rdi, exec_envp
     call copy_vec
-    IFERR .loaded
+    IFERR .close
     mov r15, rax                        ; envc
-    mov rdi, [rsp]
-    mov rsi, [rbx + I_SIZE]
+    mov rcx, [cur_task]                 ; setuid/setgid: l'utente effettivo
+    mov rcx, [rcx + T_LEADER]           ; diventa il proprietario del file
+    mov eax, [rcx + T_EUID]
+    mov edx, [rcx + T_EGID]
+    xor r8d, r8d
+    mov r9, [rbp]
+    cmp qword [rbp + 32], 0             ; (non per gli script)
+    jne .ids
+    test dword [r9 + I_MODE], 0o4000
+    jz .nosuid
+    mov eax, [r9 + I_UID]
+    mov r8d, 1
+.nosuid:
+    test dword [r9 + I_MODE], 0o2000
+    jz .ids
+    mov edx, [r9 + I_GID]
+    mov r8d, 1
+.ids:
+    mov [ex_euid], rax
+    mov [ex_egid], rdx
+    mov [ex_secure], r8
+    mov rax, [rbp + 24]
+    mov [ex_interp_data], rax
+    mov rax, [rbp + 16]
+    test rax, rax
+    jz .nointerp
+    mov rax, [rax + I_SIZE]
+.nointerp:
+    mov [ex_interp_size], rax
+    mov rdi, [rbp + 8]
+    mov rax, [rbp]
+    mov rsi, [rax + I_SIZE]
     mov rdx, exec_argv
     mov rcx, r14
     mov r8, exec_envp
     mov r9, r15
     call load_image
-.loaded:
-    pop rsi
+.close:
     push rax
-    mov rdi, rbx
-    call inode_data_done
-    pop rax
-.drop:
-    push rax
-    dec qword [rbx + I_REFS]
-    mov rdi, rbx
-    call inode_put
+    mov rdi, [rbp + 16]
+    mov rsi, [rbp + 24]
+    call close_exec
+    mov rdi, [rbp]
+    mov rsi, [rbp + 8]
+    call close_exec
     pop rax
     IFERR .out
+    mov rsp, rbp                        ; non si torna: lo stack e' da buttare
 
     ; --- punto di non ritorno: la vecchia immagine sparisce ---
     cli
@@ -949,6 +1209,8 @@ sys_execve:
     mov [proc_cr3], rax
     mov cr3, rax
     mov rcx, [cur_task]
+    mov [rcx + T_CR3], rax
+    mov rcx, [rcx + T_LEADER]
     mov [rcx + T_CR3], rax
     test rdi, rdi
     jz .freed
@@ -976,6 +1238,14 @@ sys_execve:
     cmp ebx, FD_MAX
     jne .cloexec
     call sig_reset_on_exec
+    mov rdi, [cur_task]
+    mov rdi, [rdi + T_LEADER]
+    mov eax, [ex_euid]
+    mov [rdi + T_EUID], eax
+    mov [rdi + T_SUID], eax
+    mov eax, [ex_egid]
+    mov [rdi + T_EGID], eax
+    mov [rdi + T_SGID], eax
     mov rdi, [cur_task]
     mov rax, [ex_cmdlen]
     mov [rdi + T_CMDLEN], rax
@@ -1014,14 +1284,123 @@ sys_execve:
     xor r14d, r14d
     xor r15d, r15d
     iretq
-.acces:
-    mov rax, -EACCES
 .out:
+    add rsp, 40
+    pop rbp
     pop r15
     pop r14
     pop r13
     pop r12
     pop rbx
+    ret
+; .push_arg: rsi = stringa -> copiata in exec_strings, puntatore in [rdi], rdi += 8
+.push_arg:
+    mov rcx, [ex_cur]
+    mov [rdi], rcx
+    add rdi, 8
+.pa:
+    lodsb
+    mov [rcx], al
+    inc rcx
+    test al, al
+    jnz .pa
+    mov [ex_cur], rcx
+    ret
+
+; open_exec: rdi = percorso (kernel) -> rax = inode di un file eseguibile, con
+; un riferimento in piu', rdx = il suo contenuto; oppure rax = -errno
+global open_exec, close_exec, find_interp
+open_exec:
+    push rbx
+    mov rsi, [cwd_inode]
+    mov edx, NF_FOLLOW
+    call namei
+    IFERR .out
+    mov rbx, rax
+    mov ecx, [rbx + I_MODE]
+    mov edx, ecx
+    and edx, S_IFMT
+    cmp edx, S_IFREG
+    mov rax, -EACCES
+    jne .out
+    test ecx, 0o111
+    jz .out
+    mov rdi, rbx                        ; e chi lo lancia deve poterlo eseguire
+    mov esi, 1
+    call inode_perm
+    IFERR .out
+    inc qword [rbx + I_REFS]            ; l'inode resta vivo mentre si legge
+    mov rdi, rbx
+    call inode_data
+    cmp rax, -4095
+    jb .ok
+    push rax
+    dec qword [rbx + I_REFS]
+    mov rdi, rbx
+    call inode_put
+    pop rax
+    jmp .out
+.ok:
+    mov rdx, rax
+    mov rax, rbx
+.out:
+    pop rbx
+    ret
+
+; close_exec: rdi = inode (o 0), rsi = contenuto restituito da open_exec
+close_exec:
+    test rdi, rdi
+    jz .out
+    push rbx
+    mov rbx, rdi
+    call inode_data_done
+    dec qword [rbx + I_REFS]
+    mov rdi, rbx
+    call inode_put
+    pop rbx
+.out:
+    ret
+
+; find_interp: rdi = ELF, rsi = dimensione -> rax = percorso del linker
+; dinamico chiesto da PT_INTERP (dentro l'ELF, con il NUL) o 0
+find_interp:
+    xor eax, eax
+    cmp rsi, 64
+    jb .out
+    cmp dword [rdi], 0x464C457F
+    jne .out
+    cmp word [rdi + 54], 56
+    jne .out
+    movzx ecx, word [rdi + 56]
+    mov rdx, [rdi + 32]
+    imul r8, rcx, 56
+    add r8, rdx
+    jc .out
+    cmp r8, rsi
+    ja .out
+    add rdx, rdi
+.ph:
+    test ecx, ecx
+    jz .out
+    cmp dword [rdx], PT_INTERP
+    je .found
+    add rdx, 56
+    dec ecx
+    jmp .ph
+.found:
+    mov r8, [rdx + 8]                   ; offset
+    mov r9, [rdx + 32]                  ; lunghezza, NUL compreso
+    test r9, r9
+    jz .out
+    cmp r9, 1024
+    ja .out
+    lea rcx, [r8 + r9]
+    cmp rcx, rsi
+    ja .out
+    cmp byte [rdi + rcx - 1], 0
+    jne .out
+    lea rax, [rdi + r8]
+.out:
     ret
 
 ; ----------------------------------------------------------------------------

@@ -182,7 +182,7 @@ def main():
 
     cmd(vm, "help", "crash")
     cmd(vm, "echo ciao rana", "ciao rana")
-    cmd(vm, "uname -a", "6.1.0-frog-0.11")
+    cmd(vm, "uname -a", "6.1.0-frog-0.12")
     cmd(vm, "mem", "RAM utilizzabile: 127 MiB")
     heap_boot = heap_used(vm)              # l'albero del filesystem vive nell'heap
     cmd(vm, "memtest", "memtest: OK", 30)
@@ -668,6 +668,54 @@ def main():
         vm.kill()
         for d in disks:
             os.remove(d)
+
+    # --- Alpine Linux: programmi dinamici, thread, pacchetti, utenti ---
+    if os.path.exists("build/alpine.img"):
+        print("\n--- Alpine Linux sul kernel Frog ---")
+        shutil.copy("build/alpine.img", "build/test-alpine.img")
+
+        def ash(vm, cmd, t=60):
+            vm.send(cmd)
+            out, _ = vm.read_until(":~# ", t)
+            return out.replace("\r\n", "\n")
+
+        vm = VM(append="root=/dev/vda", disks=["build/test-alpine.img"])
+        out, _ = vm.read_until(":~# ", 40)
+        check("avvio di Alpine", "Alpine Linux v3" in out and "sul kernel Frog" in out,
+              "-> init e sh sono il BusyBox dinamico di Alpine (musl + ld-musl)")
+        out = ash(vm, "cat /etc/alpine-release; apk --version; apk info | wc -l")
+        check("programmi dinamici di Alpine", "apk-tools 2." in out and "\n16\n" in out,
+              "-> apk con libapk, libcrypto, libssl e zlib; 16 pacchetti installati")
+        out = ash(vm, "apk add --allow-untrusted /root/frog-saluto-1.0-r0.apk 2>&1 | tail -2; "
+                      "saluto; cat /etc/frog-saluto.conf")
+        ok1 = "Cra cra!" in out and "frog-saluto installato il" in out and "17 packages" in out
+        out = ash(vm, "apk del frog-saluto 2>&1 | tail -1; saluto; ls /usr/share/frog")
+        check("apk add / apk del", ok1 and "16 packages" in out and "saluto: not found" in out,
+              "-> pacchetto .apk installato (con script post-install) e poi rimosso")
+        linux = subprocess.run(["build/dyn/threads-dyn"], capture_output=True, text=True,
+                               timeout=20).stdout
+        out = ash(vm, "/opt/host/bin/threads-dyn")
+        frog = out[out.index("processo e thread"):out.rindex("fine") + 5] if "fine" in out else out
+        check("thread POSIX (glibc, dinamico)", frog.strip() == linux.strip(),
+              "-> mutex, condizioni, join, TLS, attese a tempo: output identico a Linux")
+        out = ash(vm, "/opt/host/bin/bash -c 'a=(x y z); echo bash ${BASH_VERSION%%.*} ${#a[@]} $((6*7))'; "
+                      "/opt/host/bin/perl -e 'printf \"perl %.3f %s\\n\", sqrt(2), join \"\", sort qw(c a b)' 2>/dev/null")
+        check("bash e perl del PC (glibc)", "bash 5 3 42" in out and "perl 1.414 abc" in out,
+              "-> binari di Ubuntu con ld-linux e libc.so.6, non ricompilati")
+        out = ash(vm, "adduser -D rana; su rana -c 'id -un; touch /etc/x; cat /etc/shadow; "
+                      "echo mio > /tmp/r; stat -c %U /tmp/r'")
+        check("utenti e permessi", "rana\n" in out and out.count("Permission denied") == 2
+              and out.strip().endswith("rana\nfrog:~#"),
+              "-> adduser, su, setuid; un utente normale non tocca /etc")
+        vm.send("poweroff")
+        for _ in range(150):
+            if vm.p.poll() is not None:
+                break
+            time.sleep(0.1)
+        vm.kill()
+        rc = subprocess.run(["e2fsck", "-fn", "build/test-alpine.img"], capture_output=True)
+        check("disco di Alpine coerente", rc.returncode == 0, "-> e2fsck -fn pulito dopo poweroff")
+        os.remove("build/test-alpine.img")
 
     # --- spegnimento ---
     vm = VM()

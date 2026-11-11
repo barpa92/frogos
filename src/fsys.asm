@@ -12,7 +12,8 @@ extern pipe_read, pipe_write, proc_generate, blkdev_read, blkdev_write
 extern namei, now_sec, strlen, is_dot, inode_new, inode_put, dir_lookup, dir_add
 extern dir_remove, file_new, file_put, fd_get, fd_alloc, at_start, get_user_path
 extern lookup_parent, resolve_path, file_reserve, set_cwd, build_path
-extern kmalloc, kfree, dir_ready
+extern kmalloc, kfree, dir_ready, inode_perm, inode_owner, sticky_check, cur_task
+%include "task.inc"
 extern ext2_read, ext2_write, ext2_truncate, ext2_dirty, ext2_check_rm, ext2_check_link
 extern ext2_check_write
 extern cwd_inode, root_inode, fd_table, fd_cloexec, umask_val
@@ -21,12 +22,14 @@ extern upath, upath2, statbuf, zero_buf, cwd_buf
 section .bss
 section .scratch nobits alloc noexec write align=16
 name_save:  resb 256
+statxbuf:   resb 256
 dent:       resb 288                ; un record linux_dirent64 in costruzione
 section .bss
 
 section .text
 global vfs_read, vfs_write, vfs_ioctl, vfs_mmap_file
 global sys_open, sys_openat, sys_creat, sys_close, sys_lseek, sys_pread64, sys_pwrite64
+global sys_statx
 global sys_readv, sys_getdents64, sys_stat, sys_fstat, sys_lstat, sys_newfstatat
 global sys_access, sys_faccessat, sys_readlink, sys_readlinkat
 global sys_mkdir, sys_mkdirat, sys_rmdir, sys_unlink, sys_unlinkat
@@ -105,6 +108,11 @@ sys_openat:
     IFERR .out
     jmp .have
 .create:
+    mov rdi, rbx                ; creare: serve scrivere nella cartella
+    mov esi, 3
+    call inode_perm
+    IFERR .out
+    bts r12, 62                 ; chi crea il file lo apre come vuole
     mov edi, r13d
     and edi, 0o7777
     mov rax, [umask_val]
@@ -144,6 +152,29 @@ sys_openat:
     TYPE ecx, rbx
     cmp ecx, S_IFLNK
     je .eloop                   ; O_NOFOLLOW su un link
+    bt r12, 62
+    jc .allowed
+    test r12d, 0x200000         ; O_PATH: solo il nome
+    jnz .allowed
+    mov edx, r12d               ; permessi: lettura e/o scrittura
+    and edx, O_ACCMODE
+    mov esi, 4
+    test edx, edx
+    jz .mask
+    mov esi, 2
+    cmp edx, O_WRONLY
+    je .mask
+    mov esi, 6
+.mask:
+    test r12d, O_TRUNC
+    jz .perm
+    or esi, 2
+.perm:
+    mov rdi, rbx
+    call inode_perm
+    IFERR .out
+    TYPE ecx, rbx
+.allowed:
     mov edx, r12d
     and edx, O_ACCMODE
     cmp ecx, S_IFDIR
@@ -721,6 +752,10 @@ fill_stat:
     mov [statbuf + 72], rax                 ; atime
     mov [statbuf + 88], rax                 ; mtime
     mov [statbuf + 104], rax                ; ctime
+    mov eax, [rdi + I_UID]
+    mov [statbuf + 28], eax                 ; st_uid
+    mov eax, [rdi + I_GID]
+    mov [statbuf + 32], eax                 ; st_gid
     cmp qword [rdi + I_EINO], 0
     je .done
     mov rax, [rdi + I_EMNT]                 ; ext2: st_dev = /dev/vdX (254:16*X)
@@ -765,6 +800,9 @@ stat_path:
 
 ; newfstatat(dirfd, path, buf, flags)
 sys_newfstatat:
+    push r15
+    xor r15d, r15d
+fstatat_common:
     push rbx
     push r12
     push r13
@@ -800,11 +838,78 @@ sys_newfstatat:
 .stat:
     mov rdi, rax
     mov rsi, r13
+    test r15d, r15d
+    jnz .statx
     call stat_out
+    jmp .out
+.statx:
+    call statx_out
 .out:
     pop r14
     pop r13
     pop r12
+    pop rbx
+    pop r15
+    ret
+
+; statx(dirfd, path, flags, mask, buf): come newfstatat, nel formato nuovo (glibc)
+sys_statx:
+    mov ecx, edx
+    mov rdx, r8
+    push r15
+    mov r15d, 1
+    jmp fstatat_common
+
+; statx_out: rdi = inode, rsi = buffer utente (struct statx, 256 byte)
+statx_out:
+    push rbx
+    mov rbx, rsi
+    call fill_stat
+    mov rdi, statxbuf
+    xor eax, eax
+    mov ecx, 256 / 8
+    rep stosq
+    mov dword [statxbuf + 0], 0x7FF         ; stx_mask: STATX_BASIC_STATS
+    mov rax, [statbuf + 56]
+    mov [statxbuf + 4], eax                 ; blksize
+    mov rax, [statbuf + 16]
+    mov [statxbuf + 16], eax                ; nlink
+    mov eax, [statbuf + 28]
+    mov [statxbuf + 20], eax                ; uid
+    mov eax, [statbuf + 32]
+    mov [statxbuf + 24], eax                ; gid
+    mov eax, [statbuf + 24]
+    mov [statxbuf + 28], ax                 ; mode
+    mov rax, [statbuf + 8]
+    mov [statxbuf + 32], rax                ; ino
+    mov rax, [statbuf + 48]
+    mov [statxbuf + 40], rax                ; size
+    mov rax, [statbuf + 64]
+    mov [statxbuf + 48], rax                ; blocks
+    mov rax, [statbuf + 72]
+    mov [statxbuf + 64], rax                ; atime
+    mov rax, [statbuf + 104]
+    mov [statxbuf + 96], rax                ; ctime
+    mov rax, [statbuf + 88]
+    mov [statxbuf + 112], rax               ; mtime
+    mov rax, [statbuf + 40]                 ; rdev -> major, minor
+    mov ecx, eax
+    shr ecx, 8
+    and ecx, 0xFFF
+    mov [statxbuf + 128], ecx
+    movzx ecx, al
+    mov [statxbuf + 132], ecx
+    mov rax, [statbuf + 0]                  ; dev
+    mov ecx, eax
+    shr ecx, 8
+    and ecx, 0xFFF
+    mov [statxbuf + 136], ecx
+    movzx ecx, al
+    mov [statxbuf + 140], ecx
+    mov rdi, rbx
+    mov rsi, statxbuf
+    mov edx, 256
+    call copy_to_user
     pop rbx
     ret
 
@@ -820,6 +925,18 @@ sys_faccessat:
     mov rcx, upath
     call resolve_path
     IFERR .out
+    push rax
+    mov rdi, rax
+    mov esi, ebx
+    and esi, 7
+    call inode_perm             ; R_OK, W_OK, X_OK con le regole dei permessi
+    mov rcx, rax
+    pop rax
+    test rcx, rcx
+    jz .root_x
+    mov rax, rcx
+    jmp .out
+.root_x:
     test ebx, 1                 ; X_OK: serve almeno un bit di esecuzione
     jz .ok
     TYPE ecx, rax
@@ -901,6 +1018,10 @@ parent_new:
     call dir_lookup
     test rax, rax
     jnz .exist
+    mov rdi, rbx                ; creare un nome: scrivere nella cartella
+    mov esi, 3
+    call inode_perm
+    IFERR .out
     mov rax, rbx
     mov rdx, r12
     mov rcx, r13
@@ -1116,6 +1237,21 @@ sys_unlinkat:
     jz .noent
     mov r12, rcx                ; voce
     push rax
+    mov rdi, rbx                ; togliere un nome: scrivere nella cartella
+    mov esi, 3
+    call inode_perm
+    test rax, rax
+    jnz .perm_err
+    mov rdi, rbx
+    mov rsi, [rsp]
+    call sticky_check
+    test rax, rax
+    jz .perm_ok
+.perm_err:
+    add rsp, 8
+    jmp .out
+.perm_ok:
+    mov rax, [rsp]
     mov rdi, rbx
     mov rsi, rax
     call ext2_check_rm          ; sola lettura, punto di montaggio
@@ -1223,6 +1359,18 @@ sys_renameat2:
     mov rdx, rcx
     call is_dot
     jc .inval
+    mov rdi, rbx                ; permessi: scrivere in tutte e due le cartelle
+    mov esi, 3
+    call inode_perm
+    IFERR .out
+    mov rdi, r12
+    mov esi, 3
+    call inode_perm
+    IFERR .out
+    mov rdi, rbx
+    mov rsi, rbp
+    call sticky_check
+    IFERR .out
     mov rdi, rbx                ; ext2: stesso disco, scrivibile, non il mount
     mov rsi, rbp
     call ext2_check_rm
@@ -1358,11 +1506,16 @@ chdir_inode:
     cmp ecx, S_IFDIR
     jne .notdir
     mov rdi, rax
+    mov esi, 1
+    call inode_perm
+    test rax, rax
+    jnz .denied
     call set_cwd
     xor eax, eax
     ret
 .notdir:
     mov rax, -ENOTDIR
+.denied:
     ret
 
 sys_getcwd:                     ; getcwd(buf, size) -> lunghezza con NUL
@@ -1468,7 +1621,25 @@ sys_fcntl:
     je .getfl
     cmp esi, 4                  ; F_SETFL
     je .setfl
+    cmp esi, 5                  ; F_GETLK: nessun altro tiene un lock
+    je .getlk
+    cmp esi, 6                  ; F_SETLK
+    je .lk_ok
+    cmp esi, 7                  ; F_SETLKW
+    je .lk_ok
     jmp ret_einval
+.getlk:
+    sub rsp, 8
+    mov word [rsp], 2           ; l_type = F_UNLCK
+    mov rdi, rdx
+    mov rsi, rsp
+    mov edx, 2
+    call copy_to_user
+    add rsp, 8
+    ret
+.lk_ok:
+    xor eax, eax
+    ret
 .dupfd:
     cmp rdx, FD_MAX
     jae ret_einval
@@ -1566,6 +1737,9 @@ sys_truncate:                   ; truncate(path, length)
     call resolve_path
     IFERR .out
     mov rdi, rax
+    mov esi, 2
+    call inode_perm
+    IFERR .out
     mov rsi, rbx
     call do_truncate
 .out:
@@ -1608,6 +1782,12 @@ set_mode:
     push rax
     push rdx
     mov rdi, rax
+    call inode_owner            ; solo root o il proprietario
+    test rax, rax
+    jz .mine
+    add rsp, 16
+    ret
+.mine:
     call ext2_check_write
     mov rcx, rax
     pop rdx
@@ -1702,6 +1882,15 @@ sys_utimensat:
     IFERR .out
 .have:
     mov rbx, rax
+    mov rdi, rax                ; il proprietario, o chi puo' scriverci
+    call inode_owner
+    test rax, rax
+    jz .mine
+    mov rdi, rbx
+    mov esi, 2
+    call inode_perm
+    IFERR .out
+.mine:
     test r12, r12
     jz .now
     sub rsp, 32
@@ -1729,4 +1918,281 @@ sys_utimensat:
 .out:
     pop r12
     pop rbx
+    ret
+
+; ============================================================================
+;  Proprietari e credenziali
+; ============================================================================
+global sys_chown, sys_lchown, sys_fchown, sys_fchownat
+global sys_getuid, sys_geteuid, sys_getgid, sys_getegid, sys_setuid, sys_setgid
+global sys_setreuid, sys_setregid, sys_setresuid, sys_setresgid
+global sys_getresuid, sys_getresgid, sys_setfsuid, sys_setfsgid
+
+sys_chown:                      ; chown(path, uid, gid)
+    xor r8d, r8d
+    jmp chown_path
+sys_lchown:
+    mov r8d, AT_SYMLINK_NOFOLLOW
+chown_path:
+    mov ecx, edx
+    mov edx, esi
+    mov rsi, rdi
+    mov edi, AT_FDCWD
+    jmp chownat
+sys_fchownat:                   ; fchownat(dirfd, path, uid, gid, flags)
+chownat:
+    push rbx
+    push r12
+    push r13
+    mov r12d, edx
+    mov r13d, ecx
+    mov ebx, r8d
+    push rdi
+    push rsi
+    mov rdi, upath
+    call get_user_path
+    pop rsi
+    pop rdi
+    IFERR .out
+    test rax, rax
+    jnz .path
+    test ebx, AT_EMPTY_PATH
+    mov rax, -ENOENT
+    jz .out
+    call at_start
+    IFERR .out
+    jmp .have
+.path:
+    mov edx, NF_FOLLOW
+    test ebx, AT_SYMLINK_NOFOLLOW
+    jz .r
+    xor edx, edx
+.r:
+    mov rcx, upath
+    call resolve_path
+    IFERR .out
+.have:
+    mov edx, r12d
+    mov ecx, r13d
+    call set_owner
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+sys_fchown:                     ; fchown(fd, uid, gid)
+    call fd_get
+    test rax, rax
+    jz ret_ebadf
+    mov rax, [rax + F_INODE]
+    mov ecx, edx
+    mov edx, esi
+
+; set_owner: rax = inode, edx = uid, ecx = gid (-1 = non cambiare). Solo root
+; (il proprietario puo' solo "confermare" quello che c'e' gia').
+set_owner:
+    push rbx
+    mov rbx, rax
+    mov r8, [cur_task]
+    mov r8, [r8 + T_LEADER]
+    cmp dword [r8 + T_EUID], 0
+    je .root
+    mov rax, -EPERM
+    mov r9d, [r8 + T_EUID]
+    cmp r9d, [rbx + I_UID]
+    jne .out
+    cmp edx, -1
+    je .g
+    cmp edx, [rbx + I_UID]
+    jne .out
+.g:
+    cmp ecx, -1
+    je .root
+    cmp ecx, [r8 + T_EGID]
+    jne .out
+.root:
+    push rdx
+    push rcx
+    mov rdi, rbx
+    call ext2_check_write
+    pop rcx
+    pop rdx
+    IFERR .out
+    cmp edx, -1
+    je .gid
+    mov [rbx + I_UID], edx
+.gid:
+    cmp ecx, -1
+    je .write
+    mov [rbx + I_GID], ecx
+.write:
+    mov rdi, rbx
+    call ext2_dirty
+.out:
+    pop rbx
+    ret
+
+%macro CRED 0                   ; rcx = credenziali del processo
+    mov rcx, [cur_task]
+    mov rcx, [rcx + T_LEADER]
+%endmacro
+
+sys_getuid:
+    CRED
+    mov eax, [rcx + T_UID]
+    ret
+sys_geteuid:
+    CRED
+    mov eax, [rcx + T_EUID]
+    ret
+sys_getgid:
+    CRED
+    mov eax, [rcx + T_GID]
+    ret
+sys_getegid:
+    CRED
+    mov eax, [rcx + T_EGID]
+    ret
+
+; cred_ok: edi = id voluto, r8 = base dei tre id (reale, effettivo, salvato)
+; -> ZF = 1 se un processo non root puo' prenderlo (e' uno dei suoi tre)
+cred_ok:
+    cmp edi, [r8]
+    je .y
+    cmp edi, [r8 + 4]
+    je .y
+    cmp edi, [r8 + 8]
+.y:
+    ret
+
+sys_setuid:                     ; root: tutti e tre; altrimenti solo l'effettivo
+    CRED
+    lea r8, [rcx + T_UID]
+    jmp set_id
+sys_setgid:
+    CRED
+    lea r8, [rcx + T_GID]
+set_id:
+    cmp dword [rcx + T_EUID], 0
+    jne .user
+    mov [r8], edi
+    mov [r8 + 4], edi
+    mov [r8 + 8], edi
+    xor eax, eax
+    ret
+.user:
+    call cred_ok
+    jne eperm
+    mov [r8 + 4], edi
+    xor eax, eax
+    ret
+eperm:
+    mov rax, -EPERM
+    ret
+
+sys_setreuid:                   ; setreuid(r, e)
+    mov edx, -1
+    jmp sys_setresuid
+sys_setregid:
+    mov edx, -1
+    jmp sys_setresgid
+sys_setresuid:                  ; setresuid(r, e, s): -1 = lascia com'e'
+    CRED
+    lea r8, [rcx + T_UID]
+    jmp set_res
+sys_setresgid:
+    CRED
+    lea r8, [rcx + T_GID]
+set_res:
+    mov r9d, [rcx + T_EUID]     ; root puo' tutto
+    push rdi
+    cmp edi, -1
+    je .e
+    test r9d, r9d
+    jz .e
+    call cred_ok
+    jne .deny
+.e:
+    cmp esi, -1
+    je .s
+    test r9d, r9d
+    jz .s
+    mov edi, esi
+    call cred_ok
+    jne .deny
+.s:
+    cmp edx, -1
+    je .apply
+    test r9d, r9d
+    jz .apply
+    mov edi, edx
+    call cred_ok
+    jne .deny
+.apply:
+    pop rdi
+    cmp edi, -1
+    je .ae
+    mov [r8], edi
+.ae:
+    cmp esi, -1
+    je .as
+    mov [r8 + 4], esi
+.as:
+    cmp edx, -1
+    je .done
+    mov [r8 + 8], edx
+.done:
+    xor eax, eax
+    ret
+.deny:
+    pop rdi
+    jmp eperm
+
+sys_getresuid:                  ; getresuid(&r, &e, &s)
+    CRED
+    lea r8, [rcx + T_UID]
+    jmp get_res
+sys_getresgid:
+    CRED
+    lea r8, [rcx + T_GID]
+get_res:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov rbx, r8
+    mov r12, rdi
+    mov r13, rsi
+    mov r14, rdx
+    mov rdi, r12
+    mov rsi, rbx
+    mov edx, 4
+    call copy_to_user
+    test rax, rax
+    jnz .out
+    mov rdi, r13
+    lea rsi, [rbx + 4]
+    mov edx, 4
+    call copy_to_user
+    test rax, rax
+    jnz .out
+    mov rdi, r14
+    lea rsi, [rbx + 8]
+    mov edx, 4
+    call copy_to_user
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+sys_setfsuid:                   ; restituisce il valore di prima; fsuid = euid
+    CRED
+    mov eax, [rcx + T_EUID]
+    ret
+sys_setfsgid:
+    CRED
+    mov eax, [rcx + T_EGID]
     ret

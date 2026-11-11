@@ -13,6 +13,7 @@ Kernel Unix-like per x86-64 scritto in NASM, con obiettivo di compatibilità bin
     make run-serial     # avvia in QEMU nel terminale (seriale)
     make run-disk       # avvia dal disco: radice ext2 su /dev/vda, dati su /dev/vdb
     make rootdisk       # ricrea da capo il disco di sistema (build/root.img)
+    make run-alpine     # Alpine Linux (programmi dinamici, apk) sul kernel Frog
     make test           # test automatici (128 MiB e 2 GiB)
     FROG_BIGMEM=1 make test   # anche 5 GiB: serve molta RAM sul PC
 
@@ -88,3 +89,34 @@ Dopo l'uso si possono controllare le immagini dal PC:
 
 Un filesystem creato con `mke2fs -t ext4` viene rifiutato con un messaggio:
 servono ext2 o ext3 senza estensioni (extent, 64 bit, flex_bg).
+
+## Alpine Linux e programmi dinamici
+`make run-alpine` avvia Frog con un disco che contiene il "minirootfs"
+ufficiale di Alpine Linux, senza ricompilare nulla: `init` e la shell sono il
+BusyBox dinamico di Alpine, caricato dal linker `ld-musl` con le sue librerie
+condivise. Il kernel offre quello che serve a una distribuzione:
+
+- linker dinamico (PT_INTERP), `mmap` di file a qualsiasi offset, librerie
+  condivise musl e glibc;
+- thread POSIX (clone con memoria condivisa, futex, TLS, attese a tempo);
+- utenti e permessi: proprietario e gruppo dei file, setuid, `adduser`, `su`;
+- il gestore di pacchetti `apk`:
+
+      apk add --allow-untrusted /root/frog-saluto-1.0-r0.apk
+      saluto
+      apk del frog-saluto
+
+  (il pacchetto di prova e' creato da `tools/mkapk.py` a partire da `pkg/`).
+
+Sotto `/opt/host/bin` ci sono alcuni programmi **glibc** copiati dal PC con le
+loro librerie (`tools/addhost.sh`): `bash`, `perl`, `ls` e `threads-dyn`
+(`user/threads.c`). Girano cosi' come sono:
+
+    /opt/host/bin/bash -c 'echo $BASH_VERSION'
+    /opt/host/bin/perl -e 'print sqrt(2), "\n"'
+    /opt/host/bin/threads-dyn
+
+Manca ancora la rete: `apk` non puo' scaricare dai repository, quindi i
+pacchetti vanno messi sul disco (in `build/alpine-extra/` prima di `make
+alpine`). Il disco si crea la prima volta con `git clone` del repository
+ufficiale `alpinelinux/docker-alpine`.

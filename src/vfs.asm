@@ -78,7 +78,11 @@ e_other:    db "errore", 10, 0
 section .text
 global vfs_init, namei, now_sec, strlen, is_dot, mknode_path
 global inode_new, inode_put, dir_lookup, dir_add, dir_remove, dir_link_mem, dir_ready
-global inode_data, inode_data_done
+global inode_data, inode_data_done, inode_pread, inode_perm, inode_owner, sticky_check
+extern cur_task
+%include "task.inc"
+extern copy_to_user
+extern ext2_pread
 extern ext2_load_dir, ext2_link, ext2_unlink, ext2_evict, ext2_slurp
 global file_new, file_put, fd_get, fd_alloc, at_start
 global get_user_path, lookup_parent, resolve_path, file_reserve, set_cwd, build_path
@@ -142,6 +146,15 @@ inode_new:
     mov ecx, I_SIZEOF / 8
     rep stosq
     mov [rdx + I_MODE], ebx
+    mov rcx, [cur_task]         ; appartiene a chi lo crea
+    test rcx, rcx
+    jz .root
+    mov rcx, [rcx + T_LEADER]
+    mov eax, [rcx + T_EUID]
+    mov [rdx + I_UID], eax
+    mov eax, [rcx + T_EGID]
+    mov [rdx + I_GID], eax
+.root:
     inc qword [next_ino]
     mov rax, [next_ino]
     mov [rdx + I_INO], rax
@@ -152,6 +165,87 @@ inode_new:
     mov rax, rdx
 .out:
     pop rbx
+    ret
+
+; inode_perm: rdi = inode, esi = accesso chiesto (4 lettura, 2 scrittura,
+; 1 esecuzione/attraversamento) -> rax = 0 o -EACCES, con le regole Unix:
+; root passa sempre; altrimenti contano i bit del proprietario, del gruppo o
+; degli altri. Non tocca altri registri.
+inode_perm:
+    push rcx
+    push rdx
+    mov rcx, [cur_task]
+    test rcx, rcx               ; all'avvio, prima dei processi: tutto permesso
+    jz .ok
+    mov rcx, [rcx + T_LEADER]
+    mov edx, [rcx + T_EUID]
+    test edx, edx
+    jz .ok
+    mov eax, [rdi + I_MODE]
+    cmp edx, [rdi + I_UID]
+    jne .group
+    shr eax, 6
+    jmp .check
+.group:
+    mov edx, [rcx + T_EGID]
+    cmp edx, [rdi + I_GID]
+    jne .check
+    shr eax, 3
+.check:
+    and eax, esi
+    and eax, 7
+    cmp eax, esi
+    jne .deny
+.ok:
+    xor eax, eax
+    pop rdx
+    pop rcx
+    ret
+.deny:
+    mov rax, -EACCES
+    pop rdx
+    pop rcx
+    ret
+
+; inode_owner: rdi = inode -> rax = 0 se chi chiama e' root o il proprietario,
+; altrimenti -EPERM (chmod, utimes...)
+inode_owner:
+    push rcx
+    mov rcx, [cur_task]
+    mov rcx, [rcx + T_LEADER]
+    mov eax, [rcx + T_EUID]
+    test eax, eax
+    jz .ok
+    cmp eax, [rdi + I_UID]
+    je .ok
+    mov rax, -EPERM
+    pop rcx
+    ret
+.ok:
+    xor eax, eax
+    pop rcx
+    ret
+
+; sticky_check: rdi = cartella, rsi = inode da togliere o rinominare -> 0 o
+; -EPERM: in una cartella con lo sticky bit (/tmp) si tocca solo il proprio
+sticky_check:
+    xor eax, eax
+    test dword [rdi + I_MODE], 0o1000
+    jz .out
+    push rcx
+    mov rcx, [cur_task]
+    mov rcx, [rcx + T_LEADER]
+    mov ecx, [rcx + T_EUID]
+    test ecx, ecx
+    jz .ok
+    cmp ecx, [rsi + I_UID]
+    je .ok
+    cmp ecx, [rdi + I_UID]
+    je .ok
+    mov rax, -EPERM
+.ok:
+    pop rcx
+.out:
     ret
 
 ; inode_put: rdi = inode. Lo libera se nessun nome e nessun file aperto lo usa.
@@ -362,6 +456,18 @@ inode_data:
     mov rax, zero_buf           ; file vuoto
 .out:
     ret
+
+; inode_pread: rdi = inode di un file, rsi = destinazione utente, rdx = offset,
+; rcx = byte (dentro il file) -> rax = 0 / -errno. Per mmap.
+inode_pread:
+    cmp qword [rdi + I_EINO], 0
+    jne ext2_pread
+    mov rax, [rdi + I_DATA]
+    lea rax, [rax + rdx]
+    mov rdi, rsi
+    mov rsi, rax
+    mov rdx, rcx
+    jmp copy_to_user
 
 ; inode_data_done: rdi = inode, rsi = puntatore restituito da inode_data
 inode_data_done:
@@ -608,6 +714,11 @@ namei:
     and eax, S_IFMT
     cmp eax, S_IFDIR
     jne .enotdir
+    mov rdi, r12                ; per attraversare una cartella serve "x"
+    mov esi, 1
+    call inode_perm
+    test rax, rax
+    jnz .out
     cmp rcx, 255
     ja .toolong
     test r14d, NF_PARENT

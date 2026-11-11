@@ -1,0 +1,3 @@
+#!/bin/sh
+# Installato da un pacchetto .apk: gira su Alpine sopra il kernel Frog
+echo "Cra cra! $(cat /usr/share/frog/rana.txt)"

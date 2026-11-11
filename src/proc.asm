@@ -52,7 +52,7 @@ g6: db "proc/mounts", 0
 s_self:     db "proc/self", 0
 s_selfpath: db "/proc/self", 0
 
-t_version:  db "Frog version 6.1.0-frog-0.11 (frog@frog) (nasm) #11 Frog OS 0.11", 10, 0
+t_version:  db "Frog version 6.1.0-frog-0.12 (frog@frog) (nasm) #12 Frog OS 0.12", 10, 0
 t_mounts:   db "rootfs / rootfs rw 0 0", 10, "proc /proc proc rw 0 0", 10, 0
 t_memtotal: db "MemTotal:       ", 0
 t_memfree:  db " kB", 10, "MemFree:        ", 0

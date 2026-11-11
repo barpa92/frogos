@@ -1,0 +1,4 @@
+# /etc/inittab di Frog per Alpine: init e' il BusyBox di Alpine (musl, dinamico)
+::sysinit:/etc/init.d/rcS
+::respawn:-/bin/sh
+::ctrlaltdel:/sbin/reboot

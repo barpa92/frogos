@@ -103,6 +103,8 @@ IN_FLAGS    equ 32
 IN_BLOCK    equ 40
 IN_ACL      equ 104
 IN_SIZEHI   equ 108
+IN_UIDHI    equ 120
+IN_GIDHI    equ 122
 
 section .bss
 ; --- stato del filesystem montato corrente: lo scambia ctx_switch ----------
@@ -177,7 +179,7 @@ global sys_mount, sys_umount2, sys_statfs, sys_fstatfs, sys_sync
 global ext2_load_dir, ext2_link, ext2_unlink, ext2_evict, ext2_read, ext2_write
 global ext2_truncate, ext2_dirty, ext2_slurp, ext2_check_rm, ext2_check_link
 global ext2_check_write, ext2_shutdown, ext2_idle, ext2_emit_mounts
-global ext2_mount_root, bcache_inval_dev
+global ext2_mount_root, bcache_inval_dev, ext2_pread
 
 ; ============================================================================
 ;  Blocchi
@@ -834,6 +836,10 @@ ext2_dirty:
     jmp enter
 .ret:
     ret
+ext2_pread:
+    mov r11, [rdi + I_EMNT]
+    mov r10, do_pread
+    jmp enter
 ext2_read:
     mov r11, [r8 + F_INODE]
     mov r11, [r11 + I_EMNT]
@@ -1458,6 +1464,38 @@ read_k:
     ret
 .ok:
     xor eax, eax
+    ret
+
+; do_pread: rdi = inode, rsi = destinazione utente, rdx = offset, rcx = byte
+; (dentro il file) -> rax = 0 / -errno
+do_pread:
+    push rbx
+    push r12
+    push r13
+    mov r12, rsi
+    mov r13, rdx
+    mov rbx, rcx
+    mov eax, [rdi + I_EINO]
+    call iread
+    test rax, rax
+    jnz .out
+    mov rdi, r12
+    mov rsi, r13
+    mov rdx, rbx
+    mov ecx, 1
+    call read_range
+    cmp rax, rbx
+    je .ok
+    test rax, rax
+    js .out
+    mov rax, -EIO
+    jmp .out
+.ok:
+    xor eax, eax
+.out:
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 ; do_read: r8 = file, rsi = buffer utente, rdx = byte -> letti o -errno
@@ -2194,6 +2232,16 @@ icache_del:
 fill_vfs:
     mov rax, [cur_ctx]
     mov [rdi + I_EMNT], rax
+    movzx eax, word [ino + IN_UID]      ; proprietario: 16 bit bassi + 16 alti
+    movzx ecx, word [ino + IN_UIDHI]
+    shl ecx, 16
+    or eax, ecx
+    mov [rdi + I_UID], eax
+    movzx eax, word [ino + IN_GID]
+    movzx ecx, word [ino + IN_GIDHI]
+    shl ecx, 16
+    or eax, ecx
+    mov [rdi + I_GID], eax
     movzx eax, word [ino + IN_LINKS]
     mov [rdi + I_ELINKS], eax
     mov eax, [ino + IN_BLOCKS]
@@ -2412,6 +2460,18 @@ sync_vfs:
     pop rbx
     ret
 
+; put_owner: rbx = inode del VFS -> proprietario e gruppo in "ino"
+put_owner:
+    mov eax, [rbx + I_UID]
+    mov [ino + IN_UID], ax
+    shr eax, 16
+    mov [ino + IN_UIDHI], ax
+    mov eax, [rbx + I_GID]
+    mov [ino + IN_GID], ax
+    shr eax, 16
+    mov [ino + IN_GIDHI], ax
+    ret
+
 ; ext2_create: rdi = inode nuovo del VFS, rsi = cartella -> rax = 0 / -errno
 ext2_create:
     push rbx
@@ -2439,6 +2499,7 @@ ext2_create:
     rep stosb
     mov eax, [rbx + I_MODE]
     mov [ino + IN_MODE], ax
+    call put_owner
     call now_sec
     mov [ino + IN_ATIME], eax
     mov [ino + IN_CTIME], eax
@@ -2872,6 +2933,7 @@ do_dirty:
     and cx, 0o7777
     or ax, cx
     mov [ino + IN_MODE], ax
+    call put_owner
     mov eax, [rbx + I_MTIME]
     mov [ino + IN_MTIME], eax
     call now_sec

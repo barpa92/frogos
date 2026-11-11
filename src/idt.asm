@@ -6,8 +6,8 @@
 bits 64
 
 extern putc, puts, put_hex, put_dec, set_color, proc_fault
-extern wakeup, preempt, check_kill, timer_chan, poll_chan, signal_deliver
-extern cur_task, in_idle, cpu_user, cpu_sys, cpu_idle, cow_fault
+extern wakeup, preempt, check_kill, timer_chan, poll_chan, signal_deliver, timer_deadlines
+extern cur_task, in_idle, cpu_user, cpu_sys, cpu_idle, cow_fault, lazy_fault
 
 KERNEL_CS   equ 0x08
 PIC1_CMD    equ 0x20
@@ -227,6 +227,23 @@ isr_dispatch:
     ret
 
 .exception:
+    cmp rax, 14
+    jne .not_cow
+    test qword [rbx + F_ERR], 1 ; pagina assente: una pagina pigra di mmap?
+    jnz .present
+    mov rdi, cr2
+    mov rcx, 0x0000800000000000
+    cmp rdi, rcx
+    jae .not_lazy
+    call lazy_fault
+    test rax, rax
+    jz .not_lazy
+    pop rbx
+    ret                         ; ora la pagina c'e': si ripete l'istruzione
+.not_lazy:
+    mov rax, [rbx + F_VEC]
+    jmp .not_cow
+.present:
     cmp rax, 14                 ; scrittura su una pagina copy-on-write?
     jne .not_cow                ; (dal programma o dal kernel che scrive
     mov rcx, [rbx + F_ERR]      ;  nella sua memoria, es. un frame di segnale)
@@ -427,4 +444,5 @@ timer_irq:                      ; rdi = frame interrotto
     mov rdi, timer_chan         ; nanosleep e poll ricontrollano le scadenze
     call wakeup
     mov rdi, poll_chan
-    jmp wakeup
+    call wakeup
+    jmp timer_deadlines         ; futex con scadenza

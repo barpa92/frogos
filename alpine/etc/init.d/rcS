@@ -1,0 +1,9 @@
+#!/bin/sh
+# Avvio di Alpine Linux sopra il kernel Frog
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+hostname -F /etc/hostname 2>/dev/null
+. /etc/os-release
+echo
+echo "  $PRETTY_NAME sul kernel $(uname -sr)"
+echo "  Programmi e librerie di Alpine, non ricompilati (musl, linker dinamico)"
+echo

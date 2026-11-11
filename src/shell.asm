@@ -6,7 +6,7 @@
 bits 64
 
 extern putc, puts, put_dec, put_hex, cls, set_color, getc
-extern ext2_mount_root
+extern ext2_mount_root, find_interp, open_exec, close_exec, ex_interp_data, ex_interp_size
 extern inode_data, inode_data_done, blk_count, blk_irqs, blk_sleeps
 extern bh_count, bh_max, bh_hits, bh_misses, bh_bytes
 extern ticks, cmd_mem, cmd_free, cmd_memtest, cmd_ls, cmd_cat, cmd_cd, cmd_pwd, exec_lookup, spawn, kwait
@@ -23,7 +23,7 @@ cpubuf:     resb 64
 section .rodata
 banner:
     db 10
-    db "   _  _     Frog OS 0.11 - x86_64", 10
+    db "   _  _     Frog OS 0.12 - x86_64", 10
     db "  (o)(o)    kernel Unix-like in assembly", 10
     db " (  __  )   compatibile (presto) con l'ABI Linux", 10
     db "  `----'    scrivi 'help' per i comandi", 10, 10, 0
@@ -55,7 +55,7 @@ help_text:
     db "  halt          spegne la macchina", 10, 0
 
 uname_s:    db "Frog", 10, 0
-uname_a:    db "Frog frog 6.1.0-frog-0.11 #11 Frog OS 0.11 x86_64 Frog", 10, 0
+uname_a:    db "Frog frog 6.1.0-frog-0.12 #12 Frog OS 0.12 x86_64 Frog", 10, 0
 cpu_vendor: db "Produttore: ", 0
 cpu_brand:  db "Modello:    ", 0
 prot_msg:   db "Protezioni: W^X (anche nel kernel)", 0
@@ -226,11 +226,42 @@ spawn_inode:
     cmp rax, -4095
     jae .out
     mov r14, rax
+    push r15
+    push rbp
+    xor r15d, r15d              ; ld.so, se il programma e' dinamico
+    xor ebp, ebp
+    mov rdi, r14
+    mov rsi, [rbx + 16]
+    call find_interp
+    test rax, rax
+    jz .static
     mov rdi, rax
+    call open_exec
+    cmp rax, -4095
+    jae .done
+    mov r15, rax
+    mov rbp, rdx
+.static:
+    mov [ex_interp_data], rbp
+    xor eax, eax
+    test r15, r15
+    jz .nosize
+    mov rax, [r15 + 16]
+.nosize:
+    mov [ex_interp_size], rax
+    mov rdi, r14
     mov rsi, [rbx + 16]         ; I_SIZE
     mov rdx, r12
     mov rcx, r13
     call spawn
+    push rax
+    mov rdi, r15
+    mov rsi, rbp
+    call close_exec
+    pop rax
+.done:
+    pop rbp
+    pop r15
     push rax
     mov rdi, rbx
     mov rsi, r14
@@ -247,6 +278,21 @@ spawn_inode:
 ; disco diventa "/" (dev, proc e tmp restano in RAM sopra di lui)
 mount_root:
     push rbx
+    mov rsi, boot_cmdline       ; "nosys": stampa le syscall non implementate
+.ns:
+    cmp byte [rsi], 0
+    je .ns_done
+    cmp dword [rsi], 'errs'
+    jne .ns_no
+    mov byte [strace_on], 3
+.ns_no:
+    cmp dword [rsi], 'nosy'
+    jne .ns_next
+    mov byte [strace_on], 2
+.ns_next:
+    inc rsi
+    jmp .ns
+.ns_done:
     mov rsi, boot_cmdline
 .scan:
     cmp byte [rsi], 0

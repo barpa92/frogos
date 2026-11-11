@@ -96,10 +96,43 @@ run-disk: all
 run-disk-serial: all
 	$(QEMU) $(QFLAGS_DISK) -nographic
 
+# ---------------------------------------------------------------------------
+# Alpine Linux sul kernel Frog (make run-alpine): il minirootfs ufficiale,
+# con programmi dinamici (musl), apk e - per prova - alcuni programmi glibc
+# presi dal PC con le loro librerie (bash, perl, ls) sotto /opt/host/bin.
+ALPINE      = build/alpine.img
+HOSTPROGS  ?= bash perl ls
+QFLAGS_ALPINE = -kernel build/frog.bin -initrd $(INITRD) -m $(MEM) \
+           -append "root=/dev/vda $(APPEND)" \
+           -drive file=$(ALPINE),if=virtio,format=raw
+
+# i thread POSIX, compilati in modo normale (dinamico, glibc)
+build/dyn/threads-dyn: user/threads.c
+	@mkdir -p build/dyn
+	gcc -O2 -pthread -o $@ $<
+
+build/alpine-extra: build/dyn/threads-dyn tools/mkapk.py tools/addhost.sh $(shell find pkg -type f)
+	rm -rf $@ && mkdir -p $@/root
+	python3 tools/mkapk.py frog-saluto 1.0-r0 pkg/frog-saluto $@/root/frog-saluto-1.0-r0.apk \
+	    --post-install pkg/frog-saluto.post-install
+	sh tools/addhost.sh $@ $(HOSTPROGS)
+	sh tools/addhost.sh $@ build/dyn/threads-dyn
+
+$(ALPINE): build/alpine-extra tools/mkalpine.sh $(shell find alpine -type f)
+	sh tools/mkalpine.sh $@
+
+alpine: $(ALPINE)
+
+run-alpine: build/frog.bin $(INITRD) $(ALPINE)
+	$(QEMU) $(QFLAGS_ALPINE)
+
+run-alpine-serial: build/frog.bin $(INITRD) $(ALPINE)
+	$(QEMU) $(QFLAGS_ALPINE) -nographic
+
 test: all
 	python3 tools/test.py
 
 clean:
 	rm -rf build
 
-.PHONY: all run run-serial run-disk run-disk-serial rootdisk test clean
+.PHONY: all run run-serial run-disk run-disk-serial rootdisk alpine run-alpine run-alpine-serial test clean

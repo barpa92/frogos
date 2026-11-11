@@ -399,6 +399,49 @@ vmm_pte:
     xor eax, eax
     ret
 
+; lazy_fault: rdi = indirizzo di un accesso a una pagina assente -> rax = 1 se
+; era una pagina "pigra" di mmap (ora c'e', azzerata: l'istruzione si ripete).
+; Una pagina pigra e' una PTE senza P con PTE_LAZY e i permessi futuri (W, U,
+; NX); senza U (PROT_NONE) l'accesso resta un errore.
+global lazy_fault
+PTE_LAZY equ 1 << 10
+lazy_fault:
+    push rbx
+    push r12
+    mov r12, rdi
+    and r12, -PAGE_SIZE
+    mov rdi, r12
+    call vmm_pte
+    test rax, rax
+    jz .no
+    mov rbx, rax
+    mov rax, [rbx]
+    test al, PTE_P
+    jnz .no
+    test eax, PTE_LAZY
+    jz .no
+    test al, PTE_U
+    jz .no
+    call pmm_alloc_zero
+    test rax, rax
+    jz .no                      ; memoria finita
+    mov rcx, [rbx]
+    mov rdx, PHYS_MASK | PTE_LAZY
+    not rdx
+    and rcx, rdx
+    or rax, rcx
+    or rax, PTE_P
+    mov [rbx], rax
+    invlpg [r12]
+    mov eax, 1
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    pop r12
+    pop rbx
+    ret
+
 ; cow_fault: rdi = indirizzo della scrittura fallita -> rax = 1 se era una
 ; pagina copy-on-write (ora scrivibile: l'istruzione si ripete), 0 altrimenti
 PTE_COW equ 1 << 9              ; bit libero della PTE: "scrivibile, ma condivisa"
@@ -518,7 +561,10 @@ vmm_map:
     add r8, rbx
     mov rdx, r13
     or rdx, r14
+    test r14d, PTE_LAZY         ; pagina "pigra": resta assente fino al primo uso
+    jnz .store
     or rdx, PTE_P
+.store:
     mov [r8 + rax*8], rdx
     invlpg [r12]
     xor eax, eax
@@ -886,10 +932,10 @@ vmm_unmap:
     add r8, rdx
     lea r8, [r8 + rax*8]
     mov rax, [r8]
-    test al, PTE_P
-    jz .none
     cmp ecx, 12
     je .leaf
+    test al, PTE_P
+    jz .none
     test al, PTE_PS
     jnz .none                   ; pagina grande: non e' compito di vmm_unmap
     mov rdx, rax
@@ -897,7 +943,9 @@ vmm_unmap:
     sub ecx, 9
     jmp .level
 .leaf:
-    mov qword [r8], 0
+    mov qword [r8], 0           ; anche una pagina pigra mai usata sparisce
+    test al, PTE_P
+    jz .none
     invlpg [rdi]
     and rax, r9
     ret

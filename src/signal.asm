@@ -82,7 +82,8 @@ signal_deliver:
     lea r13d, [ecx + 1]         ; numero del segnale
     mov r14d, r13d
     shl r14, 5
-    lea r14, [r12 + T_SIGACT + r14]     ; struct k_sigaction
+    mov rax, [r12 + T_LEADER]           ; i gestori sono del processo
+    lea r14, [rax + T_SIGACT + r14]     ; struct k_sigaction
     mov rax, [r14]
     cmp rax, SIG_IGN
     je .pick
