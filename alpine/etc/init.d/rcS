@@ -7,3 +7,6 @@ echo
 echo "  $PRETTY_NAME sul kernel $(uname -sr)"
 echo "  Programmi e librerie di Alpine, non ricompilati (musl, linker dinamico)"
 echo
+if grep -q eth0 /proc/net/dev 2>/dev/null; then
+    echo "Rete: eth0 $(ifconfig eth0 | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p') (DNS in /etc/resolv.conf)"
+fi

@@ -116,7 +116,44 @@ loro librerie (`tools/addhost.sh`): `bash`, `perl`, `ls` e `threads-dyn`
     /opt/host/bin/perl -e 'print sqrt(2), "\n"'
     /opt/host/bin/threads-dyn
 
-Manca ancora la rete: `apk` non puo' scaricare dai repository, quindi i
-pacchetti vanno messi sul disco (in `build/alpine-extra/` prima di `make
-alpine`). Il disco si crea la prima volta con `git clone` del repository
-ufficiale `alpinelinux/docker-alpine`.
+Il disco si crea la prima volta con `git clone` del repository ufficiale
+`alpinelinux/docker-alpine`.
+
+## Rete
+Frog ha uno stack TCP/IP scritto in assembly e i socket di Linux:
+
+- driver **virtio-net** (`src/virtnet.asm`): la scheda e' `eth0`;
+- **ARP, IPv4, ICMP, UDP, TCP** (`src/net.asm`, `src/tcp.asm`): connessioni
+  in uscita e in entrata, finestre, ritrasmissioni con attesa che raddoppia,
+  ritrasmissione rapida, controllo della congestione essenziale, loopback;
+- **socket** (`src/socket.asm`): `socket`, `bind`, `listen`, `accept`,
+  `connect`, `send*`/`recv*`, `poll`, `select`, opzioni, e gli ioctl usati da
+  `ifconfig` e `route`. TCP, UDP e socket RAW per il ping; solo IPv4.
+
+`make run`, `make run-disk` e `make run-alpine` collegano la scheda alla rete
+"user" di QEMU: Frog e' 10.0.2.15, il gateway 10.0.2.2, il DNS 10.0.2.3 (in
+`/etc/resolv.conf`), e attraverso il PC si esce su Internet. La porta 8080
+del PC arriva alla 80 di Frog. Da dentro Frog:
+
+    ifconfig                    # eth0 e lo
+    ping -c 3 10.0.2.2
+    nslookup alpinelinux.org
+    wget -O - http://example.org/
+    httpd -p 80 -h /etc         # dal PC: http://localhost:8080/motd
+    nc -l -p 5000               # un server TCP al volo
+
+Su Alpine (`make run-alpine`) `apk` scarica dai repository. Verificato con
+un repository HTTP locale (`apk add -X http://.../repo NOME`); i repository
+ufficiali, che usano HTTPS, restano da provare su una macchina con accesso
+a Internet:
+
+    apk update && apk add nano
+
+Gli indirizzi si cambiano con `ifconfig eth0 <ip> netmask <maschera>` e
+`route add default gw <gateway>`; non c'e' ancora un client DHCP.
+
+I test della rete (`tools/test.py`, serve root) usano un'interfaccia tap: il
+PC diventa il vicino 10.0.2.2 e offre HTTP, DNS ed eco UDP con
+`tools/netpeer.py`; `tools/mkrepo.py` crea un piccolo repository apk. Il
+cavo virtuale viene staccato a meta' dei trasferimenti per provare le
+ritrasmissioni.

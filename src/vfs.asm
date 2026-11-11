@@ -15,6 +15,7 @@ bits 64
 %include "smap.inc"
 
 extern kmalloc, kfree, putc, puts, put_dec, put_dec_w, ticks, boot_epoch
+extern sock_release
 extern cpio_entry, skip_root, initrd_phys, pipe_release, proc_init, proc_self_target
 
 ; ----------------------------------------------------------------------------
@@ -510,6 +511,13 @@ file_put:
     mov rax, [rdi + F_INODE]
     mov ecx, [rax + I_MODE]
     and ecx, S_IFMT
+    cmp ecx, 0xC000             ; S_IFSOCK
+    jne .notsock
+    push rdi
+    call sock_release           ; il socket si chiude (il TCP finisce da solo)
+    pop rdi
+    jmp .close
+.notsock:
     cmp ecx, S_IFIFO
     jne .close
     push rdi

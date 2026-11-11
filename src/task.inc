@@ -51,6 +51,7 @@ T_CTID      equ 3560        ; CLONE_CHILD_CLEARTID: azzerato e svegliato all'usc
 T_DEADLINE  equ 3568        ; attesa a tempo: tick di scadenza (-1 scaduta, -2 svegliata)
 T_GEXIT     equ 3576        ; (capogruppo) 1 = tutto il processo sta uscendo
 T_GSTATUS   equ 3584        ; (capogruppo) stato di uscita del processo
+T_ALARM     equ 3592        ; alarm/setitimer: tick del prossimo SIGALRM (0 = spento)
 ; --- credenziali del processo (nel capogruppo): reale, effettivo, salvato ---
 T_UID       equ 3600        ; dword
 T_EUID      equ 3604
@@ -58,7 +59,8 @@ T_SUID      equ 3608
 T_GID       equ 3612
 T_EGID      equ 3616
 T_SGID      equ 3620
-T_SIZEOF    equ 3624
+T_ITIVAL    equ 3624        ; setitimer: intervallo di ripetizione (tick)
+T_SIZEOF    equ 3632
 
 TS_READY    equ 1
 TS_BLOCKED  equ 2
@@ -73,4 +75,5 @@ SIGINT      equ 2
 SIGKILL     equ 9
 SIGSEGV     equ 11
 SIGPIPE     equ 13
+SIGALRM     equ 14
 SIGCHLD     equ 17

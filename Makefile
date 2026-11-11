@@ -15,8 +15,12 @@ INITRD   = build/initramfs.cpio
 # BusyBox statico (vedi README): se c'e', diventa /bin/sh e tutti i comandi Unix
 BUSYBOX ?= $(HOME)/tools/busybox/busybox
 APPEND  ?=
+# Rete: una scheda virtio-net sulla rete "user" di QEMU (Frog = 10.0.2.15,
+# gateway 10.0.2.2, DNS 10.0.2.3, uscita verso Internet attraverso il PC).
+# La porta 8080 del PC arriva alla 80 di Frog. NET= per farne a meno.
+NET     ?= -netdev user,id=n0,hostfwd=tcp::8080-:80 -device virtio-net-pci,netdev=n0
 QFLAGS   = -kernel build/frog.bin -initrd $(INITRD) -m $(MEM) $(if $(APPEND),-append "$(APPEND)") \
-           -drive file=$(DISK),if=virtio,format=raw
+           -drive file=$(DISK),if=virtio,format=raw $(NET)
 
 DISK     = build/disk.img
 ROOTDISK = build/root.img
@@ -26,7 +30,7 @@ all: build/frog.bin $(INITRD) $(DISK) $(ROOTDISK)
 QFLAGS_DISK = -kernel build/frog.bin -initrd $(INITRD) -m $(MEM) \
            -append "root=/dev/vda $(APPEND)" \
            -drive file=$(ROOTDISK),if=virtio,format=raw \
-           -drive file=$(DISK),if=virtio,format=raw
+           -drive file=$(DISK),if=virtio,format=raw $(NET)
 
 # Disco di sistema: si crea una volta sola (poi le modifiche restano li');
 # "make rootdisk" lo ricrea da capo.
@@ -104,7 +108,7 @@ ALPINE      = build/alpine.img
 HOSTPROGS  ?= bash perl ls
 QFLAGS_ALPINE = -kernel build/frog.bin -initrd $(INITRD) -m $(MEM) \
            -append "root=/dev/vda $(APPEND)" \
-           -drive file=$(ALPINE),if=virtio,format=raw
+           -drive file=$(ALPINE),if=virtio,format=raw $(NET)
 
 # i thread POSIX, compilati in modo normale (dinamico, glibc)
 build/dyn/threads-dyn: user/threads.c

@@ -11,6 +11,7 @@ bits 64
 %include "task.inc"
 
 extern ext2_emit_mounts
+extern nic_present, nic_rx_bytes, nic_rx_packets, nic_tx_bytes, nic_tx_packets, nic_tx_drops
 extern kmalloc, kfree, inode_new, inode_put, dir_add, dir_remove, mknode_path
 extern namei, root_inode, task_list, ticks, proc_pid
 extern pmm_usable_frames, pmm_free_frames
@@ -25,6 +26,8 @@ PK_CPUSTAT  equ 6
 PK_LOADAVG  equ 7
 PK_VERSION  equ 8
 PK_MOUNTS   equ 9
+PK_NETDEV   equ 10
+PK_CPUINFO  equ 11
 GEN_SIZE    equ 4096
 
 section .bss
@@ -42,7 +45,20 @@ s_status:   db "status", 0
 s_cmdline:  db "cmdline", 0
 align 8
 globals:    dq g1, PK_MEMINFO, g2, PK_CPUSTAT, g3, PK_UPTIME, g4, PK_LOADAVG
-            dq g5, PK_VERSION, g6, PK_MOUNTS, 0
+            dq g5, PK_VERSION, g6, PK_MOUNTS, g7, PK_NETDEV, g8, PK_CPUINFO, 0
+g7: db "proc/net/dev", 0
+g8: db "proc/cpuinfo", 0
+s_procnet:  db "proc/net", 0
+t_netdev:   db "Inter-|   Receive                                                |  Transmit", 10
+            db " face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed", 10
+            db "    lo: 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0", 10, 0
+t_eth0:     db "  eth0: ", 0
+t_z6:       db " 0 0 0 0 0 0 ", 0
+t_z1:       db " 0 ", 0
+t_z4:       db " 0 0 0 0", 10, 0
+t_cpuinfo:  db "processor", 9, ": 0", 10, "vendor_id", 9, ": FrogVirtual", 10
+            db "model name", 9, ": CPU x86-64 (Frog OS)", 10, "cpu cores", 9, ": 1", 10
+            db "flags", 9, 9, ": fpu sse sse2 syscall nx lm", 10, 10, 0
 g1: db "proc/meminfo", 0
 g2: db "proc/stat", 0
 g3: db "proc/uptime", 0
@@ -52,7 +68,7 @@ g6: db "proc/mounts", 0
 s_self:     db "proc/self", 0
 s_selfpath: db "/proc/self", 0
 
-t_version:  db "Frog version 6.1.0-frog-0.12 (frog@frog) (nasm) #12 Frog OS 0.12", 10, 0
+t_version:  db "Frog version 6.1.0-frog-0.13 (frog@frog) (nasm) #13 Frog OS 0.13", 10, 0
 t_mounts:   db "rootfs / rootfs rw 0 0", 10, "proc /proc proc rw 0 0", 10, 0
 t_memtotal: db "MemTotal:       ", 0
 t_memfree:  db " kB", 10, "MemFree:        ", 0
@@ -161,6 +177,11 @@ proc_init:
     xor edx, edx
     call namei
     mov [proc_root], rax
+    mov rdi, s_procnet          ; /proc/net
+    mov esi, S_IFDIR | 0o555
+    xor edx, edx
+    xor ecx, ecx
+    call mknode_path
     mov rbx, globals
 .g:
     mov r12, [rbx]
@@ -406,6 +427,10 @@ proc_generate:
     je .version
     cmp eax, PK_MOUNTS
     je .mounts
+    cmp eax, PK_NETDEV
+    je .netdev
+    cmp eax, PK_CPUINFO
+    je .cpuinfo
     test r12, r12               ; processo gia' raccolto: file vuoto
     jz .done
     cmp eax, PK_STAT
@@ -418,6 +443,36 @@ proc_generate:
 
 .version:
     mov rsi, t_version
+    call emit_str
+    jmp .done
+.cpuinfo:
+    mov rsi, t_cpuinfo
+    call emit_str
+    jmp .done
+.netdev:                        ; contatori della scheda, nel formato di Linux
+    mov rsi, t_netdev
+    call emit_str
+    cmp qword [nic_present], 0
+    je .done
+    mov rsi, t_eth0
+    call emit_str
+    mov rax, [nic_rx_bytes]
+    call emit_dec
+    call emit_sp
+    mov rax, [nic_rx_packets]
+    call emit_dec
+    mov rsi, t_z6
+    call emit_str
+    mov rax, [nic_tx_bytes]
+    call emit_dec
+    call emit_sp
+    mov rax, [nic_tx_packets]
+    call emit_dec
+    mov rsi, t_z1
+    call emit_str
+    mov rax, [nic_tx_drops]
+    call emit_dec
+    mov rsi, t_z4
     call emit_str
     jmp .done
 .mounts:

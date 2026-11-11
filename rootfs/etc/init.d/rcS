@@ -12,5 +12,8 @@ if [ -n "$radice" ]; then
 elif [ -b /dev/vda ]; then
     echo "Disco: /dev/vda con ext2 (vedi /etc/fstab). Per usarlo: mount /mnt"
 fi
+if grep -q eth0 /proc/net/dev 2>/dev/null; then
+    echo "Rete: eth0 $(ifconfig eth0 | sed -n 's/.*inet addr:\([0-9.]*\).*/\1/p') (DNS in /etc/resolv.conf)"
+fi
 echo "Comandi: ps, top, free, df, uptime ... Per spegnere: poweroff"
 echo

@@ -53,6 +53,7 @@ s_shell:    db "frog", 0
 section .text
 global sleep_disk, sys_exit_thread, sys_futex, sys_set_tid_address, sys_gettid
 global sys_sched_yield, sys_sched_getaffinity, timer_deadlines
+global sys_alarm, sys_setitimer, sys_getitimer
 extern boot_epoch, signal_pending
 ETIMEDOUT equ 110
 EAGAIN equ 11
@@ -540,9 +541,171 @@ timer_deadlines:
     mov qword [rax + T_WCHAN], 0
     mov qword [rax + T_DEADLINE], -1
 .n:
+    mov rcx, [rax + T_ALARM]    ; alarm / setitimer: SIGALRM alla scadenza
+    test rcx, rcx
+    jz .next
+    cmp rdx, rcx
+    jb .next
+    mov rcx, [rax + T_ITIVAL]
+    test rcx, rcx
+    jz .once
+    add rcx, rdx
+.once:
+    mov [rax + T_ALARM], rcx
+    push rax
+    push rdx
+    mov rdi, rax
+    mov esi, SIGALRM
+    call do_kill
+    pop rdx
+    pop rax
+.next:
     mov rax, [rax + T_NEXT]
     jmp .t
 .out:
+    ret
+
+; alarm_left: -> rax = tick che mancano alla sveglia del processo (0 = spenta)
+alarm_left:
+    mov rcx, [cur_task]
+    mov rcx, [rcx + T_LEADER]
+    mov rax, [rcx + T_ALARM]
+    test rax, rax
+    jz .r
+    sub rax, [ticks]
+    jg .r
+    mov eax, 1
+.r:
+    ret
+
+; alarm(secondi) -> secondi che mancavano alla sveglia precedente
+sys_alarm:
+    pushfq
+    cli
+    call alarm_left
+    add rax, 99
+    xor edx, edx
+    mov r8d, 100
+    div r8
+    mov edx, edi
+    imul rdx, rdx, 100
+    test rdx, rdx
+    jz .set
+    add rdx, [ticks]
+.set:
+    mov [rcx + T_ALARM], rdx
+    mov qword [rcx + T_ITIVAL], 0
+    popfq
+    ret
+
+; tv_ticks: [rsi] = struct timeval -> rax = tick (arrotondati in su)
+tv_ticks:
+    mov rax, [rsi + 8]
+    add rax, 9999
+    xor edx, edx
+    mov r8d, 10000
+    div r8
+    imul rdx, [rsi], 100
+    add rax, rdx
+    ret
+
+; ticks_tv2: rax = tick, rdi = struct timeval
+ticks_tv2:
+    xor edx, edx
+    mov r8d, 100
+    div r8
+    mov [rdi], rax
+    imul rdx, rdx, 10000
+    mov [rdi + 8], rdx
+    ret
+
+; itimer_get: [rsp + 8..] = struct itimerval con il timer corrente (per
+; getitimer e setitimer; usa rdi come destinazione)
+itimer_get:
+    push rdi
+    mov rcx, [cur_task]
+    mov rcx, [rcx + T_LEADER]
+    mov rax, [rcx + T_ITIVAL]
+    call ticks_tv2
+    call alarm_left
+    mov rdi, [rsp]
+    add rdi, 16
+    call ticks_tv2
+    pop rdi
+    ret
+
+; getitimer(which, value)
+sys_getitimer:
+    test edi, edi
+    jnz .zero                   ; solo ITIMER_REAL esiste davvero
+    push rbx
+    mov rbx, rsi
+    sub rsp, 32
+    mov rdi, rsp
+    call itimer_get
+    mov rdi, rbx
+    mov rsi, rsp
+    mov edx, 32
+    call copy_to_user
+    add rsp, 32
+    pop rbx
+    ret
+.zero:
+    xor eax, eax
+    ret
+
+; setitimer(which, new, old)
+sys_setitimer:
+    test edi, edi
+    jnz sys_getitimer.zero
+    push rbx
+    push r12
+    mov rbx, rsi
+    mov r12, rdx
+    sub rsp, 64
+    mov rdi, rsp
+    call itimer_get             ; il valore di prima
+    xor eax, eax
+    mov [rsp + 32], rax
+    mov [rsp + 40], rax
+    mov [rsp + 48], rax
+    mov [rsp + 56], rax
+    test rbx, rbx
+    jz .old
+    lea rdi, [rsp + 32]
+    mov rsi, rbx
+    mov edx, 32
+    call copy_from_user
+    test rax, rax
+    jnz .out
+    lea rsi, [rsp + 32]
+    call tv_ticks
+    mov r9, rax                 ; intervallo
+    lea rsi, [rsp + 48]
+    call tv_ticks               ; prima scadenza
+    mov rcx, [cur_task]
+    mov rcx, [rcx + T_LEADER]
+    pushfq
+    cli
+    mov [rcx + T_ITIVAL], r9
+    test rax, rax
+    jz .arm
+    add rax, [ticks]
+.arm:
+    mov [rcx + T_ALARM], rax
+    popfq
+.old:
+    xor eax, eax
+    test r12, r12
+    jz .out
+    mov rdi, r12
+    mov rsi, rsp
+    mov edx, 32
+    call copy_to_user
+.out:
+    add rsp, 64
+    pop r12
+    pop rbx
     ret
 
 ; futex(uaddr, op, val, timeout / val2, uaddr2, val3)
@@ -1295,6 +1458,8 @@ task_new:
     mov [rbx + T_TGID], rax
     mov [rbx + T_LEADER], rbx
     mov qword [rbx + T_NTHREADS], 1
+    mov qword [rbx + T_ALARM], 0        ; le sveglie non si ereditano
+    mov qword [rbx + T_ITIVAL], 0
     mov rax, [ticks]
     mov [rbx + T_START], rax
     mov rax, rbx

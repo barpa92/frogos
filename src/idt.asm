@@ -6,7 +6,7 @@
 bits 64
 
 extern putc, puts, put_hex, put_dec, set_color, proc_fault
-extern wakeup, preempt, check_kill, timer_chan, poll_chan, signal_deliver, timer_deadlines
+extern wakeup, preempt, check_kill, timer_chan, poll_chan, signal_deliver, timer_deadlines, net_tick
 extern cur_task, in_idle, cpu_user, cpu_sys, cpu_idle, cow_fault, lazy_fault
 
 KERNEL_CS   equ 0x08
@@ -42,6 +42,7 @@ idt_ptr:
     dw 16 * 48 - 1
     dq idt
 irq_table:  times 16 dq 0
+irq_table2: times 16 dq 0           ; secondo gestore: linee PCI condivise
 
 ; ----------------------------------------------------------------------------
 section .rodata
@@ -199,6 +200,12 @@ isr_dispatch:
 
     ; --- IRQ hardware ---
     mov rcx, [irq_table + rax*8 - 32*8]
+    test rcx, rcx
+    jz .eoi
+    mov rdi, rbx
+    call rcx
+    mov rax, [rbx + F_VEC]
+    mov rcx, [irq_table2 + rax*8 - 32*8]
     test rcx, rcx
     jz .eoi
     mov rdi, rbx
@@ -407,6 +414,14 @@ idt_init:
 
 ; irq_install: rdi = numero IRQ (0-15), rsi = gestore (riceve rdi = frame)
 irq_install:
+    mov rax, [irq_table + rdi*8]
+    test rax, rax
+    jz .first
+    cmp rax, rsi
+    je .first
+    mov [irq_table2 + rdi*8], rsi       ; linea gia' usata: gestori in catena
+    ret
+.first:
     mov [irq_table + rdi*8], rsi
     mov ecx, edi
     cmp ecx, 8
@@ -445,4 +460,5 @@ timer_irq:                      ; rdi = frame interrotto
     call wakeup
     mov rdi, poll_chan
     call wakeup
-    jmp timer_deadlines         ; futex con scadenza
+    call timer_deadlines        ; futex con scadenza
+    jmp net_tick                ; ritrasmissioni e scadenze del TCP

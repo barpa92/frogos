@@ -34,7 +34,8 @@ POLLHUP     equ 0x10
 POLLNVAL    equ 0x20
 
 section .text
-global sys_pipe, sys_pipe2, pipe_read, pipe_write, pipe_release, sys_poll, sys_ppoll
+global sys_pipe, sys_pipe2, pipe_read, pipe_write, pipe_release, sys_poll, sys_ppoll, file_poll
+extern sock_poll
 
 sys_pipe:
     xor esi, esi
@@ -346,6 +347,8 @@ file_poll:
     and ecx, S_IFMT
     cmp ecx, S_IFIFO
     je .pipe
+    cmp ecx, 0xC000             ; S_IFSOCK
+    je sock_poll
     cmp ecx, S_IFCHR
     jne .always
     cmp qword [rax + I_DEV], DEV_CONSOLE

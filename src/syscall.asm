@@ -18,9 +18,13 @@ extern putc, puts, put_dec, put_hex, getc
 extern pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap
 extern cur_kstack_top, uaccess_fixup, ticks, cur_task, timer_chan, tty_fg_pgrp
 extern do_exit, getc, kbd_avail, sleep_on, wakeup, signal_pending, signal_deliver, isr_return
+extern sys_alarm, sys_setitimer, sys_getitimer
 extern sys_exit_thread, sys_futex, sys_set_tid_address, sys_gettid, sys_sched_yield
 extern sys_sched_getaffinity
 PTE_LAZY    equ 1 << 10         ; pagina di mmap non ancora toccata (vedi lazy_fault)
+extern sys_socket, sys_connect, sys_accept, sys_accept4, sys_sendto, sys_recvfrom
+extern sys_sendmsg, sys_recvmsg, sys_shutdown, sys_bind, sys_listen, sys_getsockname
+extern sys_getpeername, sys_setsockopt, sys_getsockopt, sys_select, sys_pselect6
 extern sys_sync, sys_mount, sys_umount2, sys_statfs, sys_fstatfs, ext2_shutdown
 extern inode_data, inode_data_done, inode_pread
 extern sys_rt_sigprocmask, sys_rt_sigreturn, sys_rt_sigsuspend, sys_pause, sys_rt_sigtimedwait
@@ -111,9 +115,23 @@ sys_list:
     dq 194, sys_zero            ; listxattr...: lista vuota
     dq 195, sys_zero
     dq 196, sys_zero
-    dq 41, sys_eafnosupport     ; socket: la rete non c'e' ancora
-    dq 51, sys_enotsock         ; getsockname, getpeername
-    dq 52, sys_enotsock
+    dq 41, sys_socket
+    dq 42, sys_connect
+    dq 43, sys_accept
+    dq 44, sys_sendto
+    dq 45, sys_recvfrom
+    dq 46, sys_sendmsg
+    dq 47, sys_recvmsg
+    dq 48, sys_shutdown
+    dq 49, sys_bind
+    dq 50, sys_listen
+    dq 51, sys_getsockname
+    dq 52, sys_getpeername
+    dq 54, sys_setsockopt
+    dq 55, sys_getsockopt
+    dq 288, sys_accept4
+    dq 23, sys_select
+    dq 270, sys_pselect6
     dq 73, sys_zero             ; flock: un solo utente, niente contese
     dq 165, sys_mount
     dq 166, sys_umount2
@@ -123,7 +141,9 @@ sys_list:
     dq 7, sys_poll
     dq 22, sys_pipe
     dq 34, sys_pause
-    dq 37, sys_zero
+    dq 37, sys_alarm
+    dq 36, sys_getitimer
+    dq 38, sys_setitimer
     dq 56, sys_clone
     dq 57, sys_fork
     dq 58, sys_vfork
@@ -505,8 +525,8 @@ st_noret:   db ") = ?", 10, 0
 ; Linux perche' glibc e altri programmi la leggono come tale.
 uts_sys:    db "Frog", 0
 uts_node:   db "frog", 0
-uts_rel:    db "6.1.0-frog-0.12", 0
-uts_ver:    db "#12 Frog OS 0.12", 0
+uts_rel:    db "6.1.0-frog-0.13", 0
+uts_ver:    db "#13 Frog OS 0.13", 0
 uts_mach:   db "x86_64", 0
 uts_dom:    db "(none)", 0
 align 8

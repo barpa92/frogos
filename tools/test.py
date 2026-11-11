@@ -15,8 +15,25 @@ MON = "build/monitor.sock"
 results = []
 
 
+TAP = "tapfrog"                 # scheda del PC collegata alla VM (serve root)
+HOST_IP, GUEST_IP = "10.0.2.2", "10.0.2.15"
+HOST_BB = os.path.expanduser("~/tools/busybox/busybox")
+
+
+def tap_up():
+    """Da' un indirizzo all'interfaccia tap creata da QEMU: il PC diventa
+    il vicino di rete di Frog (10.0.2.2), come nella rete "user" di QEMU."""
+    for _ in range(50):
+        r = subprocess.run([HOST_BB, "ifconfig", TAP, HOST_IP, "netmask", "255.255.255.0", "up"],
+                           capture_output=True)
+        if r.returncode == 0:
+            return True
+        time.sleep(0.1)
+    return False
+
+
 class VM:
-    def __init__(self, mem=None, append="frogsh", disks=None):
+    def __init__(self, mem=None, append="frogsh", disks=None, net=False):
         if os.path.exists(MON):
             os.remove(MON)
         if disks is None:                       # di solito: il disco dei dati
@@ -27,7 +44,8 @@ class VM:
         self.p = subprocess.Popen(
             [QEMU, "-kernel", KERNEL, "-initrd", INITRD, "-m", mem or MEM] + (["-append", append] if append else []) +
             (["-cpu", os.environ["QEMU_CPU"]] if os.environ.get("QEMU_CPU") else []) +
-            drives + [ "-display", "none",
+            drives + (["-netdev", f"tap,id=n0,ifname={TAP},script=no,downscript=no",
+                       "-device", "virtio-net-pci,netdev=n0"] if net else []) + [ "-display", "none",
              "-serial", "stdio", "-monitor", f"unix:{MON},server,nowait",
              "-no-reboot"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -182,7 +200,7 @@ def main():
 
     cmd(vm, "help", "crash")
     cmd(vm, "echo ciao rana", "ciao rana")
-    cmd(vm, "uname -a", "6.1.0-frog-0.12")
+    cmd(vm, "uname -a", "6.1.0-frog-0.13")
     cmd(vm, "mem", "RAM utilizzabile: 127 MiB")
     heap_boot = heap_used(vm)              # l'albero del filesystem vive nell'heap
     cmd(vm, "memtest", "memtest: OK", 30)
@@ -716,6 +734,129 @@ def main():
         rc = subprocess.run(["e2fsck", "-fn", "build/test-alpine.img"], capture_output=True)
         check("disco di Alpine coerente", rc.returncode == 0, "-> e2fsck -fn pulito dopo poweroff")
         os.remove("build/test-alpine.img")
+
+    # --- rete: virtio-net, ARP, IP, ICMP, UDP, TCP, socket ---
+    if os.path.exists("/dev/net/tun") and os.geteuid() == 0 and os.path.exists("build/rootfs/bin/busybox"):
+        print("\n--- rete (il PC e' il vicino 10.0.2.2, via tap) ---")
+        import hashlib, threading, urllib.request
+        www = "build/www"
+        shutil.rmtree(www, ignore_errors=True)
+        os.makedirs(www)
+        open(f"{www}/ciao.txt", "w").write("ciao dalla rete\n")
+        big = os.urandom(3_000_000)
+        open(f"{www}/grande.bin", "wb").write(big)
+        huge = os.urandom(20_000_000)
+        open(f"{www}/enorme.bin", "wb").write(huge)
+        md5_big, md5_huge = hashlib.md5(big).hexdigest(), hashlib.md5(huge).hexdigest()
+        subprocess.run([sys.executable, "tools/mkrepo.py", f"{www}/repo",
+                        "build/alpine-extra/root/frog-saluto-1.0-r0.apk"], check=True)
+
+        def fetch(url, t=60):
+            try:
+                return urllib.request.urlopen(url, timeout=t).read()
+            except Exception as e:
+                return str(e).encode()
+
+        vm = VM(append=None, net=True)
+        tap = tap_up()
+        peer = subprocess.Popen([sys.executable, "tools/netpeer.py", HOST_IP, www])
+        try:
+            vm.read_until("~ # ", 30)
+
+            def sh(cmd, t=60):
+                vm.send(cmd)
+                out, _ = vm.read_until("~ # ", t)
+                return out.replace("\r\n", "\n")
+            out = sh("ifconfig eth0")
+            check("scheda virtio-net", tap and "HWaddr 52:54:00" in out and "inet addr:10.0.2.15" in out
+                  and "UP BROADCAST RUNNING" in out, "-> eth0 con MAC e indirizzo; ifconfig usa gli ioctl di Linux")
+            out = sh("ping -c 3 10.0.2.2 | tail -2; ping -c 2 127.0.0.1 | tail -2")
+            check("ping (ARP, ICMP, loopback)", "3 packets received" in out and "2 packets received" in out,
+                  "-> socket RAW e alarm(): 3 risposte dal PC, 2 da 127.0.0.1")
+            r = subprocess.run([HOST_BB, "ping", "-c", "3", "-W", "2", GUEST_IP], capture_output=True, text=True)
+            check("il PC fa ping a Frog", "3 packets received" in r.stdout, "-> Frog risponde ad ARP ed echo")
+            out = sh("wget -q -O - http://10.0.2.2:8000/ciao.txt; "
+                     "wget -q -O - http://10.0.2.2:8000/grande.bin | md5sum")
+            check("TCP: wget dal PC", "ciao dalla rete" in out and md5_big in out,
+                  "-> 3 MB via HTTP, md5 identico")
+            out = sh("echo nameserver 10.0.2.2 > /etc/resolv.conf; nslookup rana.test 2>&1; "
+                     "echo eco via udp | nc -u -w 1 10.0.2.2 7")
+            check("UDP: DNS ed eco", "Name:\trana.test\nAddress: 10.0.2.2\n" in out and "\neco via udp\n" in out,
+                  "-> nslookup risolve un nome, nc -u riceve l'eco")
+            out = sh("wget -O /dev/null http://10.0.2.2:81/ 2>&1 | tail -1")
+            check("connessione rifiutata", "Connection refused" in out, "-> il RST diventa ECONNREFUSED")
+            out = sh("mkdir /www; echo pagina servita da Frog > /www/index.html; "
+                     "dd if=/dev/urandom of=/www/f bs=1024 count=2000 2>/dev/null; md5sum /www/f; "
+                     "httpd -p 80 -h /www; wget -q -O - http://127.0.0.1/")
+            got = fetch("http://10.0.2.15/f")
+            check("Frog come server", fetch("http://10.0.2.15/") == b"pagina servita da Frog\n"
+                  and hashlib.md5(got).hexdigest() in out and out.count("pagina servita da Frog") == 1 + 1,
+                  "-> listen/accept: httpd serve 2 MB al PC, e a se stesso via loopback")
+            import re
+            def used_kib(text):
+                m = re.search(r"Mem:\s+\d+\s+(\d+)", text)
+                return int(m.group(1)) if m else -1
+            sh("wget -q -O /dev/null http://10.0.2.2:8000/ciao.txt")
+            used0 = used_kib(sh("sleep 2; free | sed -n 2p"))
+            out = sh("i=0; while [ $i -lt 120 ]; do wget -q -O /dev/null http://10.0.2.2:8000/ciao.txt "
+                     "|| echo ERRORE; i=$((i+1)); done; sleep 2; free | sed -n 2p", 120)
+            leak = used_kib(out) - used0 if used0 >= 0 and used_kib(out) >= 0 else 99999
+            check("120 connessioni di fila", "\nERRORE" not in out and leak < 300,
+                  f"-> nessun errore; memoria usata {leak:+d} KiB")
+            # il cavo si stacca due volte a meta' di un download e di un upload
+            vm.send("wget -q -O - http://10.0.2.2:8000/enorme.bin | md5sum")
+            time.sleep(0.8)
+            for _ in range(2):
+                vm.monitor("set_link n0 off")
+                time.sleep(1.0)
+                vm.monitor("set_link n0 on")
+                time.sleep(1.2)
+            out, _ = vm.read_until("~ # ", 120)
+            check("ritrasmissioni in ricezione", md5_huge in out,
+                  "-> 20 MB giusti col cavo staccato due volte durante il download")
+            out = sh("dd if=/dev/urandom of=/www/g bs=1024 count=15000 2>/dev/null; md5sum /www/g")
+            res = {}
+            th = threading.Thread(target=lambda: res.update(d=fetch("http://10.0.2.15/g", 100)))
+            th.start()
+            time.sleep(0.3)
+            for _ in range(2):
+                vm.monitor("set_link n0 off")
+                time.sleep(1.0)
+                vm.monitor("set_link n0 on")
+                time.sleep(1.2)
+            th.join(110)
+            check("ritrasmissioni in spedizione", hashlib.md5(res.get("d", b"")).hexdigest() in out,
+                  "-> 15 MB giusti verso il PC col cavo staccato due volte")
+        finally:
+            vm.kill()
+
+        if os.path.exists("build/alpine.img"):
+            shutil.copy("build/alpine.img", "build/test-alpine.img")
+            vm = VM(append="root=/dev/vda", disks=["build/test-alpine.img"], net=True)
+            tap_up()
+            try:
+                out, _ = vm.read_until(":~# ", 40)
+
+                def ash(cmd, t=90):
+                    vm.send(cmd)
+                    o, _ = vm.read_until(":~# ", t)
+                    return o.replace("\r\n", "\n")
+                ok0 = "Rete: eth0 10.0.2.15" in out
+                out = ash("echo nameserver 10.0.2.2 > /etc/resolv.conf; "
+                          "wget -q -O - http://stagno.test:8000/ciao.txt; "
+                          "/opt/host/bin/bash -c 'exec 3<>/dev/tcp/10.0.2.2/8000; "
+                          "printf \"GET /ciao.txt HTTP/1.0\\r\\n\\r\\n\" >&3; tail -1 <&3'")
+                check("Alpine in rete", ok0 and out.count("ciao dalla rete") == 2,
+                      "-> wget (musl) risolve il nome via DNS; bash (glibc) usa /dev/tcp")
+                out = ash("apk add --allow-untrusted -X http://pacchetti.test:8000/repo frog-saluto 2>&1 "
+                          "| grep -v dl-cdn; saluto")
+                check("apk add da un repository HTTP", "fetch http://pacchetti.test:8000/repo/x86_64/APKINDEX.tar.gz" in out
+                      and "Installing frog-saluto" in out and "Cra cra!" in out,
+                      "-> indice e pacchetto scaricati dalla rete, installati ed eseguiti")
+            finally:
+                vm.kill()
+                os.remove("build/test-alpine.img")
+        peer.kill()
 
     # --- spegnimento ---
     vm = VM()

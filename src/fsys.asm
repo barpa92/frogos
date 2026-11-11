@@ -12,6 +12,7 @@ extern pipe_read, pipe_write, proc_generate, blkdev_read, blkdev_write
 extern namei, now_sec, strlen, is_dot, inode_new, inode_put, dir_lookup, dir_add
 extern dir_remove, file_new, file_put, fd_get, fd_alloc, at_start, get_user_path
 extern lookup_parent, resolve_path, file_reserve, set_cwd, build_path
+extern sock_read, sock_write, sock_ioctl
 extern kmalloc, kfree, dir_ready, inode_perm, inode_owner, sticky_check, cur_task
 %include "task.inc"
 extern ext2_read, ext2_write, ext2_truncate, ext2_dirty, ext2_check_rm, ext2_check_link
@@ -286,6 +287,8 @@ vfs_read:
     je .dev
     cmp eax, S_IFIFO
     je .pipe
+    cmp eax, 0xC000             ; S_IFSOCK
+    je .sock
     cmp eax, S_IFBLK
     je .blk
     cmp eax, S_IFREG
@@ -330,6 +333,9 @@ vfs_read:
 .pipe:
     mov rdi, r8
     jmp pipe_read
+.sock:
+    mov rdi, r8
+    jmp sock_read
 .blk:
     mov rdi, r8
     jmp blkdev_read
@@ -399,6 +405,8 @@ vfs_write:
     je .dev
     cmp eax, S_IFIFO
     je .pipe
+    cmp eax, 0xC000             ; S_IFSOCK
+    je .sock
     cmp eax, S_IFBLK
     je .blk
     cmp eax, S_IFREG
@@ -467,6 +475,9 @@ vfs_write:
 .pipe:
     mov rdi, r8
     jmp pipe_write
+.sock:
+    mov rdi, r8
+    jmp sock_write
 .blk:
     mov rdi, r8
     jmp blkdev_write
@@ -572,6 +583,8 @@ sys_lseek:
     mov r9, [r8 + F_INODE]
     TYPE eax, r9
     cmp eax, S_IFIFO
+    je .espipe
+    cmp eax, 0xC000             ; S_IFSOCK
     je .espipe
     cmp eax, S_IFCHR
     jne .seek
@@ -1816,8 +1829,14 @@ vfs_ioctl:
     call fd_get
     test rax, rax
     jz ret_ebadf
+    mov r8, rax
     mov rax, [rax + F_INODE]
     TYPE ecx, rax
+    cmp ecx, 0xC000             ; S_IFSOCK: FIONREAD, interfacce di rete
+    jne .nosock
+    mov rdi, r8
+    jmp sock_ioctl
+.nosock:
     cmp ecx, S_IFCHR
     jne .notty
     cmp qword [rax + I_DEV], DEV_CONSOLE

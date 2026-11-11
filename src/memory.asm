@@ -736,7 +736,16 @@ heap_init:
     ret
 
 ; kmalloc: rdi = byte richiesti -> rax = puntatore (allineato a 16) o 0
+; (kmalloc e kfree si possono chiamare anche da un interrupt - lo fa la rete -
+; percio' lavorano a interrupt disabilitati)
 kmalloc:
+    pushfq
+    cli
+    call kmalloc_raw
+    popfq
+    ret
+
+kmalloc_raw:
     test rdi, rdi
     jz .fail
     cmp rdi, HEAP_MAX
@@ -850,6 +859,13 @@ kmalloc:
 
 ; kfree: rdi = puntatore restituito da kmalloc (0 è ammesso e ignorato)
 kfree:
+    pushfq
+    cli
+    call kfree_raw
+    popfq
+    ret
+
+kfree_raw:
     test rdi, rdi
     jz .done
     lea rsi, [rdi - HDR]
