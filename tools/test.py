@@ -353,7 +353,7 @@ def gui_tests():
         time.sleep(0.5)
         _p, wins, _o = gui()
         used1 = used()
-        check("programmi Wayland scorretti", "WLBAD OK" in out and out.count(" ok\n") == 13
+        check("programmi Wayland scorretti", "WLBAD OK" in out and out.count(" ok\n") == 17
               and list(wins) == ["Console"],
               "-> messaggi rotti, file sbagliati, alluvioni: scollegati, il kernel resta in piedi")
         check("niente memoria persa dalla grafica", abs(used1 - used0) <= 64,

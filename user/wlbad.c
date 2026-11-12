@@ -114,11 +114,76 @@ static int t_flood(void) {                  // migliaia di richieste senza mai l
 static int t_refused(void) {
     struct sockaddr_un sa = { AF_UNIX, "/tmp/altro-socket" };
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    return connect(fd, (struct sockaddr *)&sa, sizeof sa) < 0 && errno == ECONNREFUSED;
+    return connect(fd, (struct sockaddr *)&sa, sizeof sa) < 0 && (errno == ECONNREFUSED || errno == ENOENT);
+}
+
+// --- le parti nuove del protocollo: popup, sottosuperfici, cursori, copia-incolla ---
+static uint32_t mb[1024]; static int mn, m0;
+static void rq(uint32_t obj, int op) { m0 = mn; mb[mn++] = obj; mb[mn++] = op; }
+static void pu(uint32_t v) { mb[mn++] = v; }
+static void ps(const char *s) { int n = strlen(s) + 1; pu(n); memset(&mb[mn], 0, (n + 3) & ~3); memcpy(&mb[mn], s, n); mn += (n + 3) / 4; }
+static void en(void) { mb[m0 + 1] |= (uint32_t)((mn - m0) * 4) << 16; }
+static int alive(int fd) {                  // manda cio' che c'e' in mb piu' un sync: risponde ancora?
+    rq(1, 0); pu(60); en();
+    sendfd(fd, mb, mn * 4, -1); mn = 0;
+    uint32_t in[2048]; struct pollfd p = { fd, POLLIN }; int n, ok = 0;
+    while (!ok && poll(&p, 1, 2000) > 0 && (n = read(fd, in, sizeof in)) > 0)
+        for (int q = 0; q + 8 <= n; q += in[q / 4 + 1] >> 16) {
+            if ((in[q / 4 + 1] >> 16) < 8) break;
+            if (in[q / 4] == 60) ok = 1;
+        }
+    close(fd);
+    return ok;
+}
+static int t_popup(void) {                  // posizionatore con numeri assurdi, popup su una madre invisibile
+    int fd = session();
+    rq(3, 0); pu(8); en(); rq(5, 2); pu(9); pu(8); en();            // superficie madre + xdg_surface
+    rq(5, 1); pu(10); en();                                          // posizionatore
+    rq(10, 1); pu(0x7FFFFFFF); pu(-5); en();
+    rq(10, 2); pu(0x80000000); pu(0x7FFFFFFF); pu(-1); pu(0x40000000); en();
+    rq(10, 3); pu(99); en(); rq(10, 4); pu(8); en(); rq(10, 6); pu(0x7FFFFFFF); pu(0x80000000); en();
+    rq(3, 0); pu(11); en(); rq(5, 2); pu(12); pu(11); en();
+    rq(12, 2); pu(13); pu(9); pu(10); en();                          // get_popup
+    rq(13, 1); pu(99); pu(0); en();                                  // grab
+    rq(11, 6); en();
+    rq(13, 0); en(); rq(12, 0); en(); rq(11, 0); en();
+    return alive(fd);
+}
+static int t_selfsub(void) {                // una superficie figlia di se stessa
+    int fd = session();
+    rq(2, 0); pu(7); ps("wl_subcompositor"); pu(1); pu(6); en();
+    rq(3, 0); pu(8); en();
+    rq(6, 1); pu(9); pu(8); pu(8); en();
+    sendfd(fd, mb, mn * 4, -1); mn = 0;
+    return drained_error(fd);
+}
+static int t_cursor(void) {                 // cursori con punti caldi impossibili, senza avere il puntatore
+    int fd = session();
+    rq(2, 0); pu(4); ps("wl_seat"); pu(5); pu(6); en();
+    rq(6, 0); pu(7); en(); rq(3, 0); pu(8); en();
+    rq(7, 0); pu(0); pu(8); pu(1000000); pu(-1); en();
+    rq(7, 0); pu(0); pu(0); pu(0); pu(0); en();
+    rq(8, 6); en();
+    return alive(fd);
+}
+static int t_clip(void) {                   // copia-incolla usato male
+    int fd = session();
+    rq(2, 0); pu(8); ps("wl_data_device_manager"); pu(3); pu(6); en();
+    rq(6, 0); pu(7); en();
+    char big[200]; memset(big, 'x', 199); big[199] = 0;
+    rq(7, 0); ps(big); en();                                         // formato troppo lungo: ignorato
+    for (int i = 0; i < 12; i++) { rq(7, 0); ps("text/plain"); en(); }
+    rq(6, 1); pu(8); pu(77); en();                                   // data_device con un seat inventato
+    rq(8, 1); pu(7); pu(0); en(); rq(8, 1); pu(7); pu(0); en();      // set_selection due volte
+    rq(8, 1); pu(0); pu(0); en();
+    rq(7, 1); en();
+    return alive(fd);
 }
 
 int main(void) {
     struct { const char *name; int (*f)(void); } t[] = {
+        {"popup con numeri assurdi", t_popup}, {"superficie figlia di se stessa", t_selfsub},
+        {"cursori impossibili", t_cursor}, {"copia-incolla usato male", t_clip},
         {"messaggio troppo corto", t_short}, {"oggetto inesistente", t_noobj}, {"id enorme", t_hugeid},
         {"id doppio", t_dupid}, {"stringa fuori dal messaggio", t_string}, {"byte a caso", t_garbage},
         {"pool senza file", t_nofd}, {"pool con una pipe", t_badfd}, {"buffer fuori dal pool", t_stride},

@@ -75,6 +75,8 @@ DEV_WAYLAND equ 8           ; (non usato)
 DEV_PTMX    equ 9           ; /dev/ptmx: aprirlo crea un terminale (pty.asm)
 DEV_PTM     equ 10          ; capo master di un pty
 DEV_PTS     equ 11          ; capo slave: /dev/pts/N
+DEV_EPOLL   equ 12          ; epoll (epoll.asm): I_DATA = tabella
+DEV_EVENTFD equ 13          ; eventfd: I_DATA = contatore
 
 O_ACCMODE   equ 3
 O_RDONLY    equ 0

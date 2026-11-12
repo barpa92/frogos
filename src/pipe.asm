@@ -13,7 +13,7 @@ bits 64
 extern kmalloc, kfree, inode_new, file_new, file_put, fd_alloc, fd_get
 extern copy_to_user, copy_from_user, sleep_on, wakeup, do_kill
 extern signal_pending
-extern pty_poll
+extern pty_poll, ep_poll, efd_poll
 extern cur_task, poll_chan, ticks, fd_cloexec, fd_table, tty_readable
 
 P_HEAD      equ 0               ; prossimo byte da leggere
@@ -356,6 +356,10 @@ file_poll:
     sub rcx, DEV_PTM
     cmp rcx, 1
     jbe pty_poll
+    cmp qword [rax + I_DEV], DEV_EPOLL
+    je ep_poll
+    cmp qword [rax + I_DEV], DEV_EVENTFD
+    je efd_poll
     cmp qword [rax + I_DEV], DEV_CONSOLE
     jne .always
     call tty_readable

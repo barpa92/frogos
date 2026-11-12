@@ -7,6 +7,7 @@
 bits 64
 %include "vfs.inc"
 
+extern efd_read, efd_write
 extern pty_open, pty_opened, pty_mread, pty_sread, pty_mwrite, pty_swrite, pty_ioctl
 extern copy_to_user, copy_from_user, tty_read, tty_write, tty_ioctl, sys_getrandom
 extern pipe_read, pipe_write, proc_generate, blkdev_read, blkdev_write
@@ -373,6 +374,8 @@ vfs_read:
     je pty_mread
     cmp eax, DEV_PTS
     je pty_sread
+    cmp eax, DEV_EVENTFD
+    je efd_read
     xor eax, eax                ; /dev/null: sempre fine file
     ret
 .tty:
@@ -521,6 +524,8 @@ vfs_write:
     je pty_mwrite
     cmp eax, DEV_PTS
     je pty_swrite
+    cmp eax, DEV_EVENTFD
+    je efd_write
 .sink:
     mov rax, rdx                ; null, zero, random: accettano tutto
     ret

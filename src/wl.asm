@@ -1315,6 +1315,12 @@ h_surface:
     je .top
     cmp eax, SR_SUB
     je .top
+    test r13d, r13d
+    jz .norole
+    mov esi, r13d               ; deve esistere davvero
+    mov edx, T_BUFFER
+    call obj_get
+.norole:
     call .swap                  ; senza ruolo, o cursore: il buffer resta a disposizione
     cmp dword [rbp + SU_ROLE], SR_CURSOR
     jne .done

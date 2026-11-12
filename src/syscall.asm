@@ -20,6 +20,7 @@ extern pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap
 extern cur_kstack_top, uaccess_fixup, ticks, cur_task, timer_chan, tty_fg_pgrp
 extern do_exit, getc, kbd_avail, sleep_on, wakeup, signal_pending, signal_deliver, isr_return
 extern sys_alarm, sys_setitimer, sys_getitimer, sys_memfd_create, shm_frame, shm_convert, pmm_share
+extern sys_epoll_create, sys_epoll_create1, sys_epoll_ctl, sys_epoll_wait, sys_epoll_pwait, sys_eventfd, sys_eventfd2
 extern ux_socketpair, sys_mknod, sys_mknodat, kbd_set_layout, sys_fallocate
 extern sys_exit_thread, sys_futex, sys_set_tid_address, sys_gettid, sys_sched_yield
 extern sys_sched_getaffinity
@@ -152,6 +153,13 @@ sys_list:
     dq 34, sys_pause
     dq 37, sys_alarm
     dq 25, sys_mremap
+    dq 213, sys_epoll_create
+    dq 291, sys_epoll_create1
+    dq 233, sys_epoll_ctl
+    dq 232, sys_epoll_wait
+    dq 281, sys_epoll_pwait
+    dq 284, sys_eventfd
+    dq 290, sys_eventfd2
     dq 27, sys_mincore
     dq 157, sys_prctl
     dq 229, sys_clock_getres
