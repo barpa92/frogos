@@ -22,7 +22,7 @@ extern kmalloc, kfree, irq_install, mmio_map, inode_put, ticks
 extern vga_base, cur_x, cur_y, con_dirty, kbd_altgr
 extern wl_ptr_enter, wl_ptr_leave, wl_ptr_motion, wl_ptr_button
 extern wl_kbd_enter, wl_kbd_leave, wl_kbd_key, wl_kbd_mods, wl_close
-extern wl_frame_tick, emit_str, emit_dec
+extern wl_frame_tick, emit_str, emit_dec, wl_configure, wl_popup_done, wl_toggle_max, shm_kcopy
 
 DMG_MAX     equ 16
 CON_W       equ 640
@@ -36,6 +36,7 @@ COL_CLOSE     equ 0x00B03A2E
 PART_TITLE   equ 1
 PART_CONTENT equ 2
 PART_CLOSE   equ 3
+PART_RESIZE  equ 4
 
 section .data
 global gfx_on, kfocus, kmods, klock, mouse_x, mouse_y
@@ -55,6 +56,21 @@ drag_dx:    dd 0
 drag_dy:    dd 0
 dmg_n:      dd 0
 win_seq:    dd 0
+cur_custom: dd 0                ; 0 = freccia, 1 = cursore del programma, 2 = nascosto
+cur_w:      dd 0
+cur_h:      dd 0
+cur_hx:     dd 0
+cur_hy:     dd 0
+hit_edges:  dd 0
+res_edges:  dd 0
+res_x0:     dd 0
+res_y0:     dd 0
+res_w0:     dd 0
+res_h0:     dd 0
+res_lw:     dd 0
+res_lh:     dd 0
+last_click_t:   dq 0
+last_click_win: dq 0
 kheld:      dd 0                ; modificatori premuti (un bit per tasto)
 kmods:      dd 0                ; gli stessi nel formato di xkb
 klock:      dd 0                ; Caps Lock
@@ -91,11 +107,12 @@ con_seen:   resb 4000           ; cio' che e' gia' stato disegnato
             resb 8
 dmg:        resd DMG_MAX * 4
 mpkt:       resb 4
+cur_pix:    resd 64 * 64
 
 section .text
 global font
 global gui_init, gfx_enable, gui_tick, gui_key, gui_emit
-global win_create, win_destroy, win_damage, win_damage_rect, gui_start_move
+global win_create, win_destroy, win_damage, win_damage_rect, gui_start_move, win_place_children
 
 ; ============================================================================
 ;  Avvio: font e mouse
@@ -274,6 +291,8 @@ gfx_enable:
     xor esi, esi
     mov edx, CON_W
     mov ecx, CON_H
+    xor r8d, r8d
+    xor r9d, r9d
     call win_create
     test rax, rax
     jz .nocon
@@ -376,10 +395,16 @@ win_damage:
     mov esi, [rdi + W_Y]
     mov edx, [rdi + W_W]
     mov ecx, [rdi + W_H]
-    lea edx, [rdx + rax + BORDER]
-    lea ecx, [rcx + rsi + BORDER]
-    lea edi, [rax - BORDER]
+    add edx, eax
+    add ecx, esi
+    test dword [rdi + W_FLAGS], WF_NOFRAME
+    jnz .bare
+    add edx, BORDER
+    add ecx, BORDER
+    sub eax, BORDER
     sub esi, TITLE_H + BORDER
+.bare:
+    mov edi, eax
     jmp damage_add
 
 ; win_damage_rect: rdi = finestra, esi = x, edx = y, ecx = larghezza,
@@ -490,6 +515,9 @@ compose_row:
     mov rbx, [rbx + W_NEXT]
     jmp .w
 .cursor:
+    cmp dword [cur_custom], 1
+    je .custom
+    ja .blit                    ; nascosto
     mov eax, r12d
     sub eax, [mouse_y]
     cmp eax, CUR_H
@@ -517,6 +545,52 @@ compose_row:
     inc edi
     dec ecx
     jnz .c
+    jmp .blit
+.custom:                        ; il cursore scelto dal programma, con la trasparenza
+    mov eax, r12d
+    sub eax, [mouse_y]
+    add eax, [cur_hy]
+    cmp eax, [cur_h]
+    jae .blit
+    imul eax, [cur_w]
+    lea rsi, [cur_pix + rax*4]
+    mov edi, [mouse_x]
+    sub edi, [cur_hx]
+    mov ecx, [cur_w]
+.cl:
+    mov edx, [rsi]
+    add rsi, 4
+    cmp edi, r13d
+    jl .cln
+    cmp edi, r14d
+    jge .cln
+    mov eax, edx
+    shr eax, 24
+    jz .cln
+    movsxd r10, edi
+    cmp eax, 255
+    je .clo
+    mov r9d, 255
+    sub r9d, eax
+    mov r8d, [linebuf + r10*4]
+    mov eax, r8d
+    and eax, 0x00FF00FF
+    imul eax, r9d
+    shr eax, 8
+    and eax, 0x00FF00FF
+    and r8d, 0x0000FF00
+    imul r8d, r9d
+    shr r8d, 8
+    and r8d, 0x0000FF00
+    or eax, r8d
+    add edx, eax                ; il programma manda colori gia' moltiplicati
+.clo:
+    and edx, 0x00FFFFFF
+    mov [linebuf + r10*4], edx
+.cln:
+    inc edi
+    dec ecx
+    jnz .cl
 .blit:
     mov eax, r12d
     imul eax, eax, SCR_W * 4
@@ -580,6 +654,18 @@ draw_win_row:
     add r10d, r8d
     mov r11d, [rbx + W_H]
     add r11d, r9d
+    test dword [rbx + W_FLAGS], WF_NOFRAME
+    jz .framed
+    cmp r12d, r9d               ; senza cornice: solo il contenuto
+    jl .ret
+    cmp r12d, r11d
+    jge .ret
+    cmp r10d, r13d
+    jle .ret
+    cmp r8d, r14d
+    jge .ret
+    jmp .content
+.framed:
     lea eax, [r9 - TITLE_H - BORDER]
     cmp r12d, eax
     jl .ret
@@ -607,6 +693,7 @@ draw_win_row:
     call fill_span
     cmp r12d, r9d
     jl .title
+.content:
     mov edi, r8d                ; il contenuto
     cmp edi, r13d
     jge .x0
@@ -902,10 +989,14 @@ win_create:
     push r13
     push r14
     push r15
+    push rbp
+    sub rsp, 8
     mov r12, rdi
     mov r13, rsi
     mov r14d, edx
     mov r15d, ecx
+    mov ebp, r8d
+    mov [rsp], r9
     mov edi, W_SIZEOF
     call kmalloc
     test rax, rax
@@ -919,10 +1010,27 @@ win_create:
     mov [rbx + W_SURF], r13
     mov [rbx + W_W], r14d
     mov [rbx + W_H], r15d
+    mov [rbx + W_FLAGS], ebp
     mov eax, [win_seq]
     inc eax
     mov [win_seq], eax
     mov [rbx + W_ID], eax
+    mov rdx, [rsp]
+    test rdx, rdx
+    jz .top
+    mov [rbx + W_PARENT], rdx   ; figlia: dove dice la superficie, rispetto alla madre
+    mov eax, [r13 + SU_PX]
+    mov [rbx + W_RX], eax
+    add eax, [rdx + W_X]
+    mov [rbx + W_X], eax
+    mov eax, [r13 + SU_PY]
+    mov [rbx + W_RY], eax
+    add eax, [rdx + W_Y]
+    mov [rbx + W_Y], eax
+    mov rdi, rbx
+    call win_append
+    jmp .shown
+.top:
     and eax, 7                  ; a cascata
     imul ecx, eax, 36
     add ecx, 150
@@ -931,7 +1039,8 @@ win_create:
     jle .xok
     mov ecx, SCR_W - BORDER
     sub ecx, r14d
-    jns .xok
+    cmp ecx, BORDER
+    jge .xok
     mov ecx, BORDER
 .xok:
     mov [rbx + W_X], ecx
@@ -951,10 +1060,13 @@ win_create:
     call win_append
     mov rdi, rbx
     call set_focus
+.shown:
     mov rdi, rbx
     call win_damage
     mov rax, rbx
 .out:
+    add rsp, 8
+    pop rbp
     pop r15
     pop r14
     pop r13
@@ -992,21 +1104,99 @@ win_unlink:
     ret
 
 win_raise:
-    cmp qword [rdi + W_NEXT], 0
-    je .ret
-    push rdi
+    push rbx
+    mov rbx, rdi
+    cmp qword [rbx + W_NEXT], 0
+    je .kids
     call win_unlink
-    mov rdi, [rsp]
+    mov rdi, rbx
     call win_append
-    pop rdi
-    jmp win_damage
+    mov rdi, rbx
+    call win_damage
+.kids:                          ; le figlie restano sopra la madre
+    mov rdi, [win_list]
+.k:
+    cmp rdi, rbx
+    je .out
+    test rdi, rdi
+    jz .out
+    cmp [rdi + W_PARENT], rbx
+    je .raise
+    mov rdi, [rdi + W_NEXT]
+    jmp .k
+.raise:
+    call win_raise
+    jmp .kids
+.out:
+    pop rbx
+    ret
+
+; win_root: rdi = finestra -> rax = la finestra principale a cui appartiene
+win_root:
+    mov rax, rdi
+.l:
+    mov rdx, [rax + W_PARENT]
+    test rdx, rdx
+    jz .ret
+    mov rax, rdx
+    jmp .l
 .ret:
+    ret
+
+; win_place_children: rdi = finestra che si e' mossa -> le figlie la seguono
+win_place_children:
+    push rbx
+    push r12
+    mov r12, rdi
+    mov rbx, [win_list]
+.l:
+    test rbx, rbx
+    jz .out
+    cmp [rbx + W_PARENT], r12
+    jne .n
+    mov rdi, rbx
+    call win_damage
+    mov eax, [r12 + W_X]
+    add eax, [rbx + W_RX]
+    mov [rbx + W_X], eax
+    mov eax, [r12 + W_Y]
+    add eax, [rbx + W_RY]
+    mov [rbx + W_Y], eax
+    mov rdi, rbx
+    call win_damage
+    mov rdi, rbx
+    call win_place_children
+.n:
+    mov rbx, [rbx + W_NEXT]
+    jmp .l
+.out:
+    pop r12
+    pop rbx
     ret
 
 ; win_destroy: rdi = finestra -> sparisce dallo schermo e dalla memoria
 win_destroy:
     push rbx
     mov rbx, rdi
+.kids:                          ; prima le figlie (popup, sottosuperfici)
+    mov rdi, [win_list]
+.k:
+    test rdi, rdi
+    jz .self
+    cmp [rdi + W_PARENT], rbx
+    je .kill
+    mov rdi, [rdi + W_NEXT]
+    jmp .k
+.kill:
+    mov rax, [rdi + W_SURF]
+    test rax, rax
+    jz .k1
+    mov qword [rax + SU_WIN], 0
+.k1:
+    call win_destroy
+    jmp .kids
+.self:
+    mov rdi, rbx
     call win_damage
     mov rdi, rbx
     call win_unlink
@@ -1015,6 +1205,10 @@ win_destroy:
     mov qword [drag_win], 0
     mov dword [grab], 0
 .nd:
+    cmp [last_click_win], rbx
+    jne .nl
+    mov qword [last_click_win], 0
+.nl:
     cmp [pfocus], rbx
     jne .np
     mov qword [pfocus], 0
@@ -1023,13 +1217,16 @@ win_destroy:
     cmp [kfocus], rbx
     jne .nk
     mov qword [kfocus], 0
-    mov rax, win_list           ; la tastiera passa alla finestra in cima
+    mov rax, [win_list]         ; la tastiera passa alla finestra principale in cima
     xor edi, edi
 .top:
-    mov rax, [rax]
     test rax, rax
     jz .gottop
+    test dword [rax + W_FLAGS], WF_CHILD
+    jnz .tn
     mov rdi, rax
+.tn:
+    mov rax, [rax + W_NEXT]
     jmp .top
 .gottop:
     call set_focus
@@ -1089,42 +1286,80 @@ win_at:
     jz .ret
     mov r10d, [rcx + W_X]
     mov r11d, [rcx + W_Y]
-    lea edi, [r10 - BORDER]
-    cmp r8d, edi
-    jl .n
-    lea edi, [r11 - TITLE_H - BORDER]
-    cmp r9d, edi
-    jl .n
     mov edi, [rcx + W_W]
-    add edi, r10d
-    lea esi, [rdi + BORDER]
-    cmp r8d, esi
-    jge .n
+    add edi, r10d               ; X + W
     mov esi, [rcx + W_H]
-    add esi, r11d
-    lea esi, [rsi + BORDER]
+    add esi, r11d               ; Y + H
+    test dword [rcx + W_FLAGS], WF_NOFRAME
+    jnz .bare
+    sub r10d, BORDER
+    cmp r8d, r10d
+    jl .n
+    add r10d, BORDER
+    sub r11d, TITLE_H + BORDER
+    cmp r9d, r11d
+    jl .n
+    add r11d, TITLE_H + BORDER
+    add edi, BORDER
+    cmp r8d, edi
+    jge .n
+    sub edi, BORDER
+    add esi, BORDER
     cmp r9d, esi
     jge .n
+    sub esi, BORDER
     mov rax, rcx
     mov edx, PART_TITLE
     cmp r9d, r11d
     jl .tb
+    mov dword [hit_edges], 0
     cmp r8d, r10d
-    jl .n
+    jl .n                       ; lato sinistro: si trascina
     cmp r8d, edi
-    jge .n
-    sub esi, BORDER
+    jl .e1
+    or dword [hit_edges], 8     ; lato destro
+.e1:
     cmp r9d, esi
-    jge .n
+    jl .e2
+    or dword [hit_edges], 2     ; lato basso
+.e2:
+    cmp dword [hit_edges], 0
+    jne .edge
     mov edx, PART_CONTENT
+    jmp .n
+.edge:
+    test dword [rcx + W_FLAGS], WF_CONSOLE
+    jnz .n
+    mov edx, PART_RESIZE
+    sub edi, 16                 ; vicino all'angolo: tutti e due i lati
+    cmp r8d, edi
+    jl .e3
+    or dword [hit_edges], 8
+.e3:
+    sub esi, 16
+    cmp r9d, esi
+    jl .n
+    or dword [hit_edges], 2
     jmp .n
 .tb:
     test dword [rcx + W_FLAGS], WF_CONSOLE
     jnz .n
-    lea esi, [rdi - 20]
-    cmp r8d, esi
+    sub edi, 20
+    cmp r8d, edi
     jl .n
     mov edx, PART_CLOSE
+    jmp .n
+.bare:
+    cmp r8d, r10d
+    jl .n
+    cmp r9d, r11d
+    jl .n
+    cmp r8d, edi
+    jge .n
+    cmp r9d, esi
+    jge .n
+    mov rax, rcx
+    mov edx, PART_CONTENT
 .n:
     mov rcx, [rcx + W_NEXT]
     jmp .l
@@ -1147,6 +1382,8 @@ ptr_refocus:
 .t:
     cmp rbx, [pfocus]
     je .same
+    xor edi, edi                ; il cursore torna la freccia: il nuovo
+    call gui_cursor_mode        ; programma, se vuole, ne mette uno suo
     mov rdi, [pfocus]
     test rdi, rdi
     jz .e
@@ -1156,10 +1393,7 @@ ptr_refocus:
     test rbx, rbx
     jz .out
     mov rdi, rbx
-    mov esi, [mouse_x]
-    sub esi, [rbx + W_X]
-    mov edx, [mouse_y]
-    sub edx, [rbx + W_Y]
+    call local_xy
     call wl_ptr_enter
     jmp .out
 .same:
@@ -1168,10 +1402,7 @@ ptr_refocus:
     test r12d, r12d
     jz .out
     mov rdi, rbx
-    mov esi, [mouse_x]
-    sub esi, [rbx + W_X]
-    mov edx, [mouse_y]
-    sub edx, [rbx + W_Y]
+    call local_xy
     call wl_ptr_motion
 .out:
     pop r12
@@ -1209,6 +1440,8 @@ gui_start_move:
     pop rdi
     mov qword [pfocus], 0
 start_drag:
+    test dword [rdi + W_FLAGS], WF_CHILD | WF_MAX
+    jnz .ret
     mov [drag_win], rdi
     mov eax, [mouse_x]
     sub eax, [rdi + W_X]
@@ -1297,20 +1530,16 @@ mouse_event:
     cmp esi, r13d
     je .buttons
 .moved:
+    push rdi
+    push rsi
+    call cursor_damage          ; dov'era
+    pop rsi
+    pop rdi
     mov [mouse_x], edi
     mov [mouse_y], esi
-    mov edi, r12d
-    mov esi, r13d
-    lea edx, [r12 + CUR_W]
-    lea ecx, [r13 + CUR_H]
-    call damage_add
-    mov edi, [mouse_x]
-    mov esi, [mouse_y]
-    lea edx, [rdi + CUR_W]
-    lea ecx, [rsi + CUR_H]
-    call damage_add
+    call cursor_damage          ; dov'e' ora
     cmp dword [grab], 2
-    jne .nomove
+    jne .noresize0
     mov rbx, [drag_win]         ; la finestra segue il puntatore
     mov rdi, rbx
     call win_damage
@@ -1319,6 +1548,8 @@ mouse_event:
     mov [rbx + W_X], eax
     mov eax, [mouse_y]
     sub eax, [drag_dy]
+    test dword [rbx + W_FLAGS], WF_NOFRAME
+    jnz .yk
     cmp eax, TITLE_H + BORDER
     jge .yk
     mov eax, TITLE_H + BORDER
@@ -1326,6 +1557,13 @@ mouse_event:
     mov [rbx + W_Y], eax
     mov rdi, rbx
     call win_damage
+    mov rdi, rbx
+    call win_place_children
+    jmp .buttons
+.noresize0:
+    cmp dword [grab], 3
+    jne .nomove
+    call resize_step            ; il programma riceve la dimensione voluta
     jmp .buttons
 .nomove:
     cmp dword [grab], 1
@@ -1333,10 +1571,7 @@ mouse_event:
     mov rdi, [pfocus]
     test rdi, rdi
     jz .buttons
-    mov esi, [mouse_x]
-    sub esi, [rdi + W_X]
-    mov edx, [mouse_y]
-    sub edx, [rdi + W_Y]
+    call local_xy
     call wl_ptr_motion
     jmp .buttons
 .hover:
@@ -1355,9 +1590,17 @@ mouse_event:
     bt r14d, r12d
     jc .press
     cmp dword [grab], 2         ; --- rilascio
-    jne .r1
+    jb .r1
     test r12d, r12d
     jnz .bn
+    cmp dword [grab], 3
+    jne .r0
+    mov rdi, [drag_win]         ; fine del ridimensionamento
+    mov esi, [res_lw]
+    mov edx, [res_lh]
+    xor ecx, ecx
+    call wl_configure
+.r0:
     mov dword [grab], 0
     xor esi, esi
     call ptr_refocus
@@ -1391,14 +1634,18 @@ mouse_event:
 .p0:
     cmp dword [grab], 0
     jne .bn
+    call popup_dismiss          ; un clic fuori dai menu aperti li chiude
     call win_at
     test rax, rax
     jz .bn
     mov rbx, rax
     push rdx
     mov rdi, rbx                ; un clic porta la finestra in cima e le da' la tastiera
+    call win_root
+    push rax
+    mov rdi, rax
     call win_raise
-    mov rdi, rbx
+    pop rdi
     call set_focus
     pop rdx
     cmp edx, PART_CONTENT
@@ -1424,12 +1671,35 @@ mouse_event:
     call wl_close
     jmp .bn
 .p2:
+    push rdx
     mov rdi, [pfocus]
     test rdi, rdi
     jz .p3
     call wl_ptr_leave
     mov qword [pfocus], 0
 .p3:
+    pop rdx
+    cmp edx, PART_RESIZE
+    jne .p4
+    mov rdi, rbx
+    mov esi, [hit_edges]
+    call start_resize
+    jmp .bn
+.p4:
+    mov rax, [ticks]            ; doppio clic sul titolo: massimizza / ripristina
+    mov rcx, rax
+    sub rcx, [last_click_t]
+    mov [last_click_t], rax
+    cmp rcx, 40
+    ja .p5
+    cmp [last_click_win], rbx
+    jne .p5
+    mov qword [last_click_win], 0
+    mov rdi, rbx
+    call wl_toggle_max
+    jmp .bn
+.p5:
+    mov [last_click_win], rbx
     mov rdi, rbx
     call start_drag
 .bn:
@@ -1442,6 +1712,273 @@ mouse_event:
     pop r12
     pop rbx
 .ret0:
+    ret
+
+; local_xy: rdi = finestra -> esi, edx = puntatore nelle coordinate della superficie
+local_xy:
+    mov esi, [mouse_x]
+    sub esi, [rdi + W_X]
+    add esi, [rdi + W_GX]
+    mov edx, [mouse_y]
+    sub edx, [rdi + W_Y]
+    add edx, [rdi + W_GY]
+    ret
+
+; cursor_damage: la zona dello schermo coperta dal cursore
+cursor_damage:
+    mov edi, [mouse_x]
+    mov esi, [mouse_y]
+    cmp dword [cur_custom], 1
+    je .custom
+    lea edx, [rdi + CUR_W]
+    lea ecx, [rsi + CUR_H]
+    jmp damage_add
+.custom:
+    sub edi, [cur_hx]
+    sub esi, [cur_hy]
+    mov edx, edi
+    add edx, [cur_w]
+    mov ecx, esi
+    add ecx, [cur_h]
+    jmp damage_add
+
+; gui_cursor_mode: edi = 0 freccia del compositore, 2 nascosto
+global gui_cursor_mode, gui_set_cursor, gui_start_resize, win_maximize, win_restore, pfocus
+gui_cursor_mode:
+    cmp edi, [cur_custom]
+    je .ret
+    push rdi
+    call cursor_damage
+    pop rdi
+    mov [cur_custom], edi
+    jmp cursor_damage
+.ret:
+    ret
+
+; gui_set_cursor: rdi = file dei pixel, rsi = posizione, edx = stride,
+; ecx = larghezza, r8d = altezza, r9d = punto caldo (x | y << 16).
+; L'immagine (al massimo 64x64) viene copiata: il buffer torna subito libero.
+gui_set_cursor:
+    cmp ecx, 64
+    ja .ret
+    cmp r8d, 64
+    ja .ret
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13d, edx
+    mov r14d, ecx
+    mov r15d, r8d
+    mov ebp, r9d
+    call cursor_damage
+    mov [cur_w], r14d
+    mov [cur_h], r15d
+    movzx eax, bp
+    mov [cur_hx], eax
+    shr ebp, 16
+    mov [cur_hy], ebp
+    mov dword [cur_custom], 1
+    mov rbp, cur_pix
+.row:
+    test r15d, r15d
+    jz .done
+    mov rdi, rbx
+    mov rsi, r12
+    mov rdx, rbp
+    lea ecx, [r14*4]
+    call shm_kcopy
+    add r12, r13
+    lea rbp, [rbp + r14*4]
+    dec r15d
+    jmp .row
+.done:
+    call cursor_damage
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+.ret:
+    ret
+
+; popup_dismiss: clic mentre c'e' un popup con presa (un menu): se cade
+; fuori dalle finestre di quel programma, i suoi popup si chiudono
+popup_dismiss:
+    push rbx
+    push r12
+    xor r12d, r12d
+    mov rbx, [win_list]
+.find:
+    test rbx, rbx
+    jz .found
+    test dword [rbx + W_FLAGS], WF_GRAB
+    jz .fn
+    mov r12, rbx
+.fn:
+    mov rbx, [rbx + W_NEXT]
+    jmp .find
+.found:
+    test r12, r12
+    jz .out
+    call win_at
+    test rax, rax
+    jz .close
+    mov rcx, [rax + W_CLIENT]
+    cmp rcx, [r12 + W_CLIENT]
+    je .out
+.close:
+    mov rbx, [win_list]
+.c:
+    test rbx, rbx
+    jz .out
+    test dword [rbx + W_FLAGS], WF_GRAB
+    jz .cn
+    and dword [rbx + W_FLAGS], ~WF_GRAB
+    mov rdi, rbx
+    call wl_popup_done
+.cn:
+    mov rbx, [rbx + W_NEXT]
+    jmp .c
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; start_resize: rdi = finestra, esi = lati (2 = basso, 8 = destro)
+start_resize:
+    test dword [rdi + W_FLAGS], WF_CONSOLE | WF_CHILD | WF_MAX
+    jnz .ret
+    and esi, 10
+    jz .ret
+    mov [drag_win], rdi
+    mov [res_edges], esi
+    mov eax, [mouse_x]
+    mov [res_x0], eax
+    mov eax, [mouse_y]
+    mov [res_y0], eax
+    mov eax, [rdi + W_W]
+    mov [res_w0], eax
+    mov [res_lw], eax
+    mov eax, [rdi + W_H]
+    mov [res_h0], eax
+    mov [res_lh], eax
+    mov dword [grab], 3
+.ret:
+    ret
+
+; gui_start_resize: il programma chiede di essere ridimensionato (xdg_toplevel.resize)
+gui_start_resize:
+    cmp dword [grab], 1
+    jne start_resize.ret
+    cmp rdi, [pfocus]
+    jne start_resize.ret
+    push rdi
+    push rsi
+    call wl_ptr_leave
+    pop rsi
+    pop rdi
+    mov qword [pfocus], 0
+    jmp start_resize
+
+resize_step:
+    mov rdi, [drag_win]
+    mov esi, [res_w0]
+    test dword [res_edges], 8
+    jz .h
+    add esi, [mouse_x]
+    sub esi, [res_x0]
+    cmp esi, 96
+    jge .h
+    mov esi, 96
+.h:
+    mov edx, [res_h0]
+    test dword [res_edges], 2
+    jz .send
+    add edx, [mouse_y]
+    sub edx, [res_y0]
+    cmp edx, 48
+    jge .send
+    mov edx, 48
+.send:
+    cmp esi, [res_lw]
+    jne .go
+    cmp edx, [res_lh]
+    je .ret
+.go:
+    mov [res_lw], esi
+    mov [res_lh], edx
+    mov ecx, 1                  ; "ti sto ridimensionando"
+    jmp wl_configure
+.ret:
+    ret
+
+; win_maximize: rdi = finestra -> a tutto schermo (meno la cornice);
+; esi, edx = la dimensione che il contenuto deve prendere
+win_maximize:
+    push rbx
+    mov rbx, rdi
+    test dword [rbx + W_FLAGS], WF_MAX
+    jnz .size
+    call win_damage
+    mov eax, [rbx + W_X]
+    mov [rbx + W_SX], eax
+    mov eax, [rbx + W_Y]
+    mov [rbx + W_SY], eax
+    mov eax, [rbx + W_W]
+    mov [rbx + W_SW], eax
+    mov eax, [rbx + W_H]
+    mov [rbx + W_SH], eax
+    or dword [rbx + W_FLAGS], WF_MAX
+    mov dword [rbx + W_X], 0
+    mov dword [rbx + W_Y], 0
+    test dword [rbx + W_FLAGS], WF_NOFRAME
+    jnz .moved
+    mov dword [rbx + W_X], BORDER
+    mov dword [rbx + W_Y], TITLE_H + BORDER
+.moved:
+    mov rdi, rbx
+    call win_damage
+    mov rdi, rbx
+    call win_place_children
+.size:
+    mov esi, SCR_W
+    mov edx, SCR_H
+    test dword [rbx + W_FLAGS], WF_NOFRAME
+    jnz .out
+    mov esi, SCR_W - 2 * BORDER
+    mov edx, SCR_H - TITLE_H - 2 * BORDER
+.out:
+    pop rbx
+    ret
+
+; win_restore: rdi = finestra massimizzata -> torna dov'era; esi, edx = dimensione di prima
+win_restore:
+    push rbx
+    mov rbx, rdi
+    xor esi, esi
+    xor edx, edx
+    test dword [rbx + W_FLAGS], WF_MAX
+    jz .out
+    call win_damage
+    and dword [rbx + W_FLAGS], ~WF_MAX
+    mov eax, [rbx + W_SX]
+    mov [rbx + W_X], eax
+    mov eax, [rbx + W_SY]
+    mov [rbx + W_Y], eax
+    mov rdi, rbx
+    call win_damage
+    mov rdi, rbx
+    call win_place_children
+    mov esi, [rbx + W_SW]
+    mov edx, [rbx + W_SH]
+.out:
+    pop rbx
     ret
 
 ; ============================================================================

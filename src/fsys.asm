@@ -1149,6 +1149,43 @@ mknod_user:
     pop rbx
     ret
 
+; fallocate(fd, mode, offset, len): modo 0 = "il file arrivi almeno fin qui".
+; Lo spazio vero arriva quando si scrive; le altre modalita' non ci sono.
+global sys_fallocate
+sys_fallocate:
+    test esi, esi
+    jnz .nosup
+    push rbx
+    push r12
+    lea r12, [rdx + rcx]
+    call fd_get
+    test rax, rax
+    jz .badf
+    mov rbx, [rax + F_INODE]
+    mov eax, [rbx + I_MODE]
+    and eax, S_IFMT
+    cmp eax, S_IFREG
+    jne .nodev
+    xor eax, eax
+    cmp r12, [rbx + I_SIZE]
+    jbe .out
+    mov rdi, rbx
+    mov rsi, r12
+    call do_truncate
+    jmp .out
+.nodev:
+    mov rax, -ENODEV
+    jmp .out
+.badf:
+    mov rax, -EBADF
+.out:
+    pop r12
+    pop rbx
+    ret
+.nosup:
+    mov rax, -95                ; EOPNOTSUPP
+    ret
+
 sys_mknod:                      ; mknod(path, mode, dev)
     mov rdx, rsi
     mov rsi, rdi

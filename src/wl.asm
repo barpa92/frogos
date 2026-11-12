@@ -21,6 +21,8 @@ bits 64
 extern kmalloc, kfree, ticks, sock_wake, inode_put, inode_new, file_new, file_put
 extern shm_convert, gfx_enable, kfocus, kmods, klock, kbd_layout
 extern win_create, win_destroy, win_damage, win_damage_rect, gui_start_move, ptr_reenter
+extern gui_cursor_mode, gui_set_cursor, gui_start_resize, win_maximize, win_restore, pfocus
+extern win_place_children
 
 NOBJ        equ 512             ; oggetti per programma
 OUTSZ       equ 16384           ; eventi in attesa di essere letti
@@ -45,7 +47,11 @@ C_PTRV      equ 180
 C_KBD       equ 184
 C_KBDV      equ 188
 C_MAXID     equ 192             ; dword: id piu' alto mai usato
-C_SIZEOF    equ 200
+C_DDEV      equ 196             ; dword: id di wl_data_device (copia-incolla)
+C_SOBJ      equ 200             ; NSOBJ oggetti creati dal compositore (id da 0xFF000000)
+NSOBJ       equ 8
+C_SIZEOF    equ 200 + NSOBJ * 16
+SERVER_ID   equ 0xFF000000
 
 CF_DEAD     equ 1               ; errore o chiusura: non riceve piu' niente
 CF_CLEAN    equ 2               ; oggetti gia' liberati
@@ -72,7 +78,30 @@ T_XDGSURF   equ 14
 T_TOPLEVEL  equ 15
 T_DECOMGR   equ 16
 T_DECO      equ 17
-T_COUNT     equ 18
+T_SUBCOMP   equ 18
+T_SUBSURF   equ 19
+T_DDM       equ 20              ; wl_data_device_manager
+T_DDEV      equ 21
+T_DSOURCE   equ 22
+T_OFFER     equ 23
+T_POSITIONER equ 24
+T_POPUP     equ 25
+T_KDEMGR    equ 26              ; org_kde_kwin_server_decoration_manager (per GTK 3)
+T_KDEDECO   equ 27
+T_COUNT     equ 28
+
+; --- xdg_positioner -----------------------------------------------------------
+PZ_W        equ 0
+PZ_H        equ 4
+PZ_AX       equ 8
+PZ_AY       equ 12
+PZ_AW       equ 16
+PZ_AH       equ 20
+PZ_ANCHOR   equ 24
+PZ_GRAV     equ 28
+PZ_OX       equ 32
+PZ_OY       equ 36
+PZ_SIZEOF   equ 40
 
 ; --- wl_buffer ----------------------------------------------------------------
 B_INODE     equ 0
@@ -108,6 +137,11 @@ B_SIZEOF    equ 32
 
 section .data
 client_list: dq 0
+cursor_surf: dq 0               ; la superficie che fa da cursore
+sel_client: dq 0                ; chi possiede cio' che e' stato copiato
+sel_source: dd 0
+sel_gen:    dd 0
+sel_n:      dd 0
 serial:     dd 0
 cb_pending: dd 0
 
@@ -116,6 +150,8 @@ align 8
 handlers:   dq wl_bad, h_display, h_registry, h_compositor, h_shm, h_pool, h_simple
             dq h_surface, h_simple, h_seat, h_pointer, h_simple, h_simple, h_wmbase
             dq h_xdgsurf, h_toplevel, h_decomgr, h_deco
+            dq h_subcomp, h_subsurf, h_ddm, h_ddev, h_dsource, h_offer, h_positioner
+            dq h_popup, h_kdemgr, h_kdedeco
 ; cio' che il registro annuncia: nome, tipo, versione massima
 globals:    dq g_comp
             dd T_COMPOSITOR, 4
@@ -129,6 +165,12 @@ globals:    dq g_comp
             dd T_OUTPUT, 2
             dq g_deco
             dd T_DECOMGR, 1
+            dq g_sub
+            dd T_SUBCOMP, 1
+            dq g_ddm
+            dd T_DDM, 3
+            dq g_kde
+            dd T_KDEMGR, 1
 NGLOBALS    equ ($ - globals) / 16
             dq 0
 g_comp:     db "wl_compositor", 0
@@ -137,6 +179,12 @@ g_wm:       db "xdg_wm_base", 0
 g_seat:     db "wl_seat", 0
 g_out:      db "wl_output", 0
 g_deco:     db "zxdg_decoration_manager_v1", 0
+g_sub:      db "wl_subcompositor", 0
+g_ddm:      db "wl_data_device_manager", 0
+g_kde:      db "org_kde_kwin_server_decoration_manager", 0
+; ancora e gravita' di xdg_positioner: 0 centro, 1 sinistra/alto, 2 destra/basso
+pz_horiz:   db 0, 0, 0, 1, 2, 1, 1, 2, 2
+pz_vert:    db 0, 1, 2, 0, 0, 1, 2, 1, 2
 s_seat0:    db "seat0", 0
 s_make:     db "Frog", 0
 s_model:    db "schermo", 0
@@ -156,11 +204,13 @@ section .bss
 wl_rsp:     resq 1
 evp:        resq 1
 evbuf:      resb 4096 + 64
+sel_mimes:  resb 8 * 64         ; i formati offerti da chi ha copiato
 
 section .text
 global wl_connect, wl_disconnect, wl_input, wl_out_pop, wl_poll, wl_take_fd, wl_put_fd
 global wl_ptr_enter, wl_ptr_leave, wl_ptr_motion, wl_ptr_button
 global wl_kbd_enter, wl_kbd_leave, wl_kbd_key, wl_kbd_mods, wl_close, wl_frame_tick
+global wl_configure, wl_popup_done, wl_toggle_max
 
 ; ============================================================================
 ;  Eventi verso il programma (rbx)
@@ -312,11 +362,20 @@ obj_get:
 obj_del:
     push r12
     mov r12d, esi
+    cmp esi, SERVER_ID          ; gli id del compositore non si annunciano liberi
+    jae .server
     mov eax, esi
     shl eax, 4
     add rax, [rbx + C_OBJS]
     call obj_cleanup
     EVENT 1, 1, r12d
+    pop r12
+    ret
+.server:
+    sub esi, SERVER_ID
+    shl esi, 4
+    lea rax, [rbx + C_SOBJ + rsi]
+    mov dword [rax + O_TYPE], 0
     pop r12
     ret
 
@@ -345,6 +404,47 @@ obj_cleanup:
     je .pointer
     cmp eax, T_KEYBOARD
     je .keyboard
+    cmp eax, T_POPUP
+    je .child
+    cmp eax, T_SUBSURF
+    je .child
+    cmp eax, T_POSITIONER
+    je .free
+    cmp eax, T_DSOURCE
+    je .source
+    cmp eax, T_DDEV
+    je .ddev
+    jmp .out
+.free:
+    test r14, r14
+    jz .out
+    mov rdi, r14
+    call kfree
+    jmp .out
+.source:
+    cmp [sel_client], rbx       ; era la selezione: non c'e' piu' niente da incollare
+    jne .free
+    cmp [sel_source], r13d
+    jne .free
+    mov qword [sel_client], 0
+    inc dword [sel_gen]
+    jmp .free
+.ddev:
+    cmp [rbx + C_DDEV], r13d
+    jne .out
+    mov dword [rbx + C_DDEV], 0
+    jmp .out
+.child:                         ; popup o sottosuperficie: la superficie resta, senza ruolo
+    test r14, r14
+    jz .out
+    mov dword [r14 + SU_ROLE], SR_NONE
+    mov dword [r14 + SU_POPUP], 0
+    and dword [r14 + SU_FLAGS], ~(SUF_CONFIG | SUF_GRAB)
+    mov rdi, [r14 + SU_WIN]
+    test rdi, rdi
+    jz .out
+    mov qword [r14 + SU_WIN], 0
+    call win_destroy
     jmp .out
 .pool:
     mov rdi, r14
@@ -383,20 +483,26 @@ obj_cleanup:
     jz .s1
     call win_destroy
 .s1:
-    mov rcx, [rbx + C_OBJS]     ; xdg_surface e xdg_toplevel restano orfani
+    cmp [cursor_surf], r14
+    jne .s0
+    mov qword [cursor_surf], 0
+.s0:
+    mov rcx, [rbx + C_OBJS]     ; chi la nominava (xdg_surface, popup, figlie...) resta orfano
     mov edx, [rbx + C_MAXID]
 .ss:
     add rcx, 16
     dec edx
     js .s2
+    cmp dword [rcx + O_TYPE], T_SURFACE
+    jne .s4
+    mov rax, [rcx + O_DATA]
+    cmp [rax + SU_PARENT], r14
+    jne .ss
+    mov qword [rax + SU_PARENT], 0
+    jmp .ss
+.s4:
     cmp [rcx + O_DATA], r14
     jne .ss
-    mov eax, [rcx + O_TYPE]
-    cmp eax, T_XDGSURF
-    je .s3
-    cmp eax, T_TOPLEVEL
-    jne .ss
-.s3:
     mov qword [rcx + O_DATA], 0
     jmp .ss
 .s2:
@@ -406,6 +512,7 @@ obj_cleanup:
 .toplevel:
     test r14, r14
     jz .out
+    mov dword [r14 + SU_ROLE], SR_NONE
     mov dword [r14 + SU_TOP], 0
     and dword [r14 + SU_FLAGS], ~SUF_CONFIG
     mov rdi, [r14 + SU_WIN]
@@ -447,6 +554,11 @@ client_cleanup:
     test dword [rbx + C_FLAGS], CF_CLEAN
     jnz .ret
     or dword [rbx + C_FLAGS], CF_DEAD | CF_CLEAN
+    cmp [sel_client], rbx
+    jne .nosel
+    mov qword [sel_client], 0
+    inc dword [sel_gen]
+.nosel:
     push r12
     mov r12d, 1
 .l:
@@ -715,11 +827,22 @@ wl_input:
     add rbp, rcx
     push rbp
     mov [wl_rsp], rsp
+    cmp r12d, SERVER_ID
+    jb .mine
+    mov eax, r12d
+    sub eax, SERVER_ID
+    cmp eax, NSOBJ
+    jae .badobj
+    shl eax, 4
+    lea rax, [rbx + C_SOBJ + rax]
+    jmp .have
+.mine:
     cmp r12d, NOBJ
     jae .badobj
     mov eax, r12d
     shl eax, 4
     add rax, [rbx + C_OBJS]
+.have:
     mov ecx, [rax + O_TYPE]
     test ecx, ecx
     jz .badobj
@@ -882,6 +1005,10 @@ h_registry:
     je .seat
     cmp eax, T_OUTPUT
     je .output
+    cmp eax, T_KDEMGR
+    jne .bret
+    EVENT r12d, 0, 2            ; "di solito la cornice la disegno io"
+.bret:
     ret
 .shm:
     EVENT r12d, 0, 0            ; ARGB8888
@@ -1181,11 +1308,17 @@ h_surface:
     je .noattach
     mov dword [rbp + SU_PATTACH], 0
     mov r13d, [rbp + SU_PEND]
-    cmp dword [rbp + SU_TOP], 0
-    jne .top
-    test r13d, r13d             ; superficie senza ruolo (es. un cursore):
-    jz .done                    ; il buffer torna subito indietro
-    EVENT r13d, 0
+    mov eax, [rbp + SU_ROLE]
+    cmp eax, SR_TOPLEVEL
+    je .top
+    cmp eax, SR_POPUP
+    je .top
+    cmp eax, SR_SUB
+    je .top
+    call .swap                  ; senza ruolo, o cursore: il buffer resta a disposizione
+    cmp dword [rbp + SU_ROLE], SR_CURSOR
+    jne .done
+    call cursor_load
     jmp .done
 .top:
     test r13d, r13d
@@ -1196,27 +1329,44 @@ h_surface:
     mov qword [rbp + SU_WIN], 0
     call win_destroy
 .unmapped:
-    mov eax, [rbp + SU_CUR]
-    mov dword [rbp + SU_CUR], 0
-    test eax, eax
-    jz .done
-    EVENT eax, 0
+    call .swap
+    and dword [rbp + SU_FLAGS], ~SUF_CONFIG
     jmp .done
 .map:
     mov esi, r13d
     mov edx, T_BUFFER
     call obj_get
     mov r14, [rax + O_DATA]
+    call crop                   ; -> eax, edx = angolo; ecx, r8d = dimensioni mostrate
     mov r15, [rbp + SU_WIN]
     test r15, r15
     jnz .have
-    mov rdi, rbx                ; primo buffer: nasce la finestra
+    xor r9d, r9d                ; primo buffer: nasce la finestra
+    mov edx, ecx
+    mov ecx, r8d
+    xor r8d, r8d
+    test dword [rbp + SU_FLAGS], SUF_CSD
+    jz .mk0
+    mov r8d, WF_NOFRAME
+.mk0:
+    cmp dword [rbp + SU_ROLE], SR_TOPLEVEL
+    je .mk
+    mov rax, [rbp + SU_PARENT]  ; popup o sottosuperficie: serve la madre visibile
+    test rax, rax
+    jz .hold
+    mov r9, [rax + SU_WIN]
+    test r9, r9
+    jz .hold
+    mov r8d, WF_NOFRAME | WF_CHILD
+    test dword [rbp + SU_FLAGS], SUF_GRAB
+    jz .mk
+    or r8d, WF_GRAB
+.mk:
+    mov rdi, rbx
     mov rsi, rbp
-    mov edx, [r14 + B_W]
-    mov ecx, [r14 + B_H]
     call win_create
     test rax, rax
-    jz .done
+    jz .hold
     mov r15, rax
     mov [rbp + SU_WIN], rax
     lea rsi, [rbp + SU_TITLE]
@@ -1224,24 +1374,40 @@ h_surface:
     mov ecx, 8
     rep movsq
     and dword [rbp + SU_FLAGS], ~SUF_DAMAGE     ; tutta da disegnare
+    test dword [rbp + SU_FLAGS], SUF_MAX
+    jz .setbuf
+    mov rdi, r15
+    call win_maximize
     jmp .setbuf
+.hold:
+    call .swap
+    jmp .done
 .have:
-    mov eax, [r14 + B_W]
-    mov ecx, [r14 + B_H]
-    cmp eax, [r15 + W_W]
+    cmp ecx, [r15 + W_W]
     jne .resize
-    cmp ecx, [r15 + W_H]
+    cmp r8d, [r15 + W_H]
     je .setbuf
 .resize:
+    push rcx
+    push r8
     mov rdi, r15
     call win_damage
-    mov eax, [r14 + B_W]
-    mov [r15 + W_W], eax
-    mov eax, [r14 + B_H]
-    mov [r15 + W_H], eax
+    pop r8
+    pop rcx
+    mov [r15 + W_W], ecx
+    mov [r15 + W_H], r8d
     and dword [rbp + SU_FLAGS], ~SUF_DAMAGE
 .setbuf:
-    mov rdi, [r15 + W_INODE]    ; la finestra legge dal file del buffer nuovo
+    call crop
+    mov [r15 + W_GX], eax
+    mov [r15 + W_GY], edx
+    mov ecx, [r14 + B_STRIDE]
+    mov [r15 + W_STRIDE], ecx
+    imul rdx, rcx               ; la finestra mostra il buffer dalla sua "geometria"
+    lea rdx, [rdx + rax*4]
+    add rdx, [r14 + B_OFF]
+    mov [r15 + W_OFF], rdx
+    mov rdi, [r15 + W_INODE]    ; e legge dal file del buffer nuovo
     mov rax, [r14 + B_INODE]
     cmp rdi, rax
     je .sameino
@@ -1249,18 +1415,7 @@ h_surface:
     mov [r15 + W_INODE], rax
     call inode_unref
 .sameino:
-    mov rax, [r14 + B_OFF]
-    mov [r15 + W_OFF], rax
-    mov eax, [r14 + B_STRIDE]
-    mov [r15 + W_STRIDE], eax
-    mov eax, [rbp + SU_CUR]     ; il buffer di prima torna al programma
-    mov [rbp + SU_CUR], r13d
-    test eax, eax
-    jz .dmg
-    cmp eax, r13d
-    je .dmg
-    EVENT eax, 0
-.dmg:
+    call .swap                  ; il buffer di prima torna al programma
     test dword [rbp + SU_FLAGS], SUF_DAMAGE
     jnz .apply
     mov rdi, r15
@@ -1280,24 +1435,162 @@ h_surface:
     sub ecx, esi
     mov r8d, [rbp + SU_DY1]
     sub r8d, edx
+    sub esi, [r15 + W_GX]
+    sub edx, [r15 + W_GY]
     call win_damage_rect
 .done:
     and dword [rbp + SU_FLAGS], ~SUF_DAMAGE
-    cmp dword [rbp + SU_TOP], 0
-    je .cret
     test dword [rbp + SU_FLAGS], SUF_CONFIG
     jnz .cret
+    cmp dword [rbp + SU_ROLE], SR_TOPLEVEL
+    je .ctop
+    cmp dword [rbp + SU_ROLE], SR_POPUP
+    jne .cret
     or dword [rbp + SU_FLAGS], SUF_CONFIG
-    EVENT_BEGIN dword [rbp + SU_TOP], 0, 0, 0   ; "scegli tu la dimensione"
-    mov eax, 4
-    call ev_u32                 ; stati: un elemento,
-    call ev_u32                 ; "attiva" (4)
-    call ev_end
+    cmp dword [rbp + SU_POPUP], 0
+    je .cret
+    EVENT dword [rbp + SU_POPUP], 0, dword [rbp + SU_PX], dword [rbp + SU_PY], dword [rbp + SU_PW], dword [rbp + SU_PH]
+    jmp .cxdg
+.ctop:
+    or dword [rbp + SU_FLAGS], SUF_CONFIG
+    xor esi, esi                ; "scegli tu la dimensione"...
+    xor edx, edx
+    test dword [rbp + SU_FLAGS], SUF_MAX
+    jz .ct1
+    mov esi, SCR_W - 2 * BORDER ; ...a meno che non nasca massimizzata
+    mov edx, SCR_H - TITLE_H - 2 * BORDER
+    test dword [rbp + SU_FLAGS], SUF_CSD
+    jz .ct1
+    mov esi, SCR_W
+    mov edx, SCR_H
+.ct1:
+    xor ecx, ecx
+    jmp top_configure
+.cxdg:
     cmp dword [rbp + SU_XDG], 0
     je .cret
     call next_serial
     EVENT dword [rbp + SU_XDG], 0, eax
 .cret:
+    ret
+.swap:                          ; r13d diventa il buffer tenuto; il precedente e' libero
+    mov eax, [rbp + SU_CUR]
+    mov [rbp + SU_CUR], r13d
+    test eax, eax
+    jz .sret
+    cmp eax, r13d
+    je .sret
+    EVENT eax, 0
+.sret:
+    ret
+
+; crop: rbp = superficie, r14 = buffer -> eax, edx = angolo della parte da
+; mostrare; ecx, r8d = le sue dimensioni (la "geometria" di xdg_surface,
+; ritagliata sul buffer; senza geometria: tutto)
+crop:
+    mov eax, [rbp + SU_GX]
+    mov edx, [rbp + SU_GY]
+    mov ecx, [rbp + SU_GW]
+    mov r8d, [rbp + SU_GH]
+    test ecx, ecx
+    jle .all
+    test r8d, r8d
+    jle .all
+    test eax, eax
+    js .all
+    test edx, edx
+    js .all
+    cmp eax, [r14 + B_W]
+    jge .all
+    cmp edx, [r14 + B_H]
+    jge .all
+    mov r9d, [r14 + B_W]
+    sub r9d, eax
+    cmp ecx, r9d
+    jle .w
+    mov ecx, r9d
+.w:
+    mov r9d, [r14 + B_H]
+    sub r9d, edx
+    cmp r8d, r9d
+    jle .ret
+    mov r8d, r9d
+.ret:
+    ret
+.all:
+    xor eax, eax
+    xor edx, edx
+    mov ecx, [r14 + B_W]
+    mov r8d, [r14 + B_H]
+    ret
+
+; top_configure: rbp = superficie con ruolo di finestra, esi/edx = dimensione
+; proposta (0 = libera), ecx = 1 durante un ridimensionamento
+top_configure:
+    cmp dword [rbp + SU_TOP], 0
+    je .ret
+    push r12
+    mov r12d, ecx
+    EVENT_BEGIN dword [rbp + SU_TOP], 0, esi, edx
+    mov eax, 4                  ; gli stati: sempre "attiva",
+    test r12d, r12d
+    jz .a
+    add eax, 4
+.a:
+    test dword [rbp + SU_FLAGS], SUF_MAX
+    jz .b
+    add eax, 4
+.b:
+    call ev_u32
+    test dword [rbp + SU_FLAGS], SUF_MAX
+    jz .c
+    mov eax, 1                  ; "massimizzata",
+    call ev_u32
+.c:
+    test r12d, r12d
+    jz .d
+    mov eax, 3                  ; "in ridimensionamento"
+    call ev_u32
+.d:
+    mov eax, 4
+    call ev_u32
+    call ev_end
+    pop r12
+    cmp dword [rbp + SU_XDG], 0
+    je .ret
+    call next_serial
+    EVENT dword [rbp + SU_XDG], 0, eax
+.ret:
+    ret
+
+; cursor_load: rbp = superficie -> se e' il cursore in uso, la sua immagine
+; passa al compositore
+cursor_load:
+    cmp [cursor_surf], rbp
+    jne .ret
+    mov esi, [rbp + SU_CUR]
+    test esi, esi
+    jz .hide
+    cmp esi, NOBJ
+    jae .ret
+    shl esi, 4
+    add rsi, [rbx + C_OBJS]
+    cmp dword [rsi + O_TYPE], T_BUFFER
+    jne .ret
+    mov rax, [rsi + O_DATA]
+    mov rdi, [rax + B_INODE]
+    mov rsi, [rax + B_OFF]
+    mov edx, [rax + B_STRIDE]
+    mov ecx, [rax + B_W]
+    mov r8d, [rax + B_H]
+    mov r9d, [rbp + SU_HY]
+    shl r9d, 16
+    mov r9w, [rbp + SU_HX]
+    jmp gui_set_cursor
+.hide:
+    mov edi, 2
+    jmp gui_cursor_mode
+.ret:
     ret
 
 h_seat:
@@ -1417,8 +1710,45 @@ wl_keymap_changed:
     ret
 
 h_pointer:
-    cmp r13d, 1                 ; release (set_cursor: il cursore e' del compositore)
+    cmp r13d, 1
+    je .release
+    ja .ret
+    call arg_u32                ; set_cursor(serial, superficie, x, y del punto caldo)
+    call arg_u32
+    mov r13d, eax
+    call arg_u32
+    mov ebp, eax
+    call arg_u32
+    mov r14d, eax
+    mov rax, [pfocus]           ; vale solo per chi ha il puntatore sopra
+    test rax, rax
+    jz .ret
+    cmp [rax + W_CLIENT], rbx
     jne .ret
+    test r13d, r13d
+    jnz .surf
+    mov qword [cursor_surf], 0
+    mov edi, 2
+    jmp gui_cursor_mode
+.surf:
+    mov esi, r13d
+    mov edx, T_SURFACE
+    call obj_get
+    mov rax, [rax + O_DATA]
+    cmp dword [rax + SU_ROLE], SR_NONE
+    je .ok
+    cmp dword [rax + SU_ROLE], SR_CURSOR
+    jne .ret
+.ok:
+    mov dword [rax + SU_ROLE], SR_CURSOR
+    and ebp, 63
+    and r14d, 63
+    mov [rax + SU_HX], ebp
+    mov [rax + SU_HY], r14d
+    mov [cursor_surf], rax
+    mov rbp, rax
+    jmp cursor_load
+.release:
     mov esi, r12d
     jmp obj_del
 .ret:
@@ -1438,7 +1768,20 @@ h_wmbase:
     mov esi, eax
     mov edx, T_INERT
     xor ecx, ecx
-    jmp obj_new
+    call obj_new
+    mov rbp, rax
+    mov edi, PZ_SIZEOF
+    call kmalloc
+    test rax, rax
+    jz wl_bad
+    mov rdi, rax
+    mov rdx, rax
+    xor eax, eax
+    mov ecx, PZ_SIZEOF / 8
+    rep stosq
+    mov [rbp + O_DATA], rdx
+    mov dword [rbp + O_TYPE], T_POSITIONER
+    ret
 .xdg:
     call arg_u32                ; get_xdg_surface(id, superficie)
     mov ebp, eax
@@ -1461,8 +1804,10 @@ h_xdgsurf:
     je .toplevel
     cmp r13d, 2
     je .popup
+    cmp r13d, 3
+    je .geometry
     test r13d, r13d
-    jnz .ret                    ; geometria e ack_configure: niente da fare
+    jnz .ret                    ; ack_configure: niente da fare
     mov esi, r12d
     jmp obj_del
 .toplevel:
@@ -1475,16 +1820,147 @@ h_xdgsurf:
     test rbp, rbp
     jz .ret
     mov [rbp + SU_TOP], r13d
+    mov dword [rbp + SU_ROLE], SR_TOPLEVEL
     ret
-.popup:                         ; i menu a comparsa non ci sono: subito chiuso
+.geometry:                      ; la parte "vera" della finestra (senza ombre)
+    call arg_u32
+    mov r8d, eax
+    call arg_u32
+    mov r9d, eax
+    call arg_u32
+    mov r10d, eax
+    call arg_u32
+    test rbp, rbp
+    jz .ret
+    mov [rbp + SU_GX], r8d
+    mov [rbp + SU_GY], r9d
+    mov [rbp + SU_GW], r10d
+    mov [rbp + SU_GH], eax
+    ret
+.popup:                         ; get_popup(id, madre, posizionatore)
     call arg_u32
     mov r13d, eax
+    call arg_u32
+    mov r14d, eax               ; xdg_surface della madre
+    call arg_u32
     mov esi, eax
-    mov edx, T_INERT
-    xor ecx, ecx
+    mov edx, T_POSITIONER
+    call obj_get
+    mov r15, [rax + O_DATA]
+    mov esi, r13d
+    mov edx, T_POPUP
+    mov rcx, rbp
     call obj_new
-    EVENT r13d, 1
+    test rbp, rbp
+    jz .ret
+    test r15, r15
+    jz .ret
+    mov [rbp + SU_POPUP], r13d
+    mov dword [rbp + SU_ROLE], SR_POPUP
+    mov qword [rbp + SU_PARENT], 0
+    test r14d, r14d
+    jz .pos
+    mov esi, r14d
+    mov edx, T_XDGSURF
+    call obj_get
+    mov rax, [rax + O_DATA]
+    mov [rbp + SU_PARENT], rax
+.pos:
+    mov eax, [r15 + PZ_W]
+    mov [rbp + SU_PW], eax
+    mov eax, [r15 + PZ_H]
+    mov [rbp + SU_PH], eax
+    mov ecx, [r15 + PZ_ANCHOR]  ; il punto d'ancoraggio sul rettangolo...
+    mov eax, [r15 + PZ_AX]
+    movzx edx, byte [pz_horiz + rcx]
+    call .along
+    mov r8d, [r15 + PZ_AW]
+    imul r8d, edx
+    sar r8d, 1
+    add eax, r8d
+    mov ecx, [r15 + PZ_GRAV]    ; ...e da che parte si apre il popup
+    movzx edx, byte [pz_horiz + rcx]
+    call .against
+    mov r8d, [r15 + PZ_W]
+    imul r8d, edx
+    sar r8d, 1
+    sub eax, r8d
+    add eax, [r15 + PZ_OX]
+    mov [rbp + SU_PX], eax
+    mov ecx, [r15 + PZ_ANCHOR]
+    mov eax, [r15 + PZ_AY]
+    movzx edx, byte [pz_vert + rcx]
+    call .along
+    mov r8d, [r15 + PZ_AH]
+    imul r8d, edx
+    sar r8d, 1
+    add eax, r8d
+    mov ecx, [r15 + PZ_GRAV]
+    movzx edx, byte [pz_vert + rcx]
+    call .against
+    mov r8d, [r15 + PZ_H]
+    imul r8d, edx
+    sar r8d, 1
+    sub eax, r8d
+    add eax, [r15 + PZ_OY]
+    mov [rbp + SU_PY], eax
+    mov rax, [rbp + SU_PARENT]  ; mai fuori dallo schermo
+    test rax, rax
+    jz .ret
+    mov rax, [rax + SU_WIN]
+    test rax, rax
+    jz .ret
+    mov ecx, [rax + W_X]
+    mov edx, [rbp + SU_PX]
+    add edx, ecx
+    mov r8d, SCR_W
+    sub r8d, [rbp + SU_PW]
+    cmp edx, r8d
+    jle .cx1
+    mov edx, r8d
+.cx1:
+    test edx, edx
+    jns .cx2
+    xor edx, edx
+.cx2:
+    sub edx, ecx
+    mov [rbp + SU_PX], edx
+    mov ecx, [rax + W_Y]
+    mov edx, [rbp + SU_PY]
+    add edx, ecx
+    mov r8d, SCR_H
+    sub r8d, [rbp + SU_PH]
+    cmp edx, r8d
+    jle .cy1
+    mov edx, r8d
+.cy1:
+    test edx, edx
+    jns .cy2
+    xor edx, edx
+.cy2:
+    sub edx, ecx
+    mov [rbp + SU_PY], edx
 .ret:
+    ret
+.along:                         ; edx: 0 centro, 1 inizio, 2 fine -> 1, 0, 2 (mezzi)
+    cmp edx, 1
+    je .a0
+    cmp edx, 2
+    je .ret
+    mov edx, 1
+    ret
+.a0:
+    xor edx, edx
+    ret
+.against:                       ; da che parte cresce: 0 centro -> 1, 1 (verso l'inizio) -> 2, 2 -> 0
+    cmp edx, 2
+    je .a0
+    cmp edx, 1
+    je .g2
+    mov edx, 1
+    ret
+.g2:
+    mov edx, 2
     ret
 
 h_toplevel:
@@ -1493,6 +1969,16 @@ h_toplevel:
     je .title
     cmp r13d, 5
     je .move
+    cmp r13d, 6
+    je .resize
+    cmp r13d, 9
+    je .max
+    cmp r13d, 11
+    je .max
+    cmp r13d, 10
+    je .unmax
+    cmp r13d, 12
+    je .unmax
     test r13d, r13d
     jnz .ret
     mov esi, r12d
@@ -1541,6 +2027,36 @@ h_toplevel:
     test rdi, rdi
     jz .ret
     jmp gui_start_move
+.resize:                        ; resize(seat, serial, lati)
+    call arg_u32
+    call arg_u32
+    call arg_u32
+    test rbp, rbp
+    jz .ret
+    mov rdi, [rbp + SU_WIN]
+    test rdi, rdi
+    jz .ret
+    mov esi, eax
+    jmp gui_start_resize
+.max:
+    test rbp, rbp
+    jz .ret
+    test dword [rbp + SU_FLAGS], SUF_MAX
+    jnz .ret
+    mov rdi, [rbp + SU_WIN]
+    test rdi, rdi
+    jnz wl_toggle_max
+    or dword [rbp + SU_FLAGS], SUF_MAX  ; non ancora visibile: nascera' cosi'
+    ret
+.unmax:
+    test rbp, rbp
+    jz .ret
+    test dword [rbp + SU_FLAGS], SUF_MAX
+    jz .ret
+    mov rdi, [rbp + SU_WIN]
+    test rdi, rdi
+    jnz wl_toggle_max
+    and dword [rbp + SU_FLAGS], ~SUF_MAX
 .ret:
     ret
 
@@ -1551,25 +2067,439 @@ h_decomgr:
     jnz .ret
     mov esi, r12d
     jmp obj_del
-.get:
+.get:                           ; get_toplevel_decoration(id, toplevel)
     call arg_u32
     mov r13d, eax
+    call arg_u32
     mov esi, eax
+    mov edx, T_TOPLEVEL
+    call obj_get
+    mov rcx, [rax + O_DATA]
+    mov esi, r13d
     mov edx, T_DECO
-    xor ecx, ecx
     call obj_new
     EVENT r13d, 0, 2            ; la cornice la disegna il compositore
 .ret:
     ret
 
-h_deco:
+h_deco:                         ; zxdg_toplevel_decoration_v1
+    mov rbp, [rdi + O_DATA]
     test r13d, r13d
-    jz .destroy
-    EVENT r12d, 0, 2
+    jz deco_destroy
+    mov eax, 2
+    cmp r13d, 1                 ; set_mode(1 = la disegna il programma)
+    jne deco_mode
+    call arg_u32
+    jmp deco_mode
+
+h_kdedeco:                      ; org_kde_kwin_server_decoration
+    mov rbp, [rdi + O_DATA]
+    test r13d, r13d
+    jz deco_destroy
+    call arg_u32                ; request_mode
+deco_mode:                      ; eax = 1 cornice del programma, altro = del compositore
+    cmp eax, 1
+    je .csd
+    mov eax, 2
+.csd:
+    EVENT r12d, 0, eax
+    test rbp, rbp
+    jz .ret
+    and dword [rbp + SU_FLAGS], ~SUF_CSD
+    cmp eax, 1
+    jne .apply
+    or dword [rbp + SU_FLAGS], SUF_CSD
+.apply:
+    mov rdi, [rbp + SU_WIN]     ; finestra gia' visibile: cambia subito
+    test rdi, rdi
+    jz .ret
+    push rdi
+    call win_damage
+    pop rdi
+    and dword [rdi + W_FLAGS], ~WF_NOFRAME
+    test dword [rbp + SU_FLAGS], SUF_CSD
+    jz .dmg
+    or dword [rdi + W_FLAGS], WF_NOFRAME
+.dmg:
+    jmp win_damage
+.ret:
     ret
+deco_destroy:
+    mov esi, r12d
+    jmp obj_del
+
+h_kdemgr:
+    test r13d, r13d
+    jnz .ret
+    call arg_u32                ; create(id, superficie)
+    mov r13d, eax
+    call arg_u32
+    mov esi, eax
+    mov edx, T_SURFACE
+    call obj_get
+    mov rcx, [rax + O_DATA]
+    mov esi, r13d
+    mov edx, T_KDEDECO
+    call obj_new
+    EVENT r13d, 0, 2
+.ret:
+    ret
+
+; --- sottosuperfici ---------------------------------------------------------------
+h_subcomp:
+    cmp r13d, 1
+    je .get
+    test r13d, r13d
+    jnz .ret
+    mov esi, r12d
+    jmp obj_del
+.get:                           ; get_subsurface(id, superficie, madre)
+    call arg_u32
+    mov r13d, eax
+    call arg_u32
+    mov esi, eax
+    mov edx, T_SURFACE
+    call obj_get
+    mov rbp, [rax + O_DATA]
+    call arg_u32
+    mov esi, eax
+    mov edx, T_SURFACE
+    call obj_get
+    mov r14, [rax + O_DATA]
+    cmp dword [rbp + SU_ROLE], SR_NONE
+    jne wl_bad
+    cmp rbp, r14
+    je wl_bad
+    mov esi, r13d
+    mov edx, T_SUBSURF
+    mov rcx, rbp
+    call obj_new
+    mov dword [rbp + SU_ROLE], SR_SUB
+    mov [rbp + SU_PARENT], r14
+    mov dword [rbp + SU_PX], 0
+    mov dword [rbp + SU_PY], 0
+.ret:
+    ret
+
+h_subsurf:
+    mov rbp, [rdi + O_DATA]
+    cmp r13d, 1
+    je .pos
+    test r13d, r13d
+    jnz .ret                    ; ordine e sincronia: non servono
+    mov esi, r12d
+    jmp obj_del
+.pos:
+    call arg_u32
+    mov r13d, eax
+    call arg_u32
+    test rbp, rbp
+    jz .ret
+    mov [rbp + SU_PX], r13d
+    mov [rbp + SU_PY], eax
+    mov rdi, [rbp + SU_WIN]
+    test rdi, rdi
+    jz .ret
+    mov [rdi + W_RX], r13d
+    mov [rdi + W_RY], eax
+    mov rdi, [rdi + W_PARENT]
+    test rdi, rdi
+    jz .ret
+    jmp win_place_children
+.ret:
+    ret
+
+; --- popup ---------------------------------------------------------------------
+h_positioner:
+    mov rbp, [rdi + O_DATA]
+    test r13d, r13d
+    jnz .set
+    mov esi, r12d
+    jmp obj_del
+.set:
+    test rbp, rbp
+    jz .ret
+    cmp r13d, 1
+    je .size
+    cmp r13d, 2
+    je .rect
+    cmp r13d, 3
+    je .anchor
+    cmp r13d, 4
+    je .gravity
+    cmp r13d, 6
+    je .offset
+.ret:
+    ret
+.size:
+    call arg_u32
+    mov [rbp + PZ_W], eax
+    call arg_u32
+    mov [rbp + PZ_H], eax
+    ret
+.rect:
+    call arg_u32
+    mov [rbp + PZ_AX], eax
+    call arg_u32
+    mov [rbp + PZ_AY], eax
+    call arg_u32
+    mov [rbp + PZ_AW], eax
+    call arg_u32
+    mov [rbp + PZ_AH], eax
+    ret
+.anchor:
+    call arg_u32
+    cmp eax, 8
+    ja .ret
+    mov [rbp + PZ_ANCHOR], eax
+    ret
+.gravity:
+    call arg_u32
+    cmp eax, 8
+    ja .ret
+    mov [rbp + PZ_GRAV], eax
+    ret
+.offset:
+    call arg_u32
+    mov [rbp + PZ_OX], eax
+    call arg_u32
+    mov [rbp + PZ_OY], eax
+    ret
+
+h_popup:
+    mov rbp, [rdi + O_DATA]
+    cmp r13d, 1
+    je .grab
+    test r13d, r13d
+    jnz .ret
+    mov esi, r12d
+    jmp obj_del
+.grab:                          ; un menu: si chiude con un clic altrove
+    test rbp, rbp
+    jz .ret
+    or dword [rbp + SU_FLAGS], SUF_GRAB
+    mov rax, [rbp + SU_WIN]
+    test rax, rax
+    jz .ret
+    or dword [rax + W_FLAGS], WF_GRAB
+.ret:
+    ret
+
+; --- copia-incolla ------------------------------------------------------------------
+h_ddm:
+    cmp r13d, 1
+    je .device
+    ja wl_bad
+    call arg_u32                ; create_data_source
+    mov r13d, eax
+    mov esi, eax
+    mov edx, T_INERT
+    xor ecx, ecx
+    call obj_new
+    mov rbp, rax
+    mov edi, 8 + 8 * 64
+    call kmalloc
+    test rax, rax
+    jz wl_bad
+    mov dword [rax], 0
+    mov [rbp + O_DATA], rax
+    mov dword [rbp + O_TYPE], T_DSOURCE
+    ret
+.device:                        ; get_data_device(id, seat)
+    call arg_u32
+    mov r13d, eax
+    mov esi, eax
+    mov edx, T_DDEV
+    xor ecx, ecx
+    call obj_new
+    mov [rbx + C_DDEV], r13d
+    mov rax, [kfocus]
+    test rax, rax
+    jz .ret
+    cmp [rax + W_CLIENT], rbx
+    je send_selection
+.ret:
+    ret
+
+h_dsource:
+    mov rbp, [rdi + O_DATA]
+    test r13d, r13d
+    jz .offer
+    cmp r13d, 1
+    jne .ret
+    mov esi, r12d
+    jmp obj_del
+.offer:                         ; un formato in cui i dati si possono avere
+    call arg_str
+    test rsi, rsi
+    jz .ret
+    cmp ecx, 64
+    ja .ret
+    mov eax, [rbp]
+    cmp eax, 8
+    jae .ret
+    inc dword [rbp]
+    shl eax, 6
+    lea rdi, [rbp + 8 + rax]
+    rep movsb
+.ret:
+    ret
+
+h_ddev:
+    cmp r13d, 1
+    je .select
+    cmp r13d, 2
+    jne .ret                    ; start_drag: il trascinamento tra finestre non c'e'
+    mov esi, r12d
+    jmp obj_del
+.select:                        ; set_selection(sorgente, serial): "ho copiato"
+    call arg_u32
+    mov r13d, eax
+    mov rax, [sel_client]
+    test rax, rax
+    jz .new
+    cmp rax, rbx
+    jne .cancel
+    cmp [sel_source], r13d
+    je .new
+.cancel:                        ; chi aveva copiato prima non serve piu'
+    push rbx
+    mov rbx, rax
+    EVENT dword [sel_source], 2
+    mov rdi, [rbx + C_SOCK]
+    call sock_wake
+    pop rbx
+.new:
+    mov qword [sel_client], 0
+    inc dword [sel_gen]
+    test r13d, r13d
+    jz .offer
+    mov esi, r13d
+    mov edx, T_DSOURCE
+    call obj_get
+    mov rsi, [rax + O_DATA]
+    lodsd
+    mov [sel_n], eax
+    add rsi, 4
+    mov rdi, sel_mimes
+    mov ecx, 8 * 64 / 8
+    rep movsq
+    mov [sel_client], rbx
+    mov [sel_source], r13d
+.offer:                         ; chi ha la tastiera lo viene a sapere subito
+    mov rax, [kfocus]
+    test rax, rax
+    jz .ret
+    mov rax, [rax + W_CLIENT]
+    test rax, rax
+    jz .ret
+    push rbx
+    mov rbx, rax
+    call send_selection
+    mov rdi, [rbx + C_SOCK]
+    call sock_wake
+    pop rbx
+.ret:
+    ret
+
+; send_selection: al programma rbx: "ecco cosa si puo' incollare"
+send_selection:
+    push r12
+    push r13
+    push r14
+    mov r12d, [rbx + C_DDEV]
+    test r12d, r12d
+    jz .out
+    cmp qword [sel_client], 0
+    jne .have
+    EVENT r12d, 5, 0
+    jmp .out
+.have:
+    xor r13d, r13d              ; un wl_data_offer nuovo, con un id del compositore
+.slot:
+    mov eax, r13d
+    shl eax, 4
+    cmp dword [rbx + C_SOBJ + rax + O_TYPE], 0
+    je .got
+    inc r13d
+    cmp r13d, NSOBJ
+    jb .slot
+    xor r13d, r13d              ; tutti presi (offerte mai distrutte): si ricicla
+    xor eax, eax
+.got:
+    mov dword [rbx + C_SOBJ + rax + O_TYPE], T_OFFER
+    mov ecx, [sel_gen]
+    mov [rbx + C_SOBJ + rax + O_DATA], rcx
+    or r13d, SERVER_ID
+    EVENT r12d, 0, r13d
+    xor r14d, r14d
+.mime:
+    cmp r14d, [sel_n]
+    jae .sel
+    EVENT_BEGIN r13d, 0
+    mov esi, r14d
+    shl esi, 6
+    add rsi, sel_mimes
+    call ev_str
+    call ev_end
+    inc r14d
+    jmp .mime
+.sel:
+    EVENT r12d, 5, r13d
+.out:
+    pop r14
+    pop r13
+    pop r12
+    ret
+
+h_offer:
+    cmp r13d, 2
+    je .destroy
+    cmp r13d, 1
+    jne .ret
+    mov rbp, [rdi + O_DATA]     ; receive(formato, fd): "scrivimi i dati qui dentro"
+    call arg_str
+    cmp dword [rbx + C_NIFD], 0
+    je .ret
+    mov r13, [rbx + C_IFDS]
+    push rsi
+    lea rdi, [rbx + C_IFDS]
+    lea rsi, [rbx + C_IFDS + 8]
+    mov ecx, 7
+    rep movsq
+    pop rsi
+    dec dword [rbx + C_NIFD]
+    mov rax, [sel_client]
+    test rax, rax
+    jz .drop
+    cmp ebp, [sel_gen]
+    jne .drop
+    test rsi, rsi
+    jz .drop
+    test dword [rax + C_FLAGS], CF_DEAD
+    jnz .drop
+    cmp dword [rax + C_NFD], 4
+    jae .drop
+    push rbx                    ; la richiesta passa a chi ha copiato, col file
+    mov rbx, rax
+    mov ecx, [rbx + C_NFD]
+    mov [rbx + C_FDS + rcx*8], r13
+    inc dword [rbx + C_NFD]
+    EVENT_BEGIN dword [sel_source], 1
+    call ev_str
+    call ev_end
+    mov rdi, [rbx + C_SOCK]
+    call sock_wake
+    pop rbx
+    ret
+.drop:
+    mov rdi, r13
+    jmp file_put
 .destroy:
     mov esi, r12d
     jmp obj_del
+.ret:
+    ret
 
 ; ============================================================================
 ;  Dal compositore ai programmi: puntatore, tastiera, chiusura, quadri
@@ -1666,6 +2596,7 @@ wl_kbd_enter:
     call ev_end
     call next_serial
     EVENT r12d, 4, eax, dword [kmods], 0, dword [klock], 0
+    call send_selection         ; e cio' che si puo' incollare
     INPUT_END
 .out:
     pop r13
@@ -1717,6 +2648,71 @@ wl_close:
     jz .out
     mov rax, [rdi + W_SURF]
     mov eax, [rax + SU_TOP]
+    test eax, eax
+    jz .out
+    EVENT eax, 1
+    INPUT_END
+.out:
+    pop rbx
+    ret
+
+; wl_configure: rdi = finestra, esi/edx = dimensione proposta, ecx = 1 mentre
+; la si ridimensiona -> il programma ridisegna a quella misura
+wl_configure:
+    push rbx
+    push rbp
+    mov rbx, [rdi + W_CLIENT]
+    test rbx, rbx
+    jz .out
+    mov rbp, [rdi + W_SURF]
+    test rbp, rbp
+    jz .out
+    call top_configure
+    INPUT_END
+.out:
+    pop rbp
+    pop rbx
+    ret
+
+; wl_toggle_max: rdi = finestra -> massimizzata, o di nuovo com'era
+wl_toggle_max:
+    push rbx
+    push rbp
+    mov rbx, [rdi + W_CLIENT]
+    test rbx, rbx
+    jz .out
+    mov rbp, [rdi + W_SURF]
+    test rbp, rbp
+    jz .out
+    cmp dword [rbp + SU_TOP], 0
+    je .out
+    test dword [rbp + SU_FLAGS], SUF_MAX
+    jnz .restore
+    or dword [rbp + SU_FLAGS], SUF_MAX
+    call win_maximize
+    jmp .conf
+.restore:
+    and dword [rbp + SU_FLAGS], ~SUF_MAX
+    call win_restore
+.conf:
+    xor ecx, ecx
+    call top_configure
+    INPUT_END
+.out:
+    pop rbp
+    pop rbx
+    ret
+
+; wl_popup_done: rdi = finestra di un popup -> "chiuditi"
+wl_popup_done:
+    push rbx
+    mov rbx, [rdi + W_CLIENT]
+    test rbx, rbx
+    jz .out
+    mov rax, [rdi + W_SURF]
+    test rax, rax
+    jz .out
+    mov eax, [rax + SU_POPUP]
     test eax, eax
     jz .out
     EVENT eax, 1

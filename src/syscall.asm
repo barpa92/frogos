@@ -20,7 +20,7 @@ extern pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap
 extern cur_kstack_top, uaccess_fixup, ticks, cur_task, timer_chan, tty_fg_pgrp
 extern do_exit, getc, kbd_avail, sleep_on, wakeup, signal_pending, signal_deliver, isr_return
 extern sys_alarm, sys_setitimer, sys_getitimer, sys_memfd_create, shm_frame, shm_convert, pmm_share
-extern ux_socketpair, sys_mknod, sys_mknodat, kbd_set_layout
+extern ux_socketpair, sys_mknod, sys_mknodat, kbd_set_layout, sys_fallocate
 extern sys_exit_thread, sys_futex, sys_set_tid_address, sys_gettid, sys_sched_yield
 extern sys_sched_getaffinity
 PTE_LAZY    equ 1 << 10         ; pagina di mmap non ancora toccata (vedi lazy_fault)
@@ -135,6 +135,7 @@ sys_list:
     dq 53, ux_socketpair
     dq 54, sys_setsockopt
     dq 133, sys_mknod
+    dq 285, sys_fallocate
     dq 259, sys_mknodat
     dq 55, sys_getsockopt
     dq 288, sys_accept4
@@ -150,6 +151,9 @@ sys_list:
     dq 22, sys_pipe
     dq 34, sys_pause
     dq 37, sys_alarm
+    dq 25, sys_mremap
+    dq 157, sys_prctl
+    dq 229, sys_clock_getres
     dq 319, sys_memfd_create
     dq 36, sys_getitimer
     dq 38, sys_setitimer
@@ -1397,6 +1401,175 @@ apply_prot:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; mremap(old, old_size, new_size, flags, new_addr): ingrandisce o rimpicciolisce
+; una zona. Se non puo' crescere dov'e' (e MREMAP_MAYMOVE lo permette) le
+; pagine si spostano in una zona nuova: cambiano solo le voci delle tabelle,
+; nessun byte viene copiato.
+sys_mremap:
+    test rdi, PAGE_SIZE - 1
+    jnz .inval
+    test ecx, ~1                ; solo MREMAP_MAYMOVE
+    jnz .inval
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    lea r12, [rsi + PAGE_SIZE - 1]
+    and r12, -PAGE_SIZE         ; vecchia lunghezza
+    lea r13, [rdx + PAGE_SIZE - 1]
+    and r13, -PAGE_SIZE         ; nuova
+    jz .inval_pop
+    mov r14d, ecx
+    mov rax, MMAP_LIMIT
+    cmp r13, rax
+    ja .nomem
+    cmp r13, r12
+    ja .grow
+    lea rdi, [rbx + r13]        ; piu' piccola: la coda torna libera
+    mov rsi, r12
+    sub rsi, r13
+    jz .same
+    call sys_munmap
+.same:
+    mov rax, rbx
+    jmp .out
+.grow:
+    lea rax, [rbx + r12]
+    cmp rax, [proc_mmap_next]   ; e' l'ultima zona: cresce dov'e'
+    jne .move
+    lea rax, [rbx + r13]
+    mov rdx, MMAP_LIMIT
+    cmp rax, rdx
+    ja .nomem
+    mov [proc_mmap_next], rax
+    mov r15, rbx
+    jmp .tail
+.move:
+    test r14d, 1
+    jz .nomem
+    mov r15, [proc_mmap_next]
+    lea rax, [r15 + r13]
+    mov rdx, MMAP_LIMIT
+    cmp rax, rdx
+    ja .nomem
+    mov [proc_mmap_next], rax
+    xor r14d, r14d
+.pg:
+    cmp r14, r12
+    jae .tail
+    lea rdi, [rbx + r14]
+    call vmm_pte
+    test rax, rax
+    jz .pn
+    mov rdx, [rax]
+    test rdx, rdx
+    jz .pn
+    mov qword [rax], 0
+    push rdx
+    lea rdi, [rbx + r14]
+    invlpg [rdi]
+    lea rdi, [r15 + r14]        ; crea le tabelle per l'indirizzo nuovo...
+    xor esi, esi
+    mov edx, PTE_LAZY | PTE_W | PTE_U
+    call vmm_map
+    test rax, rax
+    jnz .lost
+    lea rdi, [r15 + r14]
+    call vmm_pte
+    pop rdx
+    mov [rax], rdx              ; ...e ci mette la voce di prima, tale e quale
+.pn:
+    add r14, PAGE_SIZE
+    jmp .pg
+.lost:
+    pop rdi                     ; niente memoria per le tabelle: la pagina e' persa
+    mov rax, 0x000FFFFFFFFFF000
+    and rdi, rax
+    test rdi, rdi
+    jz .nomem
+    call pmm_free
+    jmp .nomem
+.tail:                          ; la parte nuova: memoria anonima "pigra"
+    cmp r12, r13
+    jae .moved
+    lea rdi, [r15 + r12]
+    xor esi, esi
+    mov edx, PTE_LAZY | PTE_W | PTE_U
+    call vmm_map
+    test rax, rax
+    jnz .nomem
+    add r12, PAGE_SIZE
+    jmp .tail
+.moved:
+    mov rax, r15
+    jmp .out
+.nomem:
+    mov rax, -ENOMEM
+    jmp .out
+.inval_pop:
+    mov rax, -EINVAL
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.inval:
+    mov rax, -EINVAL
+    ret
+
+; prctl(option, ...): il nome del thread e poco altro; il resto "va bene cosi'"
+sys_prctl:
+    cmp edi, 15                 ; PR_SET_NAME
+    je .setname
+    cmp edi, 16                 ; PR_GET_NAME
+    je .getname
+    cmp edi, 23                 ; PR_CAPBSET_READ: root le ha tutte
+    je .one
+    xor eax, eax
+    ret
+.one:
+    mov eax, 1
+    ret
+.setname:
+    mov rdi, kbuf
+    mov edx, 16
+    call copy_from_user
+    test rax, rax
+    jnz .ret
+    mov byte [kbuf + 15], 0
+    mov rdi, [cur_task]
+    add rdi, 160                ; T_NAME
+    mov rsi, kbuf
+    mov ecx, 16
+    rep movsb
+    xor eax, eax
+.ret:
+    ret
+.getname:
+    mov rdi, rsi
+    mov rsi, [cur_task]
+    add rsi, 160                ; T_NAME
+    mov edx, 16
+    jmp copy_to_user
+
+; clock_getres(clock, res): l'orologio avanza a passi di 10 ms
+sys_clock_getres:
+    test rsi, rsi
+    jz .ok
+    mov qword [kbuf], 0
+    mov qword [kbuf + 8], 10000000
+    mov rdi, rsi
+    mov rsi, kbuf
+    mov edx, 16
+    jmp copy_to_user
+.ok:
+    xor eax, eax
     ret
 
 ; munmap(addr, len)
