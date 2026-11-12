@@ -1841,8 +1841,9 @@ h_xdgsurf:
     call arg_u32
     mov r13d, eax
     call arg_u32
-    mov r14d, eax               ; xdg_surface della madre
+    push rax                    ; xdg_surface della madre
     call arg_u32
+    pop r14
     mov esi, eax
     mov edx, T_POSITIONER
     call obj_get
