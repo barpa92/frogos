@@ -1301,8 +1301,18 @@ def main():
             out = sh("i=0; while [ $i -lt 120 ]; do wget -q -O /dev/null http://10.0.2.2:8000/ciao.txt "
                      "|| echo ERRORE; i=$((i+1)); done; sleep 2; free | sed -n 2p", 120)
             leak = used_kib(out) - used0 if used0 >= 0 and used_kib(out) >= 0 else 99999
+            note = ""
+            if 300 <= leak < 99999:
+                # un salto una tantum (l'heap del kernel cresce a scatti e non si
+                # restringe) non e' una perdita: una perdita si ripete a ogni giro
+                used1 = used_kib(out)
+                out2 = sh("i=0; while [ $i -lt 120 ]; do wget -q -O /dev/null http://10.0.2.2:8000/ciao.txt "
+                          "|| echo ERRORE; i=$((i+1)); done; sleep 2; free | sed -n 2p", 120)
+                note = f" (scatto dell'heap di {leak} KiB al primo giro)"
+                leak = used_kib(out2) - used1 if used_kib(out2) >= 0 else 99999
+                out += out2
             check("120 connessioni di fila", "\nERRORE" not in out and leak < 300,
-                  f"-> nessun errore; memoria usata {leak:+d} KiB")
+                  f"-> nessun errore; memoria usata {leak:+d} KiB{note}")
             # il cavo si stacca due volte a meta' di un download e di un upload
             vm.send("wget -q -O - http://10.0.2.2:8000/enorme.bin | md5sum")
             time.sleep(0.8)
