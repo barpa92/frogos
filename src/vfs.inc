@@ -71,7 +71,10 @@ DEV_RANDOM  equ 4
 DEV_PROC    equ 5
 DEV_VDA     equ 6
 DEV_SHM     equ 7           ; file a pagine condivisibili (memfd, MAP_SHARED)
-DEV_WAYLAND equ 8           ; il socket del compositore
+DEV_WAYLAND equ 8           ; (non usato)
+DEV_PTMX    equ 9           ; /dev/ptmx: aprirlo crea un terminale (pty.asm)
+DEV_PTM     equ 10          ; capo master di un pty
+DEV_PTS     equ 11          ; capo slave: /dev/pts/N
 
 O_ACCMODE   equ 3
 O_RDONLY    equ 0

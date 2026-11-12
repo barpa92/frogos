@@ -15,7 +15,7 @@ bits 64
 %include "smap.inc"
 
 extern kmalloc, kfree, putc, puts, put_dec, put_dec_w, ticks, boot_epoch
-extern sock_release, shm_free, shm_pread
+extern sock_release, shm_free, shm_pread, pty_release
 extern cpio_entry, skip_root, initrd_phys, pipe_release, proc_init, proc_self_target
 
 ; ----------------------------------------------------------------------------
@@ -48,6 +48,9 @@ s_null:     db "dev/null", 0
 s_zero:     db "dev/zero", 0
 s_console:  db "dev/console", 0
 s_tty:      db "dev/tty", 0
+s_ptmx:     db "dev/ptmx", 0
+s_pts:      db "dev/pts", 0
+s_shm:      db "dev/shm", 0
 s_random:   db "dev/random", 0
 s_urandom:  db "dev/urandom", 0
 s_dot:      db ".", 0
@@ -536,9 +539,20 @@ file_put:
     jmp .close
 .notsock:
     cmp ecx, S_IFIFO
-    jne .close
+    jne .notpipe
     push rdi
     call pipe_release           ; un estremo di una pipe si chiude
+    pop rdi
+    jmp .close
+.notpipe:
+    cmp ecx, S_IFCHR
+    jne .close
+    mov rcx, [rax + I_DEV]
+    sub rcx, DEV_PTM
+    cmp rcx, 1                  ; DEV_PTM o DEV_PTS: un capo di un terminale
+    ja .close
+    push rdi
+    call pty_release
     pop rdi
 .close:
     push rdi
@@ -1184,6 +1198,9 @@ vfs_init:
     MKNODE s_urandom, S_IFCHR | 0o666, DEV_RANDOM, 0x109
     MKNODE s_console, S_IFCHR | 0o600, DEV_CONSOLE, 0x501
     MKNODE s_tty, S_IFCHR | 0o666, DEV_CONSOLE, 0x500
+    MKNODE s_ptmx, S_IFCHR | 0o666, DEV_PTMX, 0x502
+    MKNODE s_pts, S_IFDIR | 0o755, 0, 0
+    MKNODE s_shm, S_IFDIR | 0o1777, 0, 0
     call proc_init
     pop r14
     pop r13

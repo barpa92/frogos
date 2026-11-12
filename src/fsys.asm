@@ -7,6 +7,7 @@
 bits 64
 %include "vfs.inc"
 
+extern pty_open, pty_opened, pty_mread, pty_sread, pty_mwrite, pty_swrite, pty_ioctl
 extern copy_to_user, copy_from_user, tty_read, tty_write, tty_ioctl, sys_getrandom
 extern pipe_read, pipe_write, proc_generate, blkdev_read, blkdev_write
 extern namei, now_sec, strlen, is_dot, inode_new, inode_put, dir_lookup, dir_add
@@ -149,6 +150,9 @@ sys_openat:
     call resolve_path
     IFERR .out
 .have:
+    mov rdi, rax
+    call pty_open               ; /dev/ptmx e /dev/tty aprono un altro inode
+    IFERR .out
     mov rbx, rax                ; inode
     TYPE ecx, rbx
     cmp ecx, S_IFLNK
@@ -222,6 +226,10 @@ sys_openat:
     test rax, rax
     jz .nomem
     mov r13, rax
+    mov rdi, rax
+    mov esi, r12d
+    call pty_opened             ; lo slave di un terminale conta chi lo apre
+    mov rax, r13
     cmp qword [rbx + I_DEV], DEV_PROC
     jne .alloc
     TYPE ecx, rbx
@@ -360,6 +368,11 @@ vfs_read:
     je .devzero
     cmp eax, DEV_RANDOM
     je .rand
+    mov rdi, r8
+    cmp eax, DEV_PTM
+    je pty_mread
+    cmp eax, DEV_PTS
+    je pty_sread
     xor eax, eax                ; /dev/null: sempre fine file
     ret
 .tty:
@@ -499,9 +512,15 @@ vfs_write:
 .dev:
     mov rax, [r9 + I_DEV]
     cmp eax, DEV_CONSOLE
-    jne .sink
+    jne .pty
     mov edi, 1
     jmp tty_write
+.pty:
+    mov rdi, r8
+    cmp eax, DEV_PTM
+    je pty_mwrite
+    cmp eax, DEV_PTS
+    je pty_swrite
 .sink:
     mov rax, rdx                ; null, zero, random: accettano tutto
     ret
@@ -1924,6 +1943,13 @@ vfs_ioctl:
 .nosock:
     cmp ecx, S_IFCHR
     jne .notty
+    mov rcx, [rax + I_DEV]
+    sub rcx, DEV_PTM
+    cmp rcx, 1
+    ja .cons
+    mov rdi, r8
+    jmp pty_ioctl
+.cons:
     cmp qword [rax + I_DEV], DEV_CONSOLE
     jne .notty
     xor edi, edi

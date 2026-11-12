@@ -60,6 +60,7 @@ EAGAIN equ 11
 ENOSYS equ 38
 extern scratch_start, scratch_end
 global sched_init, schedule, sleep_on, wakeup, preempt, check_kill
+global kill_group
 global do_exit, proc_exit, do_kill, tty_intr, kwait, task_new, task_link
 global sys_wait4, sys_clone, sys_fork, sys_vfork, sys_kill, sys_tgkill, sys_tkill
 global sys_getppid, sys_getpgid, sys_setpgid, sys_getpgrp, sys_setsid, sys_getsid
@@ -1423,6 +1424,7 @@ sys_setsid:
     je .perm
     mov [rax + T_PGID], rcx
     mov [rax + T_SID], rcx
+    mov qword [rax + T_CTTY], 0 ; sessione nuova: nessun terminale di controllo
     mov rax, rcx
     ret
 .perm:
@@ -1701,6 +1703,8 @@ sys_clone:
     mov [rbx + T_PGID], rax
     mov rax, [rcx + T_SID]
     mov [rbx + T_SID], rax
+    mov rax, [rcx + T_CTTY]
+    mov [rbx + T_CTTY], rax
     lea rsi, [rcx + T_NAME]
     lea rdi, [rbx + T_NAME]
     mov ecx, 32 / 8

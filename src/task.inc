@@ -60,7 +60,8 @@ T_GID       equ 3612
 T_EGID      equ 3616
 T_SGID      equ 3620
 T_ITIVAL    equ 3624        ; setitimer: intervallo di ripetizione (tick)
-T_SIZEOF    equ 3632
+T_CTTY      equ 3632        ; terminale di controllo: indice del pty + 1 (0 = la console)
+T_SIZEOF    equ 3648
 
 TS_READY    equ 1
 TS_BLOCKED  equ 2
