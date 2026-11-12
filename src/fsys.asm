@@ -1087,6 +1087,74 @@ add_new:
     pop rbx
     ret
 
+; mknod_user: edi = dirfd, rsi = percorso utente, edx = tipo e permessi
+; -> rax = inode nuovo (file, socket) o -errno
+global mknod_user, sys_mknod, sys_mknodat
+mknod_user:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r14d, edx
+    call parent_new
+    IFERR .out
+    mov rbx, rax
+    mov r12, rdx
+    mov r13, rcx
+    mov rax, [umask_val]
+    not eax
+    or eax, S_IFMT
+    mov edi, r14d
+    and edi, eax
+    call inode_new
+    test rax, rax
+    jz .nomem
+    mov r15, rax
+    mov rdi, rax
+    mov rax, rbx
+    mov rdx, r12
+    mov rcx, r13
+    call add_new
+    test rax, rax
+    jnz .out
+    mov rax, r15
+    jmp .out
+.nomem:
+    mov rax, -ENOMEM
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+sys_mknod:                      ; mknod(path, mode, dev)
+    mov rdx, rsi
+    mov rsi, rdi
+    mov edi, AT_FDCWD
+sys_mknodat:                    ; mknodat(dirfd, path, mode, dev): file e socket
+    mov eax, edx
+    and eax, S_IFMT
+    jnz .typed
+    or edx, S_IFREG
+    mov eax, S_IFREG
+.typed:
+    cmp eax, S_IFREG
+    je .go
+    cmp eax, S_IFSOCK
+    je .go
+    mov rax, -EPERM
+    ret
+.go:
+    call mknod_user
+    cmp rax, -4095
+    jae .ret
+    xor eax, eax
+.ret:
+    ret
+
 sys_mkdir:                      ; mkdir(path, mode)
     mov rdx, rsi
     mov rsi, rdi

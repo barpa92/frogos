@@ -20,6 +20,7 @@ extern pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap
 extern cur_kstack_top, uaccess_fixup, ticks, cur_task, timer_chan, tty_fg_pgrp
 extern do_exit, getc, kbd_avail, sleep_on, wakeup, signal_pending, signal_deliver, isr_return
 extern sys_alarm, sys_setitimer, sys_getitimer, sys_memfd_create, shm_frame, shm_convert, pmm_share
+extern ux_socketpair, sys_mknod, sys_mknodat
 extern sys_exit_thread, sys_futex, sys_set_tid_address, sys_gettid, sys_sched_yield
 extern sys_sched_getaffinity
 PTE_LAZY    equ 1 << 10         ; pagina di mmap non ancora toccata (vedi lazy_fault)
@@ -131,7 +132,10 @@ sys_list:
     dq 50, sys_listen
     dq 51, sys_getsockname
     dq 52, sys_getpeername
+    dq 53, ux_socketpair
     dq 54, sys_setsockopt
+    dq 133, sys_mknod
+    dq 259, sys_mknodat
     dq 55, sys_getsockopt
     dq 288, sys_accept4
     dq 23, sys_select

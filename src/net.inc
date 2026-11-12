@@ -86,7 +86,6 @@ DG_ADDR     equ 16          ; dword: mittente
 DG_PORT     equ 20          ; dword
 DG_DATA     equ 24
 
-S_IFSOCK    equ 0xC000
 
 ENETUNREACH equ 101
 ECONNRESET  equ 104
@@ -99,6 +98,8 @@ EHOSTUNREACH equ 113
 EALREADY    equ 114
 EINPROGRESS equ 115
 EMSGSIZE    equ 90
+EPROTOTYPE  equ 91
+ESOCKTNOSUPPORT equ 94
 EPROTONOSUPPORT equ 93
 EOPNOTSUPP  equ 95
 EAFNOSUPPORT equ 97

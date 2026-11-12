@@ -476,7 +476,7 @@ client_cleanup:
 ; ============================================================================
 ;  Collegamento e scollegamento
 ; ============================================================================
-; wl_connect: rdi = socket -> rax = 0, o -errno
+; wl_connect: rdi = socket -> rax = programma, o -errno
 wl_connect:
     push rbx
     push r12
@@ -521,9 +521,8 @@ wl_connect:
     mov rax, [client_list]
     mov [rbx + C_NEXT], rax
     mov [client_list], rbx
-    mov [r12 + S_RXBUF], rbx
     popfq
-    xor eax, eax
+    mov rax, rbx
     jmp .out
 .free:
     call client_free

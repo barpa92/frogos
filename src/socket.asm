@@ -50,8 +50,9 @@ global sys_sendto, sys_recvfrom, sys_sendmsg, sys_recvmsg, sys_shutdown
 global sys_getsockname, sys_getpeername, sys_setsockopt, sys_getsockopt
 global sys_select, sys_pselect6
 extern is_unix, ux_connect, ux_sendto, ux_sendmsg, ux_recvmsg, ux_recvfrom
+extern ux_socket, ux_bind, ux_listen, ux_accept, ux_shutdown, ux_getname, ux_getsockopt, ux_setsockopt
 extern ux_read, ux_write, ux_poll, ux_release
-global fd_socket, sock_block
+global fd_socket, sock_block, sock_file
 global sock_alloc, sock_free, sock_wake, sock_release, sock_read, sock_write
 global sock_poll, sock_ioctl, udp_input, raw_deliver
 
@@ -488,21 +489,7 @@ sys_socket:
     mov rax, -EAFNOSUPPORT
     ret
 .unix:
-    mov eax, esi
-    and eax, 0xF
-    cmp eax, SOCK_STREAM
-    jne .eaf
-    push rbx
-    push r12
-    mov r12d, esi
-    mov edi, SOCK_UNIX
-    call sock_alloc
-    test rax, rax
-    jz .nomem
-    mov rbx, rax
-    mov esi, r12d
-    call sock_file
-    jmp .out
+    jmp ux_socket
 
 ; addr_ok: eax = IP -> ZF = 1 se e' un indirizzo di questa macchina (o 0)
 addr_ok:
@@ -518,6 +505,9 @@ addr_ok:
 
 ; bind(fd, addr, len)
 sys_bind:
+    call is_unix                ; socket Unix: vedi unix.asm
+    test eax, eax
+    jnz ux_bind
     push rbx
     push r12
     push r13
@@ -587,6 +577,9 @@ autobind:
 
 ; listen(fd, backlog)
 sys_listen:
+    call is_unix                ; socket Unix: vedi unix.asm
+    test eax, eax
+    jnz ux_listen
     push rbx
     push r12
     mov r12d, esi
@@ -629,6 +622,9 @@ sys_listen:
 sys_accept:
     xor ecx, ecx
 sys_accept4:
+    call is_unix                ; socket Unix: vedi unix.asm
+    test eax, eax
+    jnz ux_accept
     push rbx
     push rbp
     push r12
@@ -794,6 +790,9 @@ sys_connect:
 
 ; shutdown(fd, how)
 sys_shutdown:
+    call is_unix                ; socket Unix: vedi unix.asm
+    test eax, eax
+    jnz ux_shutdown
     push rbx
     push r12
     mov r12d, esi
@@ -821,6 +820,12 @@ sys_shutdown:
 
 ; getsockname(fd, addr, addrlen) / getpeername
 sys_getsockname:
+    call is_unix
+    test eax, eax
+    jz .inet
+    xor ecx, ecx
+    jmp ux_getname
+.inet:
     push rbx
     push r12
     push r13
@@ -841,6 +846,12 @@ sys_getsockname:
     ret
 
 sys_getpeername:
+    call is_unix
+    test eax, eax
+    jz .inet
+    mov ecx, 1
+    jmp ux_getname
+.inet:
     push rbx
     push r12
     push r13
@@ -872,6 +883,9 @@ sys_getpeername:
 
 ; setsockopt(fd, level, optname, optval, optlen)
 sys_setsockopt:
+    call is_unix                ; socket Unix: vedi unix.asm
+    test eax, eax
+    jnz ux_setsockopt
     push rbx
     push r12
     push r13
@@ -953,6 +967,9 @@ sys_setsockopt:
 
 ; getsockopt(fd, level, optname, optval, optlenptr)
 sys_getsockopt:
+    call is_unix                ; socket Unix: vedi unix.asm
+    test eax, eax
+    jnz ux_getsockopt
     push rbx
     push r12
     push r13
