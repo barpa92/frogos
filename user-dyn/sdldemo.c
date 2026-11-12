@@ -21,7 +21,6 @@ const char *SDL_GetKeyName(int32_t);
 int SDL_SetHint(const char *, const char *);
 
 int main(void) {
-    SDL_SetHint("SDL_FRAMEBUFFER_ACCELERATION", "0");       // niente OpenGL: pixel in memoria condivisa
     if (SDL_Init(0x20) < 0) { printf("sdl: SDL_Init: %s\n", SDL_GetError()); return 1; }
     printf("sdl: driver video %s\n", SDL_GetCurrentVideoDriver()); fflush(stdout);
     void *win = SDL_CreateWindow("SDL su Frog", 0x2FFF0000, 0x2FFF0000, 320, 240, 0);

@@ -152,6 +152,7 @@ sys_list:
     dq 34, sys_pause
     dq 37, sys_alarm
     dq 25, sys_mremap
+    dq 27, sys_mincore
     dq 157, sys_prctl
     dq 229, sys_clock_getres
     dq 319, sys_memfd_create
@@ -1557,6 +1558,47 @@ sys_prctl:
     add rsi, 160                ; T_NAME
     mov edx, 16
     jmp copy_to_user
+
+; mincore(addr, len, vec): "queste pagine sono in memoria?" Si': non c'e' swap.
+; Chi lo usa per sapere se un indirizzo e' valido ottiene ENOMEM se non lo e'.
+sys_mincore:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    lea r12, [rsi + PAGE_SIZE - 1]
+    shr r12, 12
+    mov r13, rdx
+.l:
+    test r12, r12
+    jz .ok
+    mov rdi, rbx
+    call vmm_pte
+    test rax, rax
+    jz .nomem
+    cmp qword [rax], 0
+    je .nomem
+    mov byte [kbuf], 1
+    mov rdi, r13
+    mov rsi, kbuf
+    mov edx, 1
+    call copy_to_user
+    test rax, rax
+    jnz .out
+    add rbx, PAGE_SIZE
+    inc r13
+    dec r12
+    jmp .l
+.nomem:
+    mov rax, -ENOMEM
+    jmp .out
+.ok:
+    xor eax, eax
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
 
 ; clock_getres(clock, res): l'orologio avanza a passi di 10 ms
 sys_clock_getres:
