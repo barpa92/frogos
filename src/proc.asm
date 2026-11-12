@@ -10,7 +10,7 @@ bits 64
 %include "vfs.inc"
 %include "task.inc"
 
-extern ext2_emit_mounts, gui_emit
+extern ext2_emit_mounts, gui_emit, kbd_layout, keytab_cur, font
 global emit_str, emit_dec
 extern nic_present, nic_rx_bytes, nic_rx_packets, nic_tx_bytes, nic_tx_packets, nic_tx_drops
 extern kmalloc, kfree, inode_new, inode_put, dir_add, dir_remove, mknode_path
@@ -30,6 +30,9 @@ PK_MOUNTS   equ 9
 PK_NETDEV   equ 10
 PK_CPUINFO  equ 11
 PK_GUI      equ 12
+PK_KBD      equ 13
+PK_KEYMAP   equ 14
+PK_FONT     equ 15
 GEN_SIZE    equ 4096
 
 section .bss
@@ -47,7 +50,10 @@ s_status:   db "status", 0
 s_cmdline:  db "cmdline", 0
 align 8
 globals:    dq g1, PK_MEMINFO, g2, PK_CPUSTAT, g3, PK_UPTIME, g4, PK_LOADAVG
-            dq g5, PK_VERSION, g6, PK_MOUNTS, g7, PK_NETDEV, g8, PK_CPUINFO, g9, PK_GUI, 0
+            dq g5, PK_VERSION, g6, PK_MOUNTS, g7, PK_NETDEV, g8, PK_CPUINFO, g9, PK_GUI, g10, PK_KBD, g11, PK_KEYMAP, g12, PK_FONT, 0
+g10: db "proc/kbd", 0
+g11: db "proc/keymap", 0
+g12: db "proc/font", 0
 g9: db "proc/gui", 0
 g7: db "proc/net/dev", 0
 g8: db "proc/cpuinfo", 0
@@ -436,6 +442,12 @@ proc_generate:
     je .cpuinfo
     cmp eax, PK_GUI
     je .gui
+    cmp eax, PK_KBD
+    je .kbd
+    cmp eax, PK_KEYMAP
+    je .keymap
+    cmp eax, PK_FONT
+    je .font
     test r12, r12               ; processo gia' raccolto: file vuoto
     jz .done
     cmp eax, PK_STAT
@@ -479,6 +491,25 @@ proc_generate:
     call emit_dec
     mov rsi, t_z4
     call emit_str
+    jmp .done
+.kbd:                           ; layout della tastiera
+    mov eax, 'us' | (10 << 16)
+    cmp dword [kbd_layout], 0
+    je .kbd1
+    mov eax, 'it' | (10 << 16)
+.kbd1:
+    stosd
+    dec rdi
+    jmp .done
+.keymap:                        ; le tabelle del layout (4 livelli x 128 tasti, Unicode)
+    mov rsi, [keytab_cur]
+    mov ecx, 1024 / 8
+    rep movsq
+    jmp .done
+.font:                          ; il font 8x16 del kernel (256 caratteri, CP437)
+    mov rsi, font
+    mov ecx, 4096 / 8
+    rep movsq
     jmp .done
 .gui:                           ; schermo, puntatore e finestre del compositore
     pushfq

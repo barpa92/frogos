@@ -19,7 +19,7 @@ bits 64
 %include "gui.inc"
 
 extern kmalloc, kfree, ticks, sock_wake, inode_put, inode_new, file_new, file_put
-extern shm_convert, gfx_enable, kfocus, kmods, klock
+extern shm_convert, gfx_enable, kfocus, kmods, klock, kbd_layout
 extern win_create, win_destroy, win_damage, win_damage_rect, gui_start_move, ptr_reenter
 
 NOBJ        equ 512             ; oggetti per programma
@@ -145,9 +145,12 @@ e_object:   db "oggetto inesistente", 0
 e_memory:   db "memoria esaurita", 0
 e_fd:       db "il file non e' memoria condivisa (serve memfd o un file in RAM)", 0
 e_buffer:   db "buffer fuori dal pool o di formato non previsto", 0
-keymap:     incbin "src/keymap.xkb"
+keymap_us:  incbin "src/keymap_us.xkb"
             db 0
-KEYMAP_LEN  equ $ - keymap
+KEYMAP_US_LEN equ $ - keymap_us
+keymap_it:  incbin "src/keymap_it.xkb"
+            db 0
+KEYMAP_IT_LEN equ $ - keymap_it
 
 section .bss
 wl_rsp:     resq 1
@@ -1324,24 +1327,8 @@ h_seat:
     call obj_new
     mov [rbx + C_KBD], r13d
     mov [rbx + C_KBDV], ebp
-    cmp dword [rbx + C_NFD], 4  ; la mappa dei tasti viaggia come file
-    jae wl_bad
-    mov edi, S_IFREG | 0o444
-    call inode_new
-    test rax, rax
-    jz wl_bad
-    mov qword [rax + I_DATA], keymap
-    mov qword [rax + I_SIZE], KEYMAP_LEN
-    mov qword [rax + I_CAP], 0
-    mov rdi, rax
-    xor esi, esi                ; O_RDONLY
-    call file_new
-    test rax, rax
-    jz wl_bad
-    mov ecx, [rbx + C_NFD]
-    mov [rbx + C_FDS + rcx*8], rax
-    inc dword [rbx + C_NFD]
-    EVENT r13d, 0, 1, KEYMAP_LEN
+    call send_keymap
+    jc wl_bad
     cmp ebp, 4
     jb .kfocus
     EVENT r13d, 5, 25, 600      ; ripetizione: 25 al secondo dopo 0,6 s
@@ -1362,6 +1349,71 @@ h_seat:
     mov esi, r12d
     jmp obj_del
 .ret:
+    ret
+
+; send_keymap: al programma rbx, tastiera r13d, la mappa del layout attuale
+; (viaggia come file). CF = non si puo'.
+send_keymap:
+    push r12
+    push r14
+    cmp dword [rbx + C_NFD], 4
+    jae .fail
+    mov r12, keymap_us
+    mov r14d, KEYMAP_US_LEN
+    cmp dword [kbd_layout], 0
+    je .have
+    mov r12, keymap_it
+    mov r14d, KEYMAP_IT_LEN
+.have:
+    mov edi, S_IFREG | 0o444
+    call inode_new
+    test rax, rax
+    jz .fail
+    mov [rax + I_DATA], r12
+    mov [rax + I_SIZE], r14
+    mov qword [rax + I_CAP], 0
+    mov rdi, rax
+    xor esi, esi                ; O_RDONLY
+    call file_new
+    test rax, rax
+    jz .fail
+    mov ecx, [rbx + C_NFD]
+    mov [rbx + C_FDS + rcx*8], rax
+    inc dword [rbx + C_NFD]
+    EVENT r13d, 0, 1, r14d
+    clc
+    jmp .out
+.fail:
+    stc
+.out:
+    pop r14
+    pop r12
+    ret
+
+; wl_keymap_changed: il layout e' cambiato: tutti ricevono la mappa nuova
+global wl_keymap_changed
+wl_keymap_changed:
+    push rbx
+    push r13
+    pushfq
+    cli
+    mov rbx, [client_list]
+.c:
+    test rbx, rbx
+    jz .done
+    mov r13d, [rbx + C_KBD]
+    test r13d, r13d
+    jz .n
+    call send_keymap
+    mov rdi, [rbx + C_SOCK]
+    call sock_wake
+.n:
+    mov rbx, [rbx + C_NEXT]
+    jmp .c
+.done:
+    popfq
+    pop r13
+    pop rbx
     ret
 
 h_pointer:

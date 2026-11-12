@@ -20,7 +20,7 @@ extern pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap
 extern cur_kstack_top, uaccess_fixup, ticks, cur_task, timer_chan, tty_fg_pgrp
 extern do_exit, getc, kbd_avail, sleep_on, wakeup, signal_pending, signal_deliver, isr_return
 extern sys_alarm, sys_setitimer, sys_getitimer, sys_memfd_create, shm_frame, shm_convert, pmm_share
-extern ux_socketpair, sys_mknod, sys_mknodat
+extern ux_socketpair, sys_mknod, sys_mknodat, kbd_set_layout
 extern sys_exit_thread, sys_futex, sys_set_tid_address, sys_gettid, sys_sched_yield
 extern sys_sched_getaffinity
 PTE_LAZY    equ 1 << 10         ; pagina di mmap non ancora toccata (vedi lazy_fault)
@@ -1018,8 +1018,8 @@ tty_fill:
     je .eof
     cmp al, 32
     jb .key
-    cmp al, 126
-    ja .key
+    cmp al, 127
+    je .key
     cmp ebx, 4094
     jae .key
     mov [tty_buf + rbx], al
@@ -1033,6 +1033,10 @@ tty_fill:
     test ebx, ebx
     jz .key
     dec ebx
+    mov al, [tty_buf + rbx]     ; un carattere UTF-8 intero, non un byte
+    and al, 0xC0
+    cmp al, 0x80
+    je .bs
     test dword [tty_lflag], ECHO
     jz .key
     mov edi, 8
@@ -1581,6 +1585,11 @@ tty_ioctl:
     je .sctty
     cmp esi, 0x5422             ; TIOCNOTTY: accettato
     je .ok
+    cmp esi, 0x4B60             ; (di Frog) layout della tastiera: 0 = us, 1 = it
+    jne .nokbd
+    mov edi, edx
+    jmp kbd_set_layout
+.nokbd:
     cmp esi, 0x5422
     je .ok
     cmp esi, 0x5402             ; TCSETS, TCSETSW, TCSETSF: si tiene c_lflag

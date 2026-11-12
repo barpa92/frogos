@@ -19,7 +19,7 @@ bits 64
 %include "gui.inc"
 
 extern kmalloc, kfree, irq_install, mmio_map, inode_put, ticks
-extern vga_base, cur_x, cur_y, con_dirty
+extern vga_base, cur_x, cur_y, con_dirty, kbd_altgr
 extern wl_ptr_enter, wl_ptr_leave, wl_ptr_motion, wl_ptr_button
 extern wl_kbd_enter, wl_kbd_leave, wl_kbd_key, wl_kbd_mods, wl_close
 extern wl_frame_tick, emit_str, emit_dec
@@ -93,6 +93,7 @@ dmg:        resd DMG_MAX * 4
 mpkt:       resb 4
 
 section .text
+global font
 global gui_init, gfx_enable, gui_tick, gui_key, gui_emit
 global win_create, win_destroy, win_damage, win_damage_rect, gui_start_move
 
@@ -1505,9 +1506,16 @@ gui_key:
     jz .m2
     or ebx, 4                   ; Control
 .m2:
-    test eax, 48
-    jz .m3
+    test eax, 16
+    jz .m2b
     or ebx, 8                   ; Alt (Mod1)
+.m2b:
+    test eax, 32                ; Alt destro: Alt, oppure AltGr (Mod5) se il layout lo usa
+    jz .m3
+    or ebx, 8
+    cmp byte [kbd_altgr], 0
+    je .m3
+    xor ebx, 8 | 0x80
 .m3:
     test eax, 64
     jz .m4

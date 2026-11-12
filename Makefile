@@ -45,7 +45,7 @@ rootdisk: $(INITRD)
 $(DISK): $(shell find disk -type f) tools/mkdisk.sh
 	sh tools/mkdisk.sh $@
 
-build/%.o: src/%.asm $(wildcard src/*.inc) src/keymap.xkb
+build/%.o: src/%.asm $(wildcard src/*.inc) $(wildcard src/*.xkb)
 	@mkdir -p build
 	$(ASM) -f elf64 -w+all -I src/ $< -o $@
 

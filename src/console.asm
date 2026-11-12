@@ -10,10 +10,175 @@ VGA_COLS    equ 80
 VGA_ROWS    equ 25
 COM1        equ 0x3F8
 
+section .rodata
+global cp437_map
+cp437_map:                      ; Unicode -> carattere del font VGA
+    dw 0x00E0
+    db 0x85
+    dw 0x00E8
+    db 0x8A
+    dw 0x00E9
+    db 0x82
+    dw 0x00EC
+    db 0x8D
+    dw 0x00F2
+    db 0x95
+    dw 0x00F9
+    db 0x97
+    dw 0x00E7
+    db 0x87
+    dw 0x00C7
+    db 0x80
+    dw 0x00C9
+    db 0x90
+    dw 0x00FC
+    db 0x81
+    dw 0x00F6
+    db 0x94
+    dw 0x00E4
+    db 0x84
+    dw 0x00C4
+    db 0x8E
+    dw 0x00D6
+    db 0x99
+    dw 0x00DC
+    db 0x9A
+    dw 0x00F1
+    db 0xA4
+    dw 0x00D1
+    db 0xA5
+    dw 0x00DF
+    db 0xE1
+    dw 0x00B0
+    db 0xF8
+    dw 0x00A3
+    db 0x9C
+    dw 0x00A7
+    db 0x15
+    dw 0x00AC
+    db 0xAA
+    dw 0x00BD
+    db 0xAB
+    dw 0x00BC
+    db 0xAC
+    dw 0x00B2
+    db 0xFD
+    dw 0x00B5
+    db 0xE6
+    dw 0x00B1
+    db 0xF1
+    dw 0x00B7
+    db 0xFA
+    dw 0x00AB
+    db 0xAE
+    dw 0x00BB
+    db 0xAF
+    dw 0x00A1
+    db 0xAD
+    dw 0x00BF
+    db 0xA8
+    dw 0x20AC
+    db 0xEE
+    dw 0x00B9
+    db 0x31
+    dw 0x00B3
+    db 0x33
+    dw 0x00E2
+    db 0x83
+    dw 0x00EA
+    db 0x88
+    dw 0x00EE
+    db 0x8C
+    dw 0x00F4
+    db 0x93
+    dw 0x00FB
+    db 0x96
+    dw 0x00E1
+    db 0xA0
+    dw 0x00ED
+    db 0xA1
+    dw 0x00F3
+    db 0xA2
+    dw 0x00FA
+    db 0xA3
+    dw 0x2500
+    db 0xC4
+    dw 0x2502
+    db 0xB3
+    dw 0x250C
+    db 0xDA
+    dw 0x2510
+    db 0xBF
+    dw 0x2514
+    db 0xC0
+    dw 0x2518
+    db 0xD9
+    dw 0x251C
+    db 0xC3
+    dw 0x2524
+    db 0xB4
+    dw 0x252C
+    db 0xC2
+    dw 0x2534
+    db 0xC1
+    dw 0x253C
+    db 0xC5
+    dw 0x2588
+    db 0xDB
+    dw 0x2591
+    db 0xB0
+    dw 0x2592
+    db 0xB1
+    dw 0x2593
+    db 0xB2
+    dw 0x2550
+    db 0xCD
+    dw 0x2551
+    db 0xBA
+    dw 0x2554
+    db 0xC9
+    dw 0x2557
+    db 0xBB
+    dw 0x255A
+    db 0xC8
+    dw 0x255D
+    db 0xBC
+    dw 0x2022
+    db 0x07
+    dw 0x00A0
+    db 0x20
+    dw 0x2018
+    db 0x27
+    dw 0x2019
+    db 0x27
+    dw 0x201C
+    db 0x22
+    dw 0x201D
+    db 0x22
+    dw 0x2013
+    db 0x2D
+    dw 0x2014
+    db 0x2D
+    dw 0x2026
+    db 0x2E
+    dw 0x2192
+    db 0x1A
+    dw 0x2190
+    db 0x1B
+    dw 0x2191
+    db 0x18
+    dw 0x2193
+    db 0x19
+    dw 0x2713
+    db 0xFB
+    dw 0
+
 section .data
 global vga_base, cur_x, cur_y, con_dirty
 vga_base:   dq VGA              ; in modalita' grafica: una copia in RAM (gui.asm)
 con_dirty:  db 0                ; lo schermo di testo e' cambiato
+utf_left:   db 0                ; byte UTF-8 ancora attesi
+utf_cp:     dd 0
             align 8
 cur_x:      dq 0
 cur_y:      dq 0
@@ -105,6 +270,8 @@ putc:
     je .cr
     cmp al, 7                   ; campanello: niente
     je .done
+    call utf8_cp437             ; i programmi scrivono UTF-8, il font e' CP437
+    jc .done                    ; carattere non ancora completo
 
     mov rbx, [cur_y]
     imul rbx, VGA_COLS
@@ -141,6 +308,70 @@ putc:
     ret
 
 ; ----------------------------------------------------------------------------
+; utf8_cp437: al = byte in uscita -> al = carattere del font, oppure CF se
+; e' un pezzo di una sequenza UTF-8 non ancora finita
+utf8_cp437:
+    cmp byte [utf_left], 0
+    jne .cont
+.first:
+    cmp al, 0x80
+    jb .ok
+    cmp al, 0xC0
+    jb .bad
+    mov cl, 1
+    mov dl, 0x1F
+    cmp al, 0xE0
+    jb .start
+    mov cl, 2
+    mov dl, 0x0F
+    cmp al, 0xF0
+    jb .start
+    mov cl, 3
+    mov dl, 0x07
+.start:
+    and al, dl
+    movzx eax, al
+    mov [utf_cp], eax
+    mov [utf_left], cl
+    stc
+    ret
+.cont:
+    mov cl, al
+    and cl, 0xC0
+    cmp cl, 0x80
+    je .more
+    mov byte [utf_left], 0      ; sequenza troncata: questo byte ricomincia
+    jmp .first
+.more:
+    and eax, 0x3F
+    mov ecx, [utf_cp]
+    shl ecx, 6
+    or ecx, eax
+    mov [utf_cp], ecx
+    dec byte [utf_left]
+    jz .map
+    stc
+    ret
+.map:
+    mov rdx, cp437_map
+.l:
+    movzx eax, word [rdx]
+    test eax, eax
+    jz .bad
+    cmp eax, ecx
+    je .hit
+    add rdx, 3
+    jmp .l
+.hit:
+    mov al, [rdx + 2]
+    clc
+    ret
+.bad:
+    mov al, '?'
+.ok:
+    clc
+    ret
+
 ; ansi_char: al = carattere di una sequenza di escape (solo per lo schermo VGA).
 ; Riconosce "ESC [ parametri lettera": cursore (A B C D H f), cancellazione
 ; (J K) e colori (m), che bastano a ls --color e all'editor di riga di BusyBox.

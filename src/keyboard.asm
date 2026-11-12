@@ -6,7 +6,7 @@
 ; =============================================================================
 bits 64
 
-extern signal_pending, gui_key
+extern signal_pending, gui_key, wl_keymap_changed, boot_cmdline
 extern irq_install, sleep_on, wakeup, kbd_chan, poll_chan, cur_task, tty_intr, tty_lflag, putc
 T_KILL equ 88
 
@@ -21,22 +21,20 @@ kbuf_tail:  resw 1              ; prossima posizione di lettura
 shift_down: resb 1
 ctrl_down:  resb 1
 caps_on:    resb 1
+altgr_down: resb 1
 e0:         resb 1
 swallow:    resb 1
 
+section .data
+global kbd_layout, kbd_altgr, keytab_cur, kbd_set_layout
+keytab_cur: dq keytab_us
+kbd_layout: dd 0                ; 0 = us, 1 = it
+kbd_altgr:  db 0                ; il layout usa AltGr (Alt destro) per il terzo livello
+
 section .rodata
 ; scancode set 1, 0x00..0x39
-keymap:
-    db 0, 27, "1234567890-=", 8, 9
-    db "qwertyuiop[]", 10, 0
-    db "asdfghjkl;'", 0x60, 0, 0x5C
-    db "zxcvbnm,./", 0, '*', 0, ' '
-keymap_shift:
-    db 0, 27, "!@#$%^&*()_+", 8, 9
-    db "QWERTYUIOP{}", 10, 0
-    db 'ASDFGHJKL:"~', 0, '|'
-    db "ZXCVBNM<>?", 0, '*', 0, ' '
-KEYMAP_LEN equ keymap_shift - keymap
+%include "keytab.inc"
+s_kbdopt:   db "kbd=it", 0
 ; tasti con prefisso E0 -> carattere finale della sequenza "ESC ["
 e0seq:      db 0x48, 'A', 0x50, 'B', 0x4D, 'C', 0x4B, 'D', 0x47, 'H', 0x4F, 'F'
             db 0x53, '3', 0x49, '5', 0x51, '6', 0x52, '2', 0
@@ -45,7 +43,51 @@ section .text
 global kbd_init, getc, kbd_avail
 
 ; ----------------------------------------------------------------------------
+; kbd_set_layout: edi = 0 (us) o 1 (it) -> rax = 0 / -EINVAL
+kbd_set_layout:
+    cmp edi, 1
+    ja .inval
+    mov [kbd_layout], edi
+    mov rax, keytab_us
+    mov cl, KBD_ALTGR_US
+    test edi, edi
+    jz .set
+    mov rax, keytab_it
+    mov cl, KBD_ALTGR_IT
+.set:
+    mov [keytab_cur], rax
+    mov [kbd_altgr], cl
+    mov byte [altgr_down], 0
+    call wl_keymap_changed      ; i programmi grafici ricevono la mappa nuova
+    xor eax, eax
+    ret
+.inval:
+    mov rax, -22
+    ret
+
 kbd_init:
+    mov rsi, boot_cmdline       ; "kbd=it" sulla riga di comando del kernel
+.opt:
+    cmp byte [rsi], 0
+    je .optdone
+    mov rdi, s_kbdopt
+    mov rdx, rsi
+.optc:
+    mov al, [rdi]
+    test al, al
+    jz .optit
+    cmp al, [rdx]
+    jne .optn
+    inc rdi
+    inc rdx
+    jmp .optc
+.optn:
+    inc rsi
+    jmp .opt
+.optit:
+    mov edi, 1
+    call kbd_set_layout
+.optdone:
     ; svuota il controller 8042 da eventuali byte rimasti dal BIOS
 .flush:
     in al, 0x64
@@ -118,6 +160,17 @@ kbd_irq:
     je .ctrl_on
     cmp al, 0x9D
     je .ctrl_off
+    cmp al, 0x38                ; AltGr (solo nei layout che lo usano)
+    jne .noag
+    mov cl, [kbd_altgr]
+    mov [altgr_down], cl
+    ret
+.noag:
+    cmp al, 0xB8
+    jne .noag2
+    mov byte [altgr_down], 0
+    ret
+.noag2:
     cmp byte [swallow], 0
     jne .done
     mov rsi, e0seq              ; frecce, Home, Fine, Canc: sequenze ANSI
@@ -165,37 +218,60 @@ kbd_irq:
     cmp byte [swallow], 0       ; il tasto e' andato a un programma grafico
     jne .done
     movzx ecx, al
-    cmp ecx, KEYMAP_LEN
-    jae .done
-    cmp byte [shift_down], 0
-    jne .shifted
-    mov al, [keymap + rcx]
-    jmp .got
-.shifted:
-    mov al, [keymap_shift + rcx]
-.got:
-    test al, al
+    movzx eax, byte [shift_down]
+    movzx edx, byte [altgr_down]
+    lea eax, [rax + rdx*2]      ; livello: Maiusc, AltGr o tutti e due
+    shl eax, 8
+    add rax, [keytab_cur]
+    movzx eax, word [rax + rcx*2]
+    test eax, eax
     jz .done
     cmp byte [caps_on], 0       ; Caps Lock inverte solo le lettere
-    je .push
-    mov cl, al
-    or cl, 0x20
-    cmp cl, 'a'
-    jb .push
-    cmp cl, 'z'
-    ja .push
-    xor al, 0x20
-.push:
+    je .ctrl
+    mov ecx, eax
+    or ecx, 0x20
+    cmp ecx, 'a'
+    jb .ctrl
+    cmp ecx, 'z'
+    ja .ctrl
+    xor eax, 0x20
+.ctrl:
     cmp byte [ctrl_down], 0     ; Ctrl + lettera = codice di controllo
-    je kbuf_push
-    mov cl, al
-    or cl, 0x20
-    cmp cl, 'a'
+    je .utf8
+    mov ecx, eax
+    or ecx, 0x20
+    cmp ecx, 'a'
+    jb .utf8
+    cmp ecx, 'z'
+    ja .utf8
+    mov eax, ecx
+    and eax, 0x1F
+    jmp kbuf_push
+.utf8:                          ; alla console arrivano byte UTF-8, come su Linux
+    cmp eax, 0x80
     jb kbuf_push
-    cmp cl, 'z'
-    ja kbuf_push
-    mov al, cl
-    and al, 0x1F
+    push rbx
+    mov ebx, eax
+    cmp eax, 0x800
+    jae .three
+    shr eax, 6
+    or al, 0xC0
+    call kbuf_push
+    jmp .last
+.three:
+    shr eax, 12
+    or al, 0xE0
+    call kbuf_push
+    mov eax, ebx
+    shr eax, 6
+    and al, 0x3F
+    or al, 0x80
+    call kbuf_push
+.last:
+    mov eax, ebx
+    and al, 0x3F
+    or al, 0x80
+    pop rbx
     jmp kbuf_push
 .ctrl_on:
     mov byte [ctrl_down], 1
