@@ -86,9 +86,15 @@ class VM:
         s.close()
 
     def type_keys(self, text):
-        names = {" ": "spc", "-": "minus", "\n": "ret"}
+        names = {" ": "spc", "-": "minus", "\n": "ret", "/": "slash", ".": "dot", ",": "comma",
+                 ":": "shift-semicolon", ";": "semicolon", "=": "equal", "|": "shift-backslash",
+                 "_": "shift-minus", ">": "shift-dot", "<": "shift-comma", "'": "apostrophe",
+                 "*": "shift-8", "$": "shift-4", "&": "shift-7", "\x1b": "esc", "\t": "tab"}
         for ch in text:
-            self.monitor("sendkey " + names.get(ch, ch))
+            if ch.isupper():
+                self.monitor("sendkey shift-" + ch.lower())
+            else:
+                self.monitor("sendkey " + names.get(ch, ch))
 
     def screenshot(self, name):
         try:
