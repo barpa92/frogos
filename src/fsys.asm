@@ -12,7 +12,7 @@ extern pipe_read, pipe_write, proc_generate, blkdev_read, blkdev_write
 extern namei, now_sec, strlen, is_dot, inode_new, inode_put, dir_lookup, dir_add
 extern dir_remove, file_new, file_put, fd_get, fd_alloc, at_start, get_user_path
 extern lookup_parent, resolve_path, file_reserve, set_cwd, build_path
-extern sock_read, sock_write, sock_ioctl
+extern sock_read, sock_write, sock_ioctl, shm_resize, shm_read, shm_write
 extern kmalloc, kfree, dir_ready, inode_perm, inode_owner, sticky_check, cur_task
 %include "task.inc"
 extern ext2_read, ext2_write, ext2_truncate, ext2_dirty, ext2_check_rm, ext2_check_link
@@ -203,6 +203,17 @@ sys_openat:
     IFERR .out
     jmp .checked
 .trunc_mem:
+    cmp qword [rbx + I_DEV], DEV_SHM
+    jne .trunc_ram
+    mov eax, [rbx + I_MODE]
+    and eax, S_IFMT
+    cmp eax, S_IFREG
+    jne .trunc_ram
+    mov rdi, rbx
+    xor esi, esi
+    call shm_resize
+    jmp .checked
+.trunc_ram:
     mov qword [rbx + I_SIZE], 0
 .checked:
     mov rdi, rbx
@@ -295,6 +306,8 @@ vfs_read:
     jne ret_einval
     cmp qword [r9 + I_EINO], 0
     jne ext2_read               ; file sul disco: si legge dai blocchi
+    cmp qword [r9 + I_DEV], DEV_SHM
+    je shm_read
     mov rax, [r8 + F_POS]
     mov rcx, [r9 + I_SIZE]
     mov r10, [r9 + I_DATA]
@@ -413,6 +426,8 @@ vfs_write:
     jne ret_einval
     cmp qword [r9 + I_EINO], 0
     jne ext2_write
+    cmp qword [r9 + I_DEV], DEV_SHM
+    je shm_write
     test rdx, rdx
     jz .zero
     push rbx
@@ -1707,6 +1722,8 @@ do_truncate:
     js ret_einval
     cmp qword [rdi + I_EINO], 0
     jne ext2_truncate
+    cmp qword [rdi + I_DEV], DEV_SHM
+    je shm_resize               ; file a pagine (memfd)
     cmp rsi, FILE_MAX
     ja .fbig
     push rbx

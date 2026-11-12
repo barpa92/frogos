@@ -10,7 +10,8 @@ bits 64
 %include "vfs.inc"
 %include "task.inc"
 
-extern ext2_emit_mounts
+extern ext2_emit_mounts, gui_emit
+global emit_str, emit_dec
 extern nic_present, nic_rx_bytes, nic_rx_packets, nic_tx_bytes, nic_tx_packets, nic_tx_drops
 extern kmalloc, kfree, inode_new, inode_put, dir_add, dir_remove, mknode_path
 extern namei, root_inode, task_list, ticks, proc_pid
@@ -28,6 +29,7 @@ PK_VERSION  equ 8
 PK_MOUNTS   equ 9
 PK_NETDEV   equ 10
 PK_CPUINFO  equ 11
+PK_GUI      equ 12
 GEN_SIZE    equ 4096
 
 section .bss
@@ -45,7 +47,8 @@ s_status:   db "status", 0
 s_cmdline:  db "cmdline", 0
 align 8
 globals:    dq g1, PK_MEMINFO, g2, PK_CPUSTAT, g3, PK_UPTIME, g4, PK_LOADAVG
-            dq g5, PK_VERSION, g6, PK_MOUNTS, g7, PK_NETDEV, g8, PK_CPUINFO, 0
+            dq g5, PK_VERSION, g6, PK_MOUNTS, g7, PK_NETDEV, g8, PK_CPUINFO, g9, PK_GUI, 0
+g9: db "proc/gui", 0
 g7: db "proc/net/dev", 0
 g8: db "proc/cpuinfo", 0
 s_procnet:  db "proc/net", 0
@@ -68,7 +71,7 @@ g6: db "proc/mounts", 0
 s_self:     db "proc/self", 0
 s_selfpath: db "/proc/self", 0
 
-t_version:  db "Frog version 6.1.0-frog-0.13 (frog@frog) (nasm) #13 Frog OS 0.13", 10, 0
+t_version:  db "Frog version 6.1.0-frog-0.14 (frog@frog) (nasm) #14 Frog OS 0.14", 10, 0
 t_mounts:   db "rootfs / rootfs rw 0 0", 10, "proc /proc proc rw 0 0", 10, 0
 t_memtotal: db "MemTotal:       ", 0
 t_memfree:  db " kB", 10, "MemFree:        ", 0
@@ -431,6 +434,8 @@ proc_generate:
     je .netdev
     cmp eax, PK_CPUINFO
     je .cpuinfo
+    cmp eax, PK_GUI
+    je .gui
     test r12, r12               ; processo gia' raccolto: file vuoto
     jz .done
     cmp eax, PK_STAT
@@ -474,6 +479,12 @@ proc_generate:
     call emit_dec
     mov rsi, t_z4
     call emit_str
+    jmp .done
+.gui:                           ; schermo, puntatore e finestre del compositore
+    pushfq
+    cli
+    call gui_emit
+    popfq
     jmp .done
 .mounts:
     mov rsi, t_mounts

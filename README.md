@@ -157,3 +157,49 @@ PC diventa il vicino 10.0.2.2 e offre HTTP, DNS ed eco UDP con
 `tools/netpeer.py`; `tools/mkrepo.py` crea un piccolo repository apk. Il
 cavo virtuale viene staccato a meta' dei trasferimenti per provare le
 ritrasmissioni.
+
+## Grafica (Wayland)
+Frog ha un sistema a finestre **compatibile con Wayland**, e il compositore
+sta **dentro il kernel**, in assembly. Un programma apre il socket
+`$XDG_RUNTIME_DIR/wayland-0` e parla il protocollo di sempre (anche con la
+`libwayland-client` di sempre); a rispondere non c'e' un processo, c'e' il
+kernel. Ogni richiesta e' una chiamata di sistema eseguita subito: nessun
+cambio di contesto tra chi disegna e chi mostra, nessun processo "server".
+
+- **memoria condivisa** (`src/shm.asm`): `memfd_create` e `mmap(MAP_SHARED)`
+  veri. I pixel di una finestra non si copiano mai: il compositore li legge
+  dalle stesse pagine fisiche in cui il programma li scrive;
+- **schermo** (`src/gui.asm`): Bochs VBE (la VGA di QEMU), 1024x768 a 32 bit.
+  Si ricompongono solo i rettangoli cambiati, una riga per volta in un
+  buffer di 4 KiB, poi la riga va sullo schermo: niente copia dello schermo
+  in RAM;
+- **protocollo** (`src/wl.asm`, `src/unix.asm`): `wl_display`, `wl_registry`,
+  `wl_compositor`, `wl_shm` (ARGB8888 e XRGB8888), `wl_surface` con danni e
+  frame callback, `wl_seat` con `wl_pointer` e `wl_keyboard` (mappa dei tasti
+  xkb, layout US), `wl_output`, `xdg_wm_base`/`xdg_surface`/`xdg_toplevel`,
+  `zxdg_decoration_manager_v1`. I file viaggiano sul socket con SCM_RIGHTS;
+- **finestre**: cornice e titolo disegnati dal compositore, clic per portare
+  in cima e dare la tastiera, trascinamento dalla barra del titolo, bottone
+  di chiusura; mouse PS/2;
+- la **console di testo** del kernel diventa una finestra (col font della
+  VGA): la shell resta sempre a portata di clic.
+
+Lo schermo resta in modo testo finche' un programma Wayland non si collega.
+`XDG_RUNTIME_DIR` e' gia' impostata a `/tmp`. Da `make run`:
+
+    wlraw &                     # una finestra (protocollo parlato a mano, senza librerie)
+    wlraw Animata 300 200 a &   # ...animata con i frame callback
+    cat /proc/gui               # schermo, puntatore e finestre
+
+e da `make run-alpine`, un programma collegato alle vere libwayland-client e
+libxkbcommon di Debian (si disegna trascinando, il tasto destro cambia
+colore, `c` pulisce, Esc chiude):
+
+    /opt/host/bin/wlpaint &
+
+Limiti di oggi: niente menu a comparsa (`xdg_popup`), sottosuperfici,
+copia-incolla, ridimensionamento col mouse, trasparenze; il cursore e'
+sempre quello del compositore; i buffer devono stare in memoria condivisa
+(memfd o file in RAM), niente dmabuf/GPU; tra processi i socket Unix non ci
+sono ancora, quindi non si puo' usare un compositore esterno. Le librerie
+grafiche grandi (GTK, Qt, SDL) non sono state provate.

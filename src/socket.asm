@@ -49,6 +49,9 @@ global sys_socket, sys_bind, sys_listen, sys_accept, sys_accept4, sys_connect
 global sys_sendto, sys_recvfrom, sys_sendmsg, sys_recvmsg, sys_shutdown
 global sys_getsockname, sys_getpeername, sys_setsockopt, sys_getsockopt
 global sys_select, sys_pselect6
+extern is_unix, ux_connect, ux_sendto, ux_sendmsg, ux_recvmsg, ux_recvfrom
+extern ux_read, ux_write, ux_poll, ux_release
+global fd_socket, sock_block
 global sock_alloc, sock_free, sock_wake, sock_release, sock_read, sock_write
 global sock_poll, sock_ioctl, udp_input, raw_deliver
 
@@ -144,9 +147,13 @@ sock_release:
     pushfq
     cli
     cmp dword [rbx + S_TYPE], SOCK_STREAM
-    jne .dg
+    jne .ux
     call tcp_close
     jmp .done
+.ux:
+    cmp dword [rbx + S_TYPE], SOCK_UNIX
+    jne .dg
+    call ux_release             ; il compositore dimentica il programma
 .dg:
     or dword [rbx + S_FLAGS], SF_DEAD
 .done:
@@ -422,7 +429,9 @@ sock_block:
 ; ============================================================================
 ; socket(domain, type, protocol)
 sys_socket:
-    cmp edi, 2                  ; solo AF_INET (niente IPv6, Unix, netlink)
+    cmp edi, 1                  ; AF_UNIX: solo verso il compositore (unix.asm)
+    je .unix
+    cmp edi, 2                  ; AF_INET (niente IPv6, netlink)
     jne .eaf
     push rbx
     push r12
@@ -478,6 +487,22 @@ sys_socket:
 .eaf:
     mov rax, -EAFNOSUPPORT
     ret
+.unix:
+    mov eax, esi
+    and eax, 0xF
+    cmp eax, SOCK_STREAM
+    jne .eaf
+    push rbx
+    push r12
+    mov r12d, esi
+    mov edi, SOCK_UNIX
+    call sock_alloc
+    test rax, rax
+    jz .nomem
+    mov rbx, rax
+    mov esi, r12d
+    call sock_file
+    jmp .out
 
 ; addr_ok: eax = IP -> ZF = 1 se e' un indirizzo di questa macchina (o 0)
 addr_ok:
@@ -670,6 +695,9 @@ sys_accept4:
 
 ; connect(fd, addr, len)
 sys_connect:
+    call is_unix                ; socket Unix (Wayland): vedi unix.asm
+    test eax, eax
+    jnz ux_connect
     push rbx
     push r12
     push r13
@@ -1254,6 +1282,9 @@ send_common:
 
 ; sendto(fd, buf, len, flags, addr, addrlen)
 sys_sendto:
+    call is_unix                ; socket Unix (Wayland): vedi unix.asm
+    test eax, eax
+    jnz ux_sendto
     push rbx
     push r12
     push r13
@@ -1301,6 +1332,10 @@ sys_sendto:
 
 ; sock_write: rdi = file, rsi = buffer utente, rdx = byte (da write)
 sock_write:
+    mov rax, [rdi + F_INODE]
+    mov rax, [rax + I_DATA]
+    cmp dword [rax + S_TYPE], SOCK_UNIX
+    je ux_write
     push rbx
     push r12
     push r13
@@ -1329,6 +1364,9 @@ sock_write:
 
 ; sendmsg(fd, msghdr, flags)
 sys_sendmsg:
+    call is_unix                ; socket Unix (Wayland): vedi unix.asm
+    test eax, eax
+    jnz ux_sendmsg
     push rbx
     push rbp
     push r12
@@ -1670,6 +1708,9 @@ dgram_get:
 
 ; recvfrom(fd, buf, len, flags, addr, addrlenptr)
 sys_recvfrom:
+    call is_unix                ; socket Unix (Wayland): vedi unix.asm
+    test eax, eax
+    jnz ux_recvfrom
     push rbx
     push rbp
     push r12
@@ -1739,6 +1780,10 @@ sys_recvfrom:
 
 ; sock_read: rdi = file, rsi = buffer utente, rdx = byte (da read)
 sock_read:
+    mov rax, [rdi + F_INODE]
+    mov rax, [rax + I_DATA]
+    cmp dword [rax + S_TYPE], SOCK_UNIX
+    je ux_read
     mov rax, rdi                ; come recvfrom, ma il file c'e' gia'
     push rbx
     push rbp
@@ -1763,6 +1808,9 @@ sock_read:
 
 ; recvmsg(fd, msghdr, flags)
 sys_recvmsg:
+    call is_unix                ; socket Unix (Wayland): vedi unix.asm
+    test eax, eax
+    jnz ux_recvmsg
     push rbx
     push rbp
     push r12
@@ -2097,6 +2145,8 @@ raw_deliver:
 sock_poll:
     mov rax, [rdi + F_INODE]
     mov rdx, [rax + I_DATA]
+    cmp dword [rdx + S_TYPE], SOCK_UNIX
+    je ux_poll
     xor eax, eax
     cmp dword [rdx + S_TYPE], SOCK_STREAM
     je .tcp

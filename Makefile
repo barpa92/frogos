@@ -45,7 +45,7 @@ rootdisk: $(INITRD)
 $(DISK): $(shell find disk -type f) tools/mkdisk.sh
 	sh tools/mkdisk.sh $@
 
-build/%.o: src/%.asm src/vfs.inc src/task.inc src/smap.inc
+build/%.o: src/%.asm $(wildcard src/*.inc) src/keymap.xkb
 	@mkdir -p build
 	$(ASM) -f elf64 -w+all -I src/ $< -o $@
 
@@ -115,12 +115,21 @@ build/dyn/threads-dyn: user/threads.c
 	@mkdir -p build/dyn
 	gcc -O2 -pthread -o $@ $<
 
-build/alpine-extra: build/dyn/threads-dyn tools/mkapk.py tools/addhost.sh $(shell find pkg -type f)
+# un programma Wayland collegato alle vere libwayland-client e libxkbcommon
+# del PC (solo se ci sono): prova che il compositore del kernel parla il
+# protocollo come se lo aspetta la libreria di tutti
+WLLIBS := $(wildcard /usr/lib/x86_64-linux-gnu/libwayland-client.so.0)
+WLDYN  := $(if $(WLLIBS),build/dyn/wlpaint)
+build/dyn/wlpaint: user-dyn/wlpaint.c
+	@mkdir -p build/dyn
+	gcc -O2 -o $@ $< -l:libwayland-client.so.0 -l:libxkbcommon.so.0
+
+build/alpine-extra: build/dyn/threads-dyn $(WLDYN) tools/mkapk.py tools/addhost.sh $(shell find pkg -type f)
 	rm -rf $@ && mkdir -p $@/root
 	python3 tools/mkapk.py frog-saluto 1.0-r0 pkg/frog-saluto $@/root/frog-saluto-1.0-r0.apk \
 	    --post-install pkg/frog-saluto.post-install
 	sh tools/addhost.sh $@ $(HOSTPROGS)
-	sh tools/addhost.sh $@ build/dyn/threads-dyn
+	sh tools/addhost.sh $@ build/dyn/threads-dyn $(WLDYN)
 
 $(ALPINE): build/alpine-extra tools/mkalpine.sh $(shell find alpine -type f)
 	sh tools/mkalpine.sh $@

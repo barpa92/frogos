@@ -627,6 +627,77 @@ hhdm_extend:
     ret
 
 ; ----------------------------------------------------------------------------
+; mmio_map: rdi = indirizzo fisico di un dispositivo, rsi = byte -> rax =
+; indirizzo nella mappa diretta (0 = impossibile). Per la memoria che non e'
+; RAM (es. il framebuffer della scheda video): pagine da 2 MiB, mai eseguibili.
+global mmio_map
+mmio_map:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r14, rdi
+    mov r12, rdi
+    and r12, -(1 << 21)
+    lea r13, [rdi + rsi + (1 << 21) - 1]
+    and r13, -(1 << 21)
+    mov rax, cr3
+    and rax, ~0xFFF
+    mov rdx, HHDM
+    mov rbx, [rax + rdx + 256*8]
+    mov rax, PHYS_MASK
+    and rbx, rax
+    add rbx, rdx                ; PDPT della mappa diretta
+.l:
+    cmp r12, r13
+    jae .done
+    mov rcx, r12
+    shr rcx, 30
+    cmp rcx, 512
+    jae .fail
+    mov rax, [rbx + rcx*8]
+    test al, PTE_P
+    jnz .have
+    push rcx
+    call pmm_alloc_zero
+    pop rcx
+    test rax, rax
+    jz .fail
+    or rax, PTE_P | PTE_W
+    mov [rbx + rcx*8], rax
+.have:
+    mov rdx, PHYS_MASK
+    and rax, rdx
+    mov rdx, HHDM
+    add rax, rdx                ; PD di questo GiB
+    mov rcx, r12
+    shr rcx, 21
+    and ecx, 511
+    test byte [rax + rcx*8], PTE_P
+    jnz .next
+    mov rdx, r12
+    or rdx, PTE_P | PTE_W | PTE_PS
+    or rdx, [nx_mask]
+    mov [rax + rcx*8], rdx
+.next:
+    add r12, 1 << 21
+    jmp .l
+.done:
+    mov rax, cr3
+    mov cr3, rax
+    mov rax, HHDM
+    add rax, r14
+    jmp .out
+.fail:
+    xor eax, eax
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ----------------------------------------------------------------------------
 ; kernel_wx: W^X anche per il kernel. All'avvio il primo GiB era mappato con
 ; una sola PD (pagine da 2 MiB RWX) sia nella mappa diretta sia a -2 GiB.
 ; Ora la finestra del kernel ha tabelle sue con pagine da 4 KiB:

@@ -13,15 +13,18 @@
 ; =============================================================================
 bits 64
 %include "smap.inc"
+%include "vfs.inc"
 
 extern putc, puts, put_dec, put_hex, getc
 extern pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap
 extern cur_kstack_top, uaccess_fixup, ticks, cur_task, timer_chan, tty_fg_pgrp
 extern do_exit, getc, kbd_avail, sleep_on, wakeup, signal_pending, signal_deliver, isr_return
-extern sys_alarm, sys_setitimer, sys_getitimer
+extern sys_alarm, sys_setitimer, sys_getitimer, sys_memfd_create, shm_frame, shm_convert, pmm_share
 extern sys_exit_thread, sys_futex, sys_set_tid_address, sys_gettid, sys_sched_yield
 extern sys_sched_getaffinity
 PTE_LAZY    equ 1 << 10         ; pagina di mmap non ancora toccata (vedi lazy_fault)
+PTE_SHARED  equ 1 << 11         ; pagina di memoria condivisa: mai copy-on-write
+MAP_SHARED  equ 1
 extern sys_socket, sys_connect, sys_accept, sys_accept4, sys_sendto, sys_recvfrom
 extern sys_sendmsg, sys_recvmsg, sys_shutdown, sys_bind, sys_listen, sys_getsockname
 extern sys_getpeername, sys_setsockopt, sys_getsockopt, sys_select, sys_pselect6
@@ -84,6 +87,7 @@ tty_buf:        resb 4096
 section .scratch nobits alloc noexec write align=16
 cur_sysno:      resq 1
 kbuf:           resb 512            ; appoggio per i dati copiati da/verso l'utente
+mmap_flags:     resq 1
 mmap_prot:      resq 1
 section .bss
 tty_len:        resq 1
@@ -142,6 +146,7 @@ sys_list:
     dq 22, sys_pipe
     dq 34, sys_pause
     dq 37, sys_alarm
+    dq 319, sys_memfd_create
     dq 36, sys_getitimer
     dq 38, sys_setitimer
     dq 56, sys_clone
@@ -525,8 +530,8 @@ st_noret:   db ") = ?", 10, 0
 ; Linux perche' glibc e altri programmi la leggono come tale.
 uts_sys:    db "Frog", 0
 uts_node:   db "frog", 0
-uts_rel:    db "6.1.0-frog-0.13", 0
-uts_ver:    db "#13 Frog OS 0.13", 0
+uts_rel:    db "6.1.0-frog-0.14", 0
+uts_ver:    db "#14 Frog OS 0.14", 0
 uts_mach:   db "x86_64", 0
 uts_dom:    db "(none)", 0
 align 8
@@ -1149,6 +1154,7 @@ sys_mmap:
     cmp rax, -4095
     jae .out
     mov r14, rax
+    mov [mmap_flags], rcx
 .anon:
     lea r13, [rsi + PAGE_SIZE - 1]
     and r13, -PAGE_SIZE         ; lunghezza in pagine intere
@@ -1177,6 +1183,44 @@ sys_mmap:
     mov [proc_mmap_next], rax
 .map:
     xor r12d, r12d              ; byte mappati
+    test r14, r14
+    jz .page
+    test qword [mmap_flags], MAP_SHARED
+    jz .page
+    cmp qword [r14 + I_EINO], 0 ; MAP_SHARED di un file in RAM: le pagine
+    jne .page                   ; del file stesso, non una copia
+    cmp qword [r14 + I_DEV], DEV_SHM
+    je .shared
+    cmp qword [r14 + I_DEV], 0
+    jne .page
+    mov rdi, r14
+    call shm_convert
+    test rax, rax
+    jnz .page
+.shared:
+    cmp r12, r13
+    jae .done
+    mov rdi, r14
+    lea rsi, [r15 + r12]
+    shr rsi, 12
+    call shm_frame
+    test rax, rax
+    jz .shared_hole
+    push rax
+    mov rdi, rax
+    call pmm_share              ; un proprietario in piu': questa mappatura
+    pop rsi
+    jc .undo
+    lea rdi, [rbx + r12]
+    mov edx, PTE_W | PTE_U | PTE_SHARED
+    push rsi
+    call vmm_map
+    pop rdi
+    test rax, rax
+    jnz .undo_free
+.shared_hole:                   ; oltre la fine del file: resta non mappato
+    add r12, PAGE_SIZE
+    jmp .shared
 .page:
     cmp r12, r13
     jae .ok
@@ -1321,6 +1365,8 @@ apply_prot:
 .w:
     test ebx, 2                 ; PROT_WRITE
     jz .store
+    test ecx, PTE_SHARED        ; memoria condivisa: scrivibile per tutti
+    jnz .wshared
     mov rdx, rcx                ; frame condiviso? allora COW, non W
     mov r8, 0x000FFFFFFFFFF000
     and rdx, r8
@@ -1328,6 +1374,7 @@ apply_prot:
     mov r8, [pmm_refs]
     cmp word [r8 + rdx*2], 0
     jne .cow
+.wshared:
     or rcx, PTE_W
     jmp .store
 .cow:

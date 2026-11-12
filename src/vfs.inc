@@ -69,6 +69,8 @@ DEV_CONSOLE equ 3
 DEV_RANDOM  equ 4
 DEV_PROC    equ 5
 DEV_VDA     equ 6
+DEV_SHM     equ 7           ; file a pagine condivisibili (memfd, MAP_SHARED)
+DEV_WAYLAND equ 8           ; il socket del compositore
 
 O_ACCMODE   equ 3
 O_RDONLY    equ 0

@@ -6,7 +6,7 @@
 ; =============================================================================
 bits 64
 
-extern signal_pending
+extern signal_pending, gui_key
 extern irq_install, sleep_on, wakeup, kbd_chan, poll_chan, cur_task, tty_intr, tty_lflag, putc
 T_KILL equ 88
 
@@ -21,6 +21,8 @@ kbuf_tail:  resw 1              ; prossima posizione di lettura
 shift_down: resb 1
 ctrl_down:  resb 1
 caps_on:    resb 1
+e0:         resb 1
+swallow:    resb 1
 
 section .rodata
 ; scancode set 1, 0x00..0x39
@@ -35,6 +37,9 @@ keymap_shift:
     db 'ASDFGHJKL:"~', 0, '|'
     db "ZXCVBNM<>?", 0, '*', 0, ' '
 KEYMAP_LEN equ keymap_shift - keymap
+; tasti con prefisso E0 -> carattere finale della sequenza "ESC ["
+e0seq:      db 0x48, 'A', 0x50, 'B', 0x4D, 'C', 0x4B, 'D', 0x47, 'H', 0x4F, 'F'
+            db 0x53, '3', 0x49, '5', 0x51, '6', 0x52, '2', 0
 
 section .text
 global kbd_init, getc, kbd_avail
@@ -96,6 +101,51 @@ kbuf_push:
 ; ----------------------------------------------------------------------------
 kbd_irq:
     in al, 0x60
+    push rax
+    movzx edi, al
+    call gui_key                ; in grafica il tasto puo' essere di una finestra
+    mov [swallow], al
+    pop rax
+    cmp al, 0xE0                ; prefisso dei tasti "estesi" (frecce ecc.)
+    jne .noe0
+    mov byte [e0], 1
+    ret
+.noe0:
+    cmp byte [e0], 0
+    je .norm
+    mov byte [e0], 0
+    cmp al, 0x1D                ; Ctrl destro
+    je .ctrl_on
+    cmp al, 0x9D
+    je .ctrl_off
+    cmp byte [swallow], 0
+    jne .done
+    mov rsi, e0seq              ; frecce, Home, Fine, Canc: sequenze ANSI
+.e0l:
+    mov ah, [rsi]
+    test ah, ah
+    jz .done
+    cmp ah, al
+    je .e0hit
+    add rsi, 2
+    jmp .e0l
+.e0hit:
+    movzx eax, byte [rsi + 1]
+    push rax
+    mov al, 27
+    call kbuf_push
+    mov al, '['
+    call kbuf_push
+    pop rax
+    cmp al, '0'                 ; "ESC [ n ~" oppure "ESC [ lettera"
+    jb .e0one
+    cmp al, '9'
+    ja .e0one
+    call kbuf_push
+    mov al, '~'
+.e0one:
+    jmp kbuf_push
+.norm:
     cmp al, 0x2A
     je .shift_on
     cmp al, 0x36
@@ -112,6 +162,8 @@ kbd_irq:
     je .ctrl_off
     test al, 0x80               ; rilascio tasto
     jnz .done
+    cmp byte [swallow], 0       ; il tasto e' andato a un programma grafico
+    jne .done
     movzx ecx, al
     cmp ecx, KEYMAP_LEN
     jae .done

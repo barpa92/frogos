@@ -15,7 +15,7 @@ bits 64
 %include "smap.inc"
 
 extern kmalloc, kfree, putc, puts, put_dec, put_dec_w, ticks, boot_epoch
-extern sock_release
+extern sock_release, shm_free, shm_pread
 extern cpio_entry, skip_root, initrd_phys, pipe_release, proc_init, proc_self_target
 
 ; ----------------------------------------------------------------------------
@@ -263,6 +263,16 @@ inode_put:
     call ext2_evict             ; ext2: senza link sul disco sparisce anche li'
     pop rdi
 .mem:
+    cmp qword [rdi + I_DEV], DEV_SHM
+    jne .plain
+    mov eax, [rdi + I_MODE]
+    and eax, S_IFMT
+    cmp eax, S_IFREG
+    jne .plain
+    push rdi
+    call shm_free               ; file a pagine: prima le pagine
+    pop rdi
+.plain:
     push rdi
     cmp qword [rdi + I_CAP], 0
     je .nodata
@@ -451,6 +461,11 @@ dir_unlink_mem:
 inode_data:
     cmp qword [rdi + I_EINO], 0
     jne ext2_slurp
+    cmp qword [rdi + I_DEV], DEV_SHM
+    jne .ram
+    mov rax, -EACCES            ; file a pagine: niente contenuto contiguo
+    ret
+.ram:
     mov rax, [rdi + I_DATA]
     test rax, rax
     jnz .out
@@ -463,6 +478,8 @@ inode_data:
 inode_pread:
     cmp qword [rdi + I_EINO], 0
     jne ext2_pread
+    cmp qword [rdi + I_DEV], DEV_SHM
+    je shm_pread
     mov rax, [rdi + I_DATA]
     lea rax, [rax + rdx]
     mov rdi, rsi

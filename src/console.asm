@@ -11,6 +11,10 @@ VGA_ROWS    equ 25
 COM1        equ 0x3F8
 
 section .data
+global vga_base, cur_x, cur_y, con_dirty
+vga_base:   dq VGA              ; in modalita' grafica: una copia in RAM (gui.asm)
+con_dirty:  db 0                ; lo schermo di testo e' cambiato
+            align 8
 cur_x:      dq 0
 cur_y:      dq 0
 color:      db 0x0A             ; verde chiaro su nero (è una rana!)
@@ -25,6 +29,7 @@ ansi_n:     resq 1
 ansi_state: resb 1              ; 0 normale, 1 dopo ESC, 2 dentro "ESC ["
 
 section .text
+extern gfx_on
 global console_init, putc, puts, put_dec, put_dec_w, put_hex, cls, set_color
 
 ; ----------------------------------------------------------------------------
@@ -105,7 +110,7 @@ putc:
     imul rbx, VGA_COLS
     add rbx, [cur_x]
     mov ah, [color]
-    mov rdx, VGA
+    mov rdx, [vga_base]
     mov [rdx + rbx*2], ax
     inc qword [cur_x]
     cmp qword [cur_x], VGA_COLS
@@ -270,7 +275,7 @@ ansi_char:
     mov rcx, rdx
 .fill:
     shl rdi, 1
-    mov rax, VGA
+    mov rax, [vga_base]
     add rdi, rax
     mov ah, [color]
     and ah, 0x0F                ; sfondo nero
@@ -315,11 +320,12 @@ scroll:
     push rsi
     push rdi
     push rcx
-    mov rsi, VGA + VGA_COLS*2
-    mov rdi, VGA
+    mov rdi, [vga_base]
+    lea rsi, [rdi + VGA_COLS*2]
     mov rcx, VGA_COLS*(VGA_ROWS-1)*2/8
     rep movsq
-    mov rdi, VGA + VGA_COLS*(VGA_ROWS-1)*2
+    mov rdi, [vga_base]
+    add rdi, VGA_COLS*(VGA_ROWS-1)*2
     mov ax, 0x0720              ; riga nuova sempre su sfondo nero, non col colore corrente
 
     mov rcx, VGA_COLS
@@ -332,6 +338,9 @@ scroll:
 
 ; ----------------------------------------------------------------------------
 update_cursor:
+    mov byte [con_dirty], 1
+    cmp byte [gfx_on], 0        ; in grafica il cursore lo disegna il compositore
+    jne .ret
     push rdx
     push rbx
     mov rbx, [cur_y]
@@ -351,13 +360,14 @@ update_cursor:
     out dx, al
     pop rbx
     pop rdx
+.ret:
     ret
 
 ; ----------------------------------------------------------------------------
 cls:
     push rdi
     push rcx
-    mov rdi, VGA
+    mov rdi, [vga_base]
     mov ah, [color]
     mov al, ' '
     mov rcx, VGA_COLS*VGA_ROWS

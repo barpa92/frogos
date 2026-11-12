@@ -50,6 +50,7 @@ S_SIZEOF    equ 224
 SOCK_STREAM equ 1
 SOCK_DGRAM  equ 2
 SOCK_RAW    equ 3
+SOCK_UNIX   equ 5           ; AF_UNIX verso il compositore: S_RXBUF = programma Wayland (wl.asm)
 
 SF_BOUND    equ 1
 SF_ORPHAN   equ 2           ; il file e' chiuso: il TCP finisce da solo

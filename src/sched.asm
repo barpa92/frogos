@@ -1553,6 +1553,8 @@ copy_table:
     pop rax
     pop rdx
     jc .fail                    ; troppi proprietari: caso estremo
+    test edx, 1 << 11           ; memoria condivisa: resta condivisa e scrivibile
+    jnz .store
     test dl, 2                  ; PTE_W
     jz .store
     and rdx, ~2

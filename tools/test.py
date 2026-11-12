@@ -5,7 +5,7 @@ Avvia il kernel, invia comandi sulla seriale (IRQ4) e sulla tastiera PS/2
 virtuale (IRQ1, tramite il monitor di QEMU), verifica l'output e salva le
 schermate VGA in build/.
 """
-import difflib, os, shutil, socket, subprocess, sys, tempfile, time
+import difflib, os, re, shutil, socket, subprocess, sys, tempfile, time
 
 QEMU = os.environ.get("QEMU", "qemu-system-x86_64")
 KERNEL = "build/frog.bin"
@@ -188,6 +188,234 @@ def normalize(text):
     return [l.rstrip() for l in text.strip().splitlines() if not l.startswith(skip)]
 
 
+def gui_tests():
+    """Grafica: il compositore Wayland nel kernel."""
+    if os.path.exists("build/rootfs/bin/busybox") and os.path.exists("build/rootfs/bin/wlraw"):
+        print("\n--- grafica (compositore Wayland nel kernel) ---")
+        from PIL import Image
+        vm = VM(append="")
+        vm.read_until("~ # ", 60)
+
+        def sh(text, t=20):
+            vm.read_until("\x00", 0.2)              # via cio' che e' rimasto indietro
+            vm.send(text + "; echo FAT''TO")
+            out, _ = vm.read_until("FATTO", t)
+            vm.read_until("\x00", 0.1)
+            return out.replace("\r\n", "\n")
+
+        def used():
+            m = re.search(r"Mem:\s+\d+\s+(\d+)", sh("free"))
+            return int(m[1]) if m else -1
+
+        def gui():
+            out = sh("cat /proc/gui")
+            m = re.search(r"puntatore (\d+) (\d+) (\d+)", out)
+            wins = {}
+            for w in re.finditer(r"finestra (\d+) (-?\d+) (-?\d+) (\d+) (\d+) ([^\n]*)", out):
+                title = w[6]
+                wins[title.rstrip(" *")] = (int(w[2]), int(w[3]), int(w[4]), int(w[5]), title.endswith("*"))
+            return ((int(m[1]), int(m[2])) if m else None), wins, out
+
+        def move_to(x, y):
+            for _ in range(60):
+                (px, py), _w, _o = gui()
+                if (px, py) == (x, y):
+                    return True
+                vm.monitor(f"mouse_move {max(-120, min(120, x - px))} {max(-120, min(120, y - py))}")
+                time.sleep(0.05)
+            return False
+
+        def click(button=1):
+            vm.monitor(f"mouse_button {button}")
+            time.sleep(0.15)
+            vm.monitor("mouse_button 0")
+            time.sleep(0.15)
+
+        def shot(name):
+            vm.screenshot(name)
+            return Image.open(f"build/{name}.png").convert("RGB")
+
+        out = sh("shmtest")
+        check("memoria condivisa (memfd, MAP_SHARED)", "SHM OK" in out,
+              "-> stesse pagine per due mappature, per padre e figlio, per read e write")
+        _p, _w, out = gui()
+        used0 = used()
+        check("schermo di testo finche' non serve altro", "schermo spento" in out,
+              "-> la grafica si accende alla prima connessione Wayland")
+
+        vm.send("wlraw Prova 320 200 &")
+        out, _ = vm.read_until("modificatori 0", 20)
+        ptr, wins, _o = gui()
+        img = shot("gui1")
+        x, y, w, h, focus = wins.get("Prova", (0, 0, 0, 0, False))
+        ok = (img.size == (1024, 768) and (w, h, focus) == (320, 200, True)
+              and "finestra aperta" in out and "mappa di" in out and "tastiera: entra" in out)
+        ok = ok and img.getpixel((x + 4, y + 4)) == (255, 0, 0) \
+            and img.getpixel((x + w - 4, y + h - 4)) == (0, 0, 255) \
+            and img.getpixel((x + 160, y + 100))[0] in range(120, 136) \
+            and img.getpixel((x + 150, y - 3)) == (0x2E, 0x7D, 0x32) \
+            and img.getpixel((1000, 700))[1] > img.getpixel((1000, 700))[0] + 60
+        check("finestra Wayland", ok,
+              "-> protocollo a mano sul socket: registry, shm, xdg-shell; pixel giusti sullo schermo")
+        cx, cy = wins["Console"][0], wins["Console"][1]
+        lit = sum(1 for i in range(0, 200) for j in range(0, 16) if img.getpixel((cx + i, cy + 16 + j))[1] > 200)
+        check("la console e' una finestra", wins["Console"][2:4] == (640, 400) and lit > 100
+              and img.getpixel((cx + 635, cy + 395)) == (0, 0, 0),
+              "-> il testo del kernel disegnato col font della VGA dentro la sua cornice")
+
+        vm.read_until("\x00", 0.3)
+        vm.monitor("sendkey a")
+        vm.monitor("sendkey shift-b")
+        vm.monitor("sendkey up")
+        out, _ = vm.read_until("tasto 103 su", 5)
+        check("tastiera alla finestra attiva", "tasto 30 giu'" in out and "modificatori 1 blocchi 0" in out
+              and "tasto 48 giu'" in out and "tasto 103 giu'" in out,
+              "-> codici evdev e modificatori; niente arriva alla shell")
+
+        ok = move_to(x + 50, y + 60)
+        out1, _ = vm.read_until("\x00", 0.3)
+        vm.read_until("\x00", 0.2)
+        click()
+        out, _ = vm.read_until("tasto 272 su", 5)
+        check("puntatore", ok and "tasto 272 giu'" in out, "-> mouse PS/2: entra, si muove, clic sinistro")
+
+        ok = move_to(x + 100, y - 10)                   # sulla barra del titolo
+        vm.monitor("mouse_button 1")
+        time.sleep(0.15)
+        vm.monitor("mouse_move 100 60")
+        time.sleep(0.15)
+        vm.monitor("mouse_move 80 40")
+        time.sleep(0.15)
+        vm.monitor("mouse_button 0")
+        time.sleep(0.2)
+        _p, wins, _o = gui()
+        nx, ny = wins["Prova"][:2]
+        img = shot("gui2")
+        check("trascinare una finestra", ok and (nx, ny) == (x + 180, y + 100)
+              and img.getpixel((nx + 4, ny + 4)) == (255, 0, 0)
+              and img.getpixel((x + 4, y + 4)) != (255, 0, 0),
+              "-> spostata di 180x100 punti; sotto riappare cio' che c'era")
+
+        vm.send("wlraw Seconda 200 150 &")
+        vm.read_until("modificatori 0", 20)
+        _p, wins, _o = gui()
+        sx, sy = wins["Seconda"][:2]
+        ok = wins["Seconda"][4] and not wins["Prova"][4]
+        move_to(nx + 300, ny + 190)                     # un punto di Prova non coperto
+        click()
+        _p, wins, out = gui()
+        order = [l for l in out.split("\n") if l.startswith("finestra")]
+        check("piu' finestre: ordine e tastiera", ok and wins["Prova"][4] and "Prova" in order[-1],
+              "-> un clic porta la finestra in cima e le da' la tastiera")
+
+        move_to(cx + 20, cy + 20)                       # un angolo libero della console
+        click()
+        vm.read_until("\x00", 0.3)
+        vm.type_keys("echo gra-fica\n")
+        out, _ = vm.read_until("gra-fica\r\n~ # ", 5)
+        _p, wins, _o = gui()
+        check("tastiera alla console", wins["Console"][4] and out.count("gra-fica") == 2,
+              "-> clic sulla console: i tasti tornano alla shell")
+
+        bx, by, bw, _bh, _f = wins["Prova"]
+        move_to(bx + bw - 12, by - 11)                  # il bottone rosso
+        vm.read_until("\x00", 0.2)
+        click()
+        out, _ = vm.read_until("fine (", 5)
+        time.sleep(0.3)
+        _p, wins, _o = gui()
+        ok = "chiusura richiesta" in out and "Prova" not in wins and "Seconda" in wins
+        sh("kill %2; sleep 1")                          # l'altra muore di colpo, da sotto la console
+        _p, wins, _o = gui()
+        check("chiudere una finestra", ok and list(wins) == ["Console"] and wins["Console"][4],
+              "-> col bottone (xdg_toplevel.close) o perche' il programma muore: la finestra sparisce")
+
+        vm.read_until("\x00", 0.3)
+        vm.send("wlraw Animata 300 200 a &")
+        vm.read_until("modificatori 0", 20)
+        t0 = time.time()
+        time.sleep(4)
+        vm.monitor("sendkey esc")
+        out, _ = vm.read_until("quadri)", 5)
+        dt = time.time() - t0
+        m = re.search(r"fine \((\d+) quadri\)", out)
+        fps = int(m[1]) / dt if m else 0
+        check("animazione con i frame callback", 35 <= fps <= 52,
+              f"-> {fps:.0f} quadri al secondo (il compositore ne offre 50)")
+
+        out = sh("wlbad", 60)
+        time.sleep(0.5)
+        _p, wins, _o = gui()
+        used1 = used()
+        check("programmi Wayland scorretti", "WLBAD OK" in out and out.count(" ok\n") == 13
+              and list(wins) == ["Console"],
+              "-> messaggi rotti, file sbagliati, alluvioni: scollegati, il kernel resta in piedi")
+        check("niente memoria persa dalla grafica", abs(used1 - used0) <= 64,
+              f"-> {used0} kB prima, {used1} kB dopo tutte le finestre")
+        vm.kill()
+
+        # un programma collegato alle vere libwayland-client e libxkbcommon (glibc)
+        if os.path.exists("build/alpine.img") and os.path.exists("build/dyn/wlpaint"):
+            shutil.copy("build/alpine.img", "build/test-alpine.img")
+            vm = VM(mem="256M", append="root=/dev/vda", disks=["build/test-alpine.img"])
+            try:
+                vm.read_until(":~# ", 60)
+                vm.send("/opt/host/bin/wlpaint &")
+                out, _ = vm.read_until("configurata", 60)
+                check("libwayland-client e libxkbcommon vere", "collegato con libwayland" in out
+                      and "accettata da xkbcommon" in out,
+                      "-> le librerie di Debian, non ricompilate, parlano col compositore del kernel")
+                vm.read_until("\x00", 0.5)
+                for k in ("a", "shift-a", "shift-1", "ret"):
+                    vm.monitor("sendkey " + k)
+                out, _ = vm.read_until("Return", 5)
+                check("mappa dei tasti (xkb)", "tasto: a [a]" in out and "tasto: A [A]" in out
+                      and "tasto: exclam [!]" in out,
+                      "-> xkbcommon traduce i tasti con la mappa fornita dal kernel")
+
+                def gui2():
+                    vm.read_until("\x00", 0.2)
+                    vm.send("cat /proc/gui; echo FAT''TO")
+                    o, _ = vm.read_until("FATTO", 10)
+                    vm.read_until("\x00", 0.1)
+                    m = re.search(r"puntatore (\d+) (\d+)", o)
+                    w = re.search(r"finestra \d+ (-?\d+) (-?\d+) (\d+) (\d+) Disegno", o)
+                    return (int(m[1]), int(m[2])), tuple(int(v) for v in w.groups()) if w else None
+                (px, py), (x, y, w, h) = gui2()
+                for tx, ty in ((x + 100, y + 100),):
+                    for _ in range(60):
+                        (px, py), _w = gui2()
+                        if (px, py) == (tx, ty):
+                            break
+                        vm.monitor(f"mouse_move {max(-120, min(120, tx - px))} {max(-120, min(120, ty - py))}")
+                        time.sleep(0.05)
+                vm.monitor("mouse_button 1")
+                time.sleep(0.2)
+                for _ in range(4):
+                    vm.monitor("mouse_move 40 20")
+                    time.sleep(0.1)
+                vm.monitor("mouse_button 0")
+                time.sleep(0.5)
+                vm.screenshot("gui3")
+                img = Image.open("build/gui3.png").convert("RGB")
+                ink = sum(1 for i in range(0, 160, 4)
+                          if img.getpixel((x + 100 + i, y + 100 + i // 2)) == (0x1B, 0x5E, 0x20))
+                vm.read_until("\x00", 0.2)
+                vm.monitor("mouse_button 2")            # tasto destro
+                time.sleep(0.15)
+                vm.monitor("mouse_button 0")
+                out, _ = vm.read_until("colore 1", 5)
+                vm.monitor("sendkey esc")
+                out2, _ = vm.read_until("errore 0", 5)
+                m = re.search(r"fine: (\d+) quadri, (\d+) buffer restituiti", out2)
+                check("disegnare col mouse (due buffer che si alternano)",
+                      ink >= 36 and "colore 1" in out and m and int(m[1]) >= 3 and int(m[2]) >= 2,
+                      f"-> tratto sullo schermo; {m[1] if m else '?'} quadri, {m[2] if m else '?'} wl_buffer.release")
+            finally:
+                vm.kill()
+                os.remove("build/test-alpine.img")
+
+
 def main():
     # --- avvio 1: shell, timer, interrupt, eccezioni ---
     vm = VM()
@@ -200,7 +428,7 @@ def main():
 
     cmd(vm, "help", "crash")
     cmd(vm, "echo ciao rana", "ciao rana")
-    cmd(vm, "uname -a", "6.1.0-frog-0.13")
+    cmd(vm, "uname -a", "6.1.0-frog-0.14")
     cmd(vm, "mem", "RAM utilizzabile: 127 MiB")
     heap_boot = heap_used(vm)              # l'albero del filesystem vive nell'heap
     cmd(vm, "memtest", "memtest: OK", 30)
@@ -858,6 +1086,8 @@ def main():
                 os.remove("build/test-alpine.img")
         peer.kill()
 
+    gui_tests()
+
     # --- spegnimento ---
     vm = VM()
     vm.read_until("frog# ", 10)
@@ -875,4 +1105,8 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["gui"]:                 # solo la grafica: python3 tools/test.py gui
+        gui_tests()
+        print(f"\nRISULTATO: {sum(results)}/{len(results)} test passati")
+        sys.exit(0 if all(results) else 1)
     sys.exit(main())

@@ -7,6 +7,7 @@ bits 64
 
 extern putc, puts, put_hex, put_dec, set_color, proc_fault
 extern wakeup, preempt, check_kill, timer_chan, poll_chan, signal_deliver, timer_deadlines, net_tick
+extern gui_tick
 extern cur_task, in_idle, cpu_user, cpu_sys, cpu_idle, cow_fault, lazy_fault
 
 KERNEL_CS   equ 0x08
@@ -461,4 +462,5 @@ timer_irq:                      ; rdi = frame interrotto
     mov rdi, poll_chan
     call wakeup
     call timer_deadlines        ; futex con scadenza
-    jmp net_tick                ; ritrasmissioni e scadenze del TCP
+    call net_tick               ; ritrasmissioni e scadenze del TCP
+    jmp gui_tick                ; schermo grafico: ricompone cio' che e' cambiato
