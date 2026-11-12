@@ -1690,7 +1690,7 @@ mouse_event:
     mov rcx, rax
     sub rcx, [last_click_t]
     mov [last_click_t], rax
-    cmp rcx, 40
+    cmp rcx, 50                 ; mezzo secondo
     ja .p5
     cmp [last_click_win], rbx
     jne .p5

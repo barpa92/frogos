@@ -85,6 +85,18 @@ class VM:
         time.sleep(0.15)
         s.close()
 
+    def monitor_many(self, cmds, gap=0.05):
+        """Piu' comandi al monitor uno dietro l'altro (es. un doppio clic)."""
+        s = socket.socket(socket.AF_UNIX)
+        s.connect(MON)
+        time.sleep(0.1)
+        s.recv(4096)
+        for c in cmds:
+            s.sendall(c.encode() + b"\n")
+            time.sleep(gap)
+        time.sleep(0.1)
+        s.close()
+
     def type_keys(self, text):
         names = {" ": "spc", "-": "minus", "\n": "ret", "/": "slash", ".": "dot", ",": "comma",
                  ":": "shift-semicolon", ";": "semicolon", "=": "equal", "|": "shift-backslash",
@@ -422,6 +434,260 @@ def gui_tests():
                 os.remove("build/test-alpine.img")
 
 
+def sys_tests():
+    """Socket Unix, pseudo-terminali, epoll, tastiera italiana, terminale grafico."""
+    if not os.path.exists("build/rootfs/bin/unixtest"):
+        return
+    print("\n--- socket Unix, pty, epoll, tastiera italiana, terminale ---")
+    def host(prog):
+        return subprocess.run(["build/rootfs/bin/" + prog], capture_output=True, text=True, timeout=60).stdout
+    ref_unix, ref_epoll = host("unixtest"), host("epolltest")
+    vm = VM(append="")
+    try:
+        vm.read_until("~ # ", 60)
+
+        def sh(text, t=30):
+            vm.read_until("\x00", 0.2)
+            vm.send(text + "; echo FAT''TO")
+            out, _ = vm.read_until("FATTO", t)
+            vm.read_until("\x00", 0.1)
+            out = out.replace("\r\n", "\n")
+            return out[out.index("\n") + 1:] if "\n" in out else out
+
+        def gui():
+            out = sh("cat /proc/gui")
+            m = re.search(r"puntatore (\d+) (\d+)", out)
+            wins = {}
+            for w in re.finditer(r"finestra (\d+) (-?\d+) (-?\d+) (\d+) (\d+) ([^\n]*)", out):
+                wins[w[6].rstrip(" *")] = (int(w[2]), int(w[3]), int(w[4]), int(w[5]), w[6].endswith("*"))
+            return ((int(m[1]), int(m[2])) if m else (0, 0)), wins
+
+        def move_to(x, y):
+            for _ in range(60):
+                (px, py), _w = gui()
+                if (px, py) == (x, y):
+                    return True
+                vm.monitor(f"mouse_move {max(-120, min(120, x - px))} {max(-120, min(120, y - py))}")
+                time.sleep(0.05)
+            return False
+
+        out = sh("unixtest")
+        check("socket Unix tra processi", out.replace("FAT", "").startswith(ref_unix.rstrip("\n")) and "UNIX OK" in out,
+              "-> stream, messaggi, socketpair, nomi, file in viaggio: righe uguali a Linux")
+        out = sh("epolltest")
+        check("epoll ed eventfd", out.startswith(ref_epoll.rstrip("\n")) and "EPOLL OK" in out,
+              "-> righe uguali a Linux")
+        out = sh("ptytest", 60)
+        check("pseudo-terminali", "PTY OK" in out and out.count(" ok\n") == 14,
+              "-> una shell in /dev/pts/0: eco, Ctrl-C, Ctrl-D, modo raw, dimensioni, /dev/tty")
+
+        # tastiera italiana: i nomi dei tasti sono quelli (americani) di QEMU
+        sh("kbd it")
+        vm.send("cat > /tmp/k.txt")
+        time.sleep(0.3)
+        for k in ["semicolon", "apostrophe", "bracket_left", "shift-bracket_left", "alt_r-semicolon",
+                  "alt_r-apostrophe", "minus", "shift-2", "alt_r-e", "shift-7", "less", "shift-less",
+                  "grave_accent", "shift-grave_accent", "alt_r-bracket_left", "shift-alt_r-bracket_left", "ret", "ctrl-d"]:
+            vm.monitor("sendkey " + k)
+        vm.read_until("~ # ", 5)
+        out = sh("od -An -tx1 /tmp/k.txt | tr -d ' \\n'; kbd")
+        want = "òàèé@#'\"€/<>\\|[{\n".encode().hex()
+        check("tastiera italiana sulla console", want in out and "it" in out,
+              "-> lettere accentate, AltGr (@ # € [ {), in UTF-8")
+        vm.send("wlraw Tasti 200 100 &")
+        vm.read_until("modificatori 0", 20)
+        vm.read_until("\x00", 0.3)
+        vm.monitor("sendkey alt_r-e")
+        out, _ = vm.read_until("tasto 18 su", 5)
+        check("tastiera italiana per i programmi grafici", "modificatori 128" in out and "tasto 18 giu'" in out,
+              "-> AltGr e' il modificatore del terzo livello nella mappa xkb italiana")
+        vm.monitor("sendkey esc")
+        vm.read_until("fine (", 5)
+        sh("kbd us")
+
+        # frogterm: una shell in una finestra
+        vm.send("frogterm &")
+        for _ in range(20):
+            _p, wins = gui()
+            if "Terminale" in wins:
+                break
+            time.sleep(0.5)
+        time.sleep(1)
+        vm.type_keys("echo dal-terminale > /tmp/ft; tty > /tmp/tt; stty size > /tmp/sz\n")
+        time.sleep(1)
+        out = sh("cat /tmp/ft /tmp/tt /tmp/sz")
+        check("terminale grafico (frogterm)", "dal-terminale\n/dev/pts/0\n25 80\n" in out,
+              "-> la shell gira in un pty dentro una finestra Wayland")
+        x, y, w, h, _f = wins["Terminale"]
+        move_to(x + w + 1, y + h + 1)                   # l'angolo della cornice
+        vm.monitor("mouse_button 1")
+        time.sleep(0.2)
+        vm.monitor("mouse_move 40 48")
+        time.sleep(0.3)
+        vm.monitor("mouse_move 40 48")
+        time.sleep(0.3)
+        vm.monitor("mouse_button 0")
+        time.sleep(0.8)
+        _p, wins = gui()
+        vm.type_keys("stty size > /tmp/sz\n")
+        time.sleep(0.8)
+        out = sh("cat /tmp/sz")
+        check("ridimensionare una finestra", wins["Terminale"][2:4] == (720, 496) and "31 90" in out,
+              "-> trascinando l'angolo: 720x496 punti, la shell vede 31 righe per 90 colonne")
+        x, y, w, h, _f = wins["Terminale"]
+        move_to(x + 100, y - 10)
+        vm.monitor_many(["mouse_button 1", "mouse_button 0", "mouse_button 1", "mouse_button 0"])
+        time.sleep(1)
+        _p, wins = gui()
+        vm.type_keys("stty size > /tmp/sz\n")
+        time.sleep(0.8)
+        out = sh("cat /tmp/sz")
+        ok = wins["Terminale"][:4] == (3, 25, 1016, 736) and "46 127" in out
+        vm.screenshot("term")
+        move_to(200, 12)                                # ora la barra del titolo e' in cima allo schermo
+        vm.monitor_many(["mouse_button 1", "mouse_button 0", "mouse_button 1", "mouse_button 0"])
+        time.sleep(1)
+        _p, wins = gui()
+        check("massimizzare con un doppio clic", ok and wins["Terminale"][:4] == (x, y, 720, 496),
+              "-> a tutto schermo (46x127 caratteri) e ritorno")
+        vm.type_keys("exit\n")
+        time.sleep(1)
+        _p, wins = gui()
+        check("il terminale si chiude con la shell", "Terminale" not in wins, "-> exit: la finestra sparisce")
+    finally:
+        vm.kill()
+
+
+def desktop_tests():
+    """Programmi GTK 3 e SDL 2 veri (librerie del PC, non ricompilate)."""
+    if not (os.path.exists("build/desktop.img") and os.path.exists("build/dyn/gtkdemo")):
+        return
+    print("\n--- scrivania: GTK 3 e SDL 2 veri ---")
+    shutil.copy("build/desktop.img", "build/test-desktop.img")
+    vm = VM(mem="1G", append="root=/dev/vda", disks=["build/test-desktop.img"])
+    try:
+        vm.read_until(":~# ", 120)
+
+        def gui():
+            vm.read_until("\x00", 0.2)
+            vm.send("cat /proc/gui; echo FAT''TO")
+            out, _ = vm.read_until("FATTO", 10)
+            vm.read_until("\x00", 0.1)
+            m = re.search(r"puntatore (\d+) (\d+)", out)
+            wins = [(w[6].rstrip(" *"), int(w[2]), int(w[3]), int(w[4]), int(w[5]))
+                    for w in re.finditer(r"finestra (\d+) (-?\d+) (-?\d+) (\d+) (\d+) ([^\r\n]*)", out)]
+            return ((int(m[1]), int(m[2])) if m else (0, 0)), wins
+
+        def move_to(x, y):
+            for _ in range(60):
+                (px, py), _w = gui()
+                if (px, py) == (x, y):
+                    return True
+                vm.monitor(f"mouse_move {max(-120, min(120, x - px))} {max(-120, min(120, y - py))}")
+                time.sleep(0.05)
+            return False
+
+        def click():
+            vm.monitor("mouse_button 1")
+            time.sleep(0.15)
+            vm.monitor("mouse_button 0")
+            time.sleep(0.3)
+
+        def wait_window(title, n=1, t=120):
+            for _ in range(t):
+                _p, wins = gui()
+                found = [w for w in wins if w[0] == title]
+                if len(found) >= n:
+                    return found
+                time.sleep(1)
+            return []
+
+        t0 = time.time()
+        vm.send("/opt/host/bin/gtkdemo 2>/dev/null &")
+        out, ok = vm.read_until("finestra mostrata", 120)
+        dt = time.time() - t0
+        win = wait_window("GTK su Frog")
+        check("un programma GTK 3 vero", ok and win and win[0][3:] == (360, 220),
+              f"-> libgtk-3 di Ubuntu, non ricompilata: finestra in {dt:.0f} s")
+        _t, x, y, w, h = win[0]
+        time.sleep(1)
+        vm.read_until("\x00", 0.3)
+        vm.type_keys("rana")
+        out, _ = vm.read_until('testo "rana"', 10)
+        vm.monitor("sendkey ctrl-a")                    # copia: servira' piu' avanti
+        vm.monitor("sendkey ctrl-c")
+        move_to(x + 180, y + h - 18)                    # il bottone
+        click()
+        out2, _ = vm.read_until('Clic numero 1: "rana"', 10)
+        check("GTK: tastiera e bottoni", 'testo "rana"' in out and "Clic numero 1" in out2,
+              "-> testo scritto nella casella, clic sul bottone")
+        move_to(x + 180, y + 162)                       # la lista a tendina: un popup
+        click()
+        time.sleep(1)
+        _p, wins = gui()
+        popup = [v for v in wins if v[0] == ""]
+        vm.screenshot("gtk")
+        move_to(x + 60, y + 202)
+        click()
+        out, _ = vm.read_until("scelta rospo", 10)
+        _p, wins2 = gui()
+        check("GTK: lista a tendina (xdg_popup)", len(popup) == 1 and popup[0][3] == 360 and "scelta rospo" in out
+              and len(wins2) == 2,
+              "-> il popup compare sotto la casella, si sceglie una voce, sparisce")
+        # copia in questa finestra, incolla in un'altra
+        vm.read_until("\x00", 0.3)
+        vm.send("/opt/host/bin/gtkdemo 2>/dev/null | while read l; do echo \"B $l\"; done &")
+        vm.read_until("B gtk: finestra mostrata", 120)
+        wait_window("GTK su Frog", 2)
+        time.sleep(1.5)
+        vm.monitor("sendkey ctrl-v")
+        out, _ = vm.read_until('B gtk: testo "rana"', 15)
+        check("copia-incolla tra due programmi", 'B gtk: testo "rana"' in out,
+              "-> Ctrl-C in una finestra GTK, Ctrl-V nell'altra (wl_data_device)")
+        _p, wins = gui()
+        b = [v for v in wins if v[0] == "GTK su Frog"][-1]
+        move_to(b[1] + 15, b[2] + 12)                   # menu File -> Esci, nella seconda
+        click()
+        time.sleep(1)
+        move_to(b[1] + 25, b[2] + 45)
+        click()
+        out, _ = vm.read_until("B gtk: esco", 10)
+        time.sleep(1)
+        _p, wins = gui()
+        check("GTK: menu", "B gtk: esco" in out and len([v for v in wins if v[0] == "GTK su Frog"]) == 1,
+              "-> File, Esci: il programma termina")
+        vm.send("kill %1; sleep 1")
+        time.sleep(2)
+
+        if os.path.exists("build/dyn/sdldemo") and os.popen("ls build/desktop-root/usr/lib/x86_64-linux-gnu/ | grep -c gallium").read().strip() != "0":
+            vm.read_until("\x00", 0.3)
+            t0 = time.time()
+            vm.send("SDL_VIDEODRIVER=wayland /opt/host/bin/sdldemo 2>/dev/null &")
+            out, ok = vm.read_until("superficie 320x240", 240)
+            dt = time.time() - t0
+            win = wait_window("SDL su Frog")
+            time.sleep(3)
+            vm.read_until("\x00", 0.3)
+            vm.monitor("sendkey a")
+            out1, _ = vm.read_until("sdl: tasto A", 10)
+            if win:
+                move_to(win[0][1] + 100, win[0][2] + 100)
+                click()
+            out2, _ = vm.read_until("sdl: clic 1 a 100,100", 10)
+            vm.screenshot("sdl")
+            from PIL import Image
+            img = Image.open("build/sdl.png").convert("RGB")
+            px = img.getpixel((win[0][1] + 95, win[0][2] + 95)) if win else (0, 0, 0)
+            vm.monitor("sendkey esc")
+            out3, _ = vm.read_until("quadri in", 15)
+            check("un programma SDL 2 vero", ok and "wayland" in out and "tasto A" in out1 and "clic 1 a 100,100" in out2
+                  and px == (255, 255, 255) and "sdl: fine" in out3,
+                  f"-> libSDL2 di Ubuntu con OpenGL ES di Mesa (llvmpipe): finestra in {dt:.0f} s, tasti e mouse")
+    finally:
+        vm.kill()
+        os.remove("build/test-desktop.img")
+
+
 def main():
     # --- avvio 1: shell, timer, interrupt, eccezioni ---
     vm = VM()
@@ -434,7 +700,7 @@ def main():
 
     cmd(vm, "help", "crash")
     cmd(vm, "echo ciao rana", "ciao rana")
-    cmd(vm, "uname -a", "6.1.0-frog-0.14")
+    cmd(vm, "uname -a", "6.1.0-frog-0.15")
     cmd(vm, "mem", "RAM utilizzabile: 127 MiB")
     heap_boot = heap_used(vm)              # l'albero del filesystem vive nell'heap
     cmd(vm, "memtest", "memtest: OK", 30)
@@ -1093,6 +1359,8 @@ def main():
         peer.kill()
 
     gui_tests()
+    sys_tests()
+    desktop_tests()
 
     # --- spegnimento ---
     vm = VM()
@@ -1111,8 +1379,8 @@ def main():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["gui"]:                 # solo la grafica: python3 tools/test.py gui
-        gui_tests()
+    if sys.argv[1:] and sys.argv[1] in ("gui", "sys", "desktop"):   # una sola parte: python3 tools/test.py gui
+        {"gui": gui_tests, "sys": sys_tests, "desktop": desktop_tests}[sys.argv[1]]()
         print(f"\nRISULTATO: {sum(results)}/{len(results)} test passati")
         sys.exit(0 if all(results) else 1)
     sys.exit(main())

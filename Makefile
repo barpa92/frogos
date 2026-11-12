@@ -142,10 +142,36 @@ run-alpine: build/frog.bin $(INITRD) $(ALPINE)
 run-alpine-serial: build/frog.bin $(INITRD) $(ALPINE)
 	$(QEMU) $(QFLAGS_ALPINE) -nographic
 
+# La "scrivania" (make run-desktop): Alpine piu' programmi grafici veri presi
+# dal PC con le loro librerie: GTK 3 e SDL 2 (se ci sono), oltre al terminale
+# frogterm. Con Mesa (per SDL: OpenGL col processore) il disco e' di ~480 MiB;
+# MESA=0 lo lascia fuori. KBD=us per la tastiera americana.
+DESKTOP     = build/desktop.img
+KBD        ?= it
+GTKLIB := $(wildcard /usr/lib/x86_64-linux-gnu/libgtk-3.so.0)
+SDLLIB := $(wildcard /usr/lib/x86_64-linux-gnu/libSDL2-2.0.so.0)
+DESKDYN := $(WLDYN) $(if $(GTKLIB),build/dyn/gtkdemo) $(if $(SDLLIB),build/dyn/sdldemo)
+build/dyn/gtkdemo: user-dyn/gtkdemo.c
+	@mkdir -p build/dyn
+	gcc -O2 -o $@ $< -l:libgtk-3.so.0 -l:libgobject-2.0.so.0 -l:libglib-2.0.so.0
+build/dyn/sdldemo: user-dyn/sdldemo.c
+	@mkdir -p build/dyn
+	gcc -O2 -o $@ $< -l:libSDL2-2.0.so.0
+
+$(DESKTOP): build/alpine-extra $(DESKDYN) $(INITRD) tools/mkdesktop.sh $(shell find alpine -type f)
+	sh tools/mkdesktop.sh $@ $(DESKDYN)
+
+desktop: $(DESKTOP)
+
+run-desktop: build/frog.bin $(INITRD) $(DESKTOP)
+	$(QEMU) -kernel build/frog.bin -initrd $(INITRD) -m 1G \
+	    -append "root=/dev/vda kbd=$(KBD) $(APPEND)" \
+	    -drive file=$(DESKTOP),if=virtio,format=raw $(NET)
+
 test: all
 	python3 tools/test.py
 
 clean:
 	rm -rf build
 
-.PHONY: all run run-serial run-disk run-disk-serial rootdisk alpine run-alpine run-alpine-serial test clean
+.PHONY: all run run-serial run-disk run-disk-serial rootdisk alpine run-alpine run-alpine-serial desktop run-desktop test clean

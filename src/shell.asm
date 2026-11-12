@@ -23,7 +23,7 @@ cpubuf:     resb 64
 section .rodata
 banner:
     db 10
-    db "   _  _     Frog OS 0.14 - x86_64", 10
+    db "   _  _     Frog OS 0.15 - x86_64", 10
     db "  (o)(o)    kernel Unix-like in assembly", 10
     db " (  __  )   compatibile (presto) con l'ABI Linux", 10
     db "  `----'    scrivi 'help' per i comandi", 10, 10, 0
@@ -55,7 +55,7 @@ help_text:
     db "  halt          spegne la macchina", 10, 0
 
 uname_s:    db "Frog", 10, 0
-uname_a:    db "Frog frog 6.1.0-frog-0.14 #14 Frog OS 0.14 x86_64 Frog", 10, 0
+uname_a:    db "Frog frog 6.1.0-frog-0.15 #15 Frog OS 0.15 x86_64 Frog", 10, 0
 cpu_vendor: db "Produttore: ", 0
 cpu_brand:  db "Modello:    ", 0
 prot_msg:   db "Protezioni: W^X (anche nel kernel)", 0
