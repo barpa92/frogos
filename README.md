@@ -197,9 +197,49 @@ colore, `c` pulisce, Esc chiude):
 
     /opt/host/bin/wlpaint &
 
-Limiti di oggi: niente menu a comparsa (`xdg_popup`), sottosuperfici,
-copia-incolla, ridimensionamento col mouse, trasparenze; il cursore e'
-sempre quello del compositore; i buffer devono stare in memoria condivisa
-(memfd o file in RAM), niente dmabuf/GPU; tra processi i socket Unix non ci
-sono ancora, quindi non si puo' usare un compositore esterno. Le librerie
-grafiche grandi (GTK, Qt, SDL) non sono state provate.
+Dalla versione 0.15 il protocollo copre anche cio' che serve alle librerie
+grafiche: menu e liste a comparsa (`xdg_popup` con `xdg_positioner`),
+sottosuperfici, copia-incolla tra programmi (`wl_data_device`), cursori
+scelti dal programma, ridimensionamento dai lati destro e basso della
+cornice, massimizzazione (doppio clic sul titolo), finestre senza cornice
+per chi se la disegna da se', e il protocollo di KDE con cui GTK 3 chiede
+la cornice al compositore.
+
+Limiti di oggi: niente trascinamento tra finestre (drag and drop), niente
+trasparenze (tranne il cursore), un solo schermo a 1024x768, niente
+dmabuf/GPU: chi usa OpenGL passa da Mesa col processore. **Qt non e' stato
+provato** (sul PC di sviluppo manca il suo modulo Wayland): usa le stesse
+parti del protocollo di GTK, ma finche' non gira non lo do per buono.
+
+## Scrivania: GTK, SDL, terminale (0.15)
+`make run-desktop` avvia Alpine con la grafica e alcuni programmi veri,
+presi dal PC con le loro librerie e **non ricompilati**:
+
+    frogterm &                          # terminale: una shell in una finestra
+    /opt/host/bin/gtkdemo &             # GTK 3: casella, bottone, lista, menu
+    SDL_VIDEODRIVER=wayland /opt/host/bin/sdldemo &     # SDL 2 (OpenGL ES via Mesa)
+    /opt/host/bin/wlpaint &             # libwayland "nuda"
+
+- **frogterm** (`user/frogterm.c`): emulatore di terminale senza librerie.
+  Font e layout di tastiera li chiede al kernel (`/proc/font`,
+  `/proc/keymap`); un solo buffer condiviso, ridisegna solo le righe
+  cambiate. Ci girano vi, top, less.
+- **pseudo-terminali** (`src/pty.asm`): `/dev/ptmx` e `/dev/pts/N` come su
+  Linux, con disciplina di linea, Ctrl-C/Ctrl-Z/Ctrl-D, modo raw,
+  dimensioni della finestra, terminale di controllo.
+- **socket Unix tra processi** (`src/unix.asm`): `SOCK_STREAM` e
+  `SOCK_DGRAM`, `socketpair`, nomi sul filesystem e astratti, file che
+  viaggiano con `SCM_RIGHTS`, `SO_PEERCRED`.
+- **tastiera italiana**: `kbd it` (o `kbd=it` sulla riga di comando del
+  kernel; `make run-desktop` la usa gia', `KBD=us` per l'americana). Vale
+  per la console, che ora parla UTF-8, e per i programmi grafici (mappa
+  xkb con AltGr). Le due cose nascono da una sola descrizione in
+  `tools/mkkeymap.py`.
+- chiamate di sistema aggiunte: `epoll`, `eventfd`, `mremap`, `fallocate`,
+  `mincore`, `prctl`, `mknod`, `socketpair`, `clock_getres`.
+
+Quanto pesa: GTK 3 apre la finestra in 5-14 secondi sotto emulazione; SDL 2
+ne chiede circa 20 e 400 MiB di RAM, quasi tutti di Mesa/LLVM. La causa e'
+nota: Frog copia in memoria per intero ogni libreria che un programma
+mappa. Caricarle a richiesta, pagina per pagina, e' il prossimo lavoro
+sulla leggerezza.
