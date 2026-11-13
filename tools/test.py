@@ -227,6 +227,9 @@ def girino_tests():
     vm.send("girino --run /usr/share/girino/mod/main.html 400; echo FAT''TO")
     out, _ = vm.read_until("FATTO", 30)
     check("Girino: moduli ES (import/export, import(), import.meta, Function)", "math loaded 3.14 function 5" in out and "12.56 8 1 2" in out and "dyn 3.14 6" in out and "\n42" in out)
+    vm.send("girino --run /usr/share/girino/keys.html 400; echo FAT''TO")
+    out, _ = vm.read_until("FATTO", 30)
+    check("Girino: tastiera nei campi (testo, textarea, casella, select, form)", "v=abc" in out and "ta=" in out and "chk=true" in out and "sel=y" in out and "q=q=" in out)
     vm.kill()
 
 

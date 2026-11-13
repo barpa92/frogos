@@ -279,4 +279,10 @@ Limiti: niente verifica dei certificati (i CSS esterni invece si caricano), solo
 Mancano ancora: Proxy con trap, BigInt, `eval`, niente eventi da tastiera nelle pagine.
 Le stringhe sono UTF-8 in memoria ma per JavaScript contano unita' UTF-16 (`length`, `charCodeAt`, `slice`, `indexOf`, `s[i]`, `codePointAt`, regex), con surrogati isolati in forma WTF-8; `toUpperCase`/`toLowerCase` coprono Latin-1, Latino esteso-A, greco e cirillico; ci sono `encodeURIComponent`/`decodeURIComponent` e simili. Limite: `indexOf` con un ago che comincia o finisce a meta' di una coppia surrogata non trova nulla.
 Costruire stringhe con `s += ...` copia ogni volta (costo quadratico): 3000 aggiunte a 110 KB ≈ 40 ms. Chiamate di funzione ~40% piu' lente di prima (fib(27) ≈ 90 ms) per il costo dell'allocatore.
+- **Tastiera nelle pagine**: clic o Tab portano il fuoco su campi di testo, textarea, caselle,
+  radio, select e pulsanti, con contorno blu e cursore; scrittura, Backspace/Canc, frecce,
+  Home/Fine, maxlength/readonly/disabled, placeholder, password mascherate; eventi
+  `keydown/keypress/keyup/input/change/focus/blur/submit`; Invio o clic su submit inviano il
+  modulo (solo GET: l'invio POST ricade su GET). Nessuna selezione di testo ne' copia/incolla.
+
 Pagina di prova: `girino /usr/share/girino/js.html`. Test: `python3 tools/test.py girino`.

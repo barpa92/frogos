@@ -32,6 +32,9 @@ section .rodata
 c_proto_element: db "__proto_element", 0
 c_document: db "document", 0
 c_dispatch: db "__dispatch", 0
+c_keyevent: db "__keyEvent", 0
+c_valueattr: db "value", 0
+c_selattr: db "selected", 0
 c_fireload: db "__fireLoad", 0
 c_innerHTML_fn: db "__innerHTML", 0
 c_outerHTML_fn: db "__outerHTML", 0
@@ -57,6 +60,9 @@ dom_prelude: incbin "dom.js"
 dom_prelude_end:
 
 section .bss
+focus_node: resq 1
+focus_col:  resd 1
+focus_line: resd 1
 global k_href, k_csstext, dom_root, dom_dirty, pending_nav, proto_element, doc_wrapper
 dom_root:       resq 1
 dom_dirty:      resb 8
@@ -77,7 +83,7 @@ timer_seq:      resq 1
 nav_back:       resb 8
 
 section .text
-global js_dom_init, dom_run_scripts, dom_click, timers_run, timers_delay, nav_pending, nav_is_back
+global dom_key, focus_node, focus_col, focus_line, js_dom_init, dom_run_scripts, dom_click, timers_run, timers_delay, nav_pending, nav_is_back
 
 ; find_global: rdi = nome (C) -> rax = valore, edx = 1 se esiste (ambiente globale, poi window)
 find_global:
@@ -784,7 +790,68 @@ AGET g_id, "id"
 AGET g_class, "class"
 AGET g_href, "href"
 AGET g_src, "src"
-AGET g_value, "value"
+g_value:
+    mov eax, [rdi + N_TAG]
+    cmp eax, T_TEXTAREA
+    je .ta
+    cmp eax, T_SELECT
+    je .sel
+    lea rsi, [c_valueattr]
+    jmp attr_get_str
+.ta:
+    push rdi
+    lea rsi, [c_valueattr]
+    call get_attr
+    pop rdi
+    test rax, rax
+    jz g_text
+    lea rsi, [c_valueattr]
+    jmp attr_get_str
+.sel:
+    push rbx
+    xor ebx, ebx
+    mov rax, [rdi + N_FIRST]
+    push rdi
+.s1:
+    test rax, rax
+    jz .s3
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    jne .sn
+    test rbx, rbx
+    cmovz rbx, rax
+    push rax
+    mov rdi, rax
+    lea rsi, [c_selattr]
+    call get_attr
+    mov rcx, rax
+    pop rax
+    test rcx, rcx
+    jz .sn
+    mov rbx, rax
+    jmp .s3
+.sn:
+    mov rax, [rax + N_NEXT]
+    jmp .s1
+.s3:
+    pop rdi
+    test rbx, rbx
+    jz .none
+    mov rdi, rbx
+    push rdi
+    lea rsi, [c_valueattr]
+    call get_attr
+    pop rdi
+    pop rbx
+    test rax, rax
+    jz g_text
+    lea rsi, [c_valueattr]
+    jmp attr_get_str
+.none:
+    pop rbx
+    mov rax, STR_TAG
+    or rax, [str_empty]
+    mov edx, 1
+    ret
 AGET g_type, "type"
 AGET g_name, "name"
 AGET g_alt, "alt"
@@ -2072,6 +2139,74 @@ dom_click:
     pop rbx
     ret
 
+; dom_key: edi = codice, esi = carattere (0 se nessuno), edx = modificatori, ecx = 0 pressione / 1 rilascio
+; -> eax = 1 se la pagina ha gestito il tasto (campo di testo, preventDefault)
+dom_key:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov ebx, edi
+    mov r12d, esi
+    mov r13d, edx
+    mov r14d, ecx
+    lea rdi, [c_keyevent]
+    call find_global
+    test edx, edx
+    jz .no
+    push rax
+    sub rsp, 48
+    mov eax, ebx
+    cvtsi2sd xmm0, rax
+    movq [rsp], xmm0
+    mov eax, r12d
+    cvtsi2sd xmm0, rax
+    movq [rsp + 8], xmm0
+    mov eax, r13d
+    cvtsi2sd xmm0, rax
+    movq [rsp + 16], xmm0
+    mov eax, r14d
+    cvtsi2sd xmm0, rax
+    movq [rsp + 24], xmm0
+    mov rdi, [rsp + 48]
+    mov rsi, V_UNDEF
+    mov rdx, rsp
+    mov ecx, 4
+    call js_call_safe
+    add rsp, 56
+    mov rcx, V_TRUE
+    xor edx, edx
+    cmp rax, rcx
+    sete dl
+    mov eax, edx
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; __setfocus(nodo, colonna, riga): il campo che ha il fuoco e dove sta il cursore (riga -1 = campo a una riga)
+nat_setfocus:
+    push rbx
+    mov rbx, rsi
+    mov rdi, [rbx]
+    call unwrap
+    mov [focus_node], rax
+    movq xmm0, [rbx + 8]
+    cvttsd2si eax, xmm0
+    mov [focus_col], eax
+    movq xmm0, [rbx + 16]
+    cvttsd2si eax, xmm0
+    mov [focus_line], eax
+    mov byte [dom_dirty], 1
+    mov rax, V_UNDEF
+    pop rbx
+    ret
+
 ; ---- esecuzione degli script della pagina ----
 ; dom_run_scripts: rdi = radice (tutti i <script> in ordine di documento) e poi gli eventi di caricamento
 dom_run_scripts:
@@ -2212,6 +2347,7 @@ run_text:
 
 ; ---- avvio del mondo dei documenti ----
 js_dom_init:
+    mov qword [focus_node], 0
     push rbx
     push r12
     lea rax, [dom_hook_get]
@@ -2287,6 +2423,7 @@ js_dom_init:
     DEFN [global_obj], "clearInterval", nat_cleartimer
     DEFN [global_obj], "__mkfn", nat_mkfn
     DEFN [global_obj], "__navigate", nat_navigate
+    DEFN [global_obj], "__setfocus", nat_setfocus
     DEFN [global_obj], "__fetch", nat_fetchtext
     DEFN [global_obj], "__reload", nat_reload
     DEFN [global_obj], "__back", nat_back

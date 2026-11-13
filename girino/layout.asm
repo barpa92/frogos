@@ -36,6 +36,7 @@ m_min:      resd 1
 at_tlen:    resd 1              ; riquadri (campi, pulsanti, immagini): testo...
 at_bg:      resd 1              ; ...sfondo...
 at_kind:    resd 1              ; ...e tipo: 0 con cornice, 1 solo testo, 2 pulsante
+at_ph:      resd 1              ; il testo e' il segnaposto (grigio)
 line_prev:  resq 1              ; l'ultimo elemento prima della riga in corso
 items_head: resq 1
 items_tail: resq 1
@@ -68,6 +69,10 @@ k_reset:    db "reset", 0
 k_checkbox: db "checkbox", 0
 k_radio:    db "radio", 0
 k_password: db "password", 0
+a_placeholder: db "placeholder", 0
+a_selected: db "selected", 0
+a_gs: db "data-gs", 0
+star_buf:   times 256 db '*'
 t_submit:   db "Invia"
 t_reset:    db "Azzera"
 t_cb0:      db "[ ]"
@@ -519,6 +524,7 @@ atomic_info:
     mov dword [at_tlen], 0
     mov dword [at_bg], NOCOLOR
     mov dword [at_kind], 0
+    mov dword [at_ph], 0
     mov eax, [rbx + N_TAG]
     cmp eax, T_IMG
     je .img
@@ -604,16 +610,29 @@ atomic_info:
     mov edx, 22
     jmp .clamp
 .select:
-    mov rax, [rbx + N_FIRST]
+    xor r13d, r13d              ; l'opzione scelta: quella con "selected", altrimenti la prima
+    mov r12, [rbx + N_FIRST]
 .s1:
+    test r12, r12
+    jz .s3
+    cmp dword [r12 + N_TYPE], NT_ELEMENT
+    jne .sn
+    test r13, r13
+    cmovz r13, r12
+    mov rdi, r12
+    lea rsi, [a_selected]
+    call get_attr
     test rax, rax
-    jz .field
-    cmp dword [rax + N_TYPE], NT_ELEMENT
-    je .s2
-    mov rax, [rax + N_NEXT]
+    jz .sn
+    mov r13, r12
+    jmp .s3
+.sn:
+    mov r12, [r12 + N_NEXT]
     jmp .s1
-.s2:
-    mov rax, [rax + N_FIRST]
+.s3:
+    test r13, r13
+    jz .field
+    mov rax, [r13 + N_FIRST]
     test rax, rax
     jz .field
     cmp dword [rax + N_TYPE], NT_TEXT
@@ -627,6 +646,15 @@ atomic_info:
     lea r12d, [rax + 3]
     jmp .fieldw
 .textarea:
+    mov rdi, rbx
+    lea rsi, [a_value]
+    call get_attr
+    test rax, rax
+    jz .tach
+    mov [at_text], rax
+    mov [at_tlen], edx
+    jmp .ta
+.tach:
     mov rax, [rbx + N_FIRST]
     test rax, rax
     jz .ta
@@ -635,6 +663,7 @@ atomic_info:
     mov [at_text], rsi
     mov [at_tlen], edx
 .ta:
+    call try_placeholder
     mov dword [at_bg], 0xFFFFFF
     mov rdi, rbx
     mov rsi, a_cols
@@ -712,8 +741,24 @@ atomic_info:
     mov edx, 16
     jmp .out
 .pass:
+    mov rsi, [at_text]
+    test rsi, rsi
+    jz .passd
+    mov edx, [at_tlen]
+    call utf8_count
+    cmp eax, 255
+    jbe .pm
+    mov eax, 255
+.pm:
+    mov [at_tlen], eax
+    lea rcx, [star_buf]
+    mov [at_text], rcx
+    jmp .field
+.passd:
     mov dword [at_tlen], 0
 .field:                         ; campo di testo
+    call field_scroll
+    call try_placeholder
     mov rdi, rbx
     mov rsi, a_size
     mov edx, 20
@@ -738,6 +783,66 @@ atomic_info:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; field_scroll: rbx = elemento. data-gs = quanti caratteri all'inizio del valore sono scorsi fuori dal campo
+field_scroll:
+    cmp dword [at_tlen], 0
+    je .r
+    cmp dword [rbx + N_TAG], T_INPUT
+    jne .r
+    mov rdi, rbx
+    lea rsi, [a_gs]
+    call get_attr
+    test rax, rax
+    jz .r
+    mov rcx, rdx
+    mov rdx, rax
+    xor eax, eax
+.d:
+    test rcx, rcx
+    jz .go
+    movzx r8d, byte [rdx]
+    sub r8d, '0'
+    cmp r8d, 9
+    ja .go
+    imul eax, eax, 10
+    add eax, r8d
+    inc rdx
+    dec rcx
+    jmp .d
+.go:
+    test eax, eax
+    jz .r
+    mov ecx, eax
+    mov rsi, [at_text]
+    mov edx, [at_tlen]
+    call utf8_prefix            ; rdx = byte dei primi N caratteri
+    mov eax, [at_tlen]
+    cmp rdx, rax
+    jae .empty
+    add [at_text], rdx
+    sub eax, edx
+    mov [at_tlen], eax
+    ret
+.empty:
+    mov dword [at_tlen], 0
+.r:
+    ret
+
+; try_placeholder: rbx = elemento. Se il testo e' vuoto usa l'attributo placeholder (in grigio)
+try_placeholder:
+    cmp dword [at_tlen], 0
+    jne .r
+    mov rdi, rbx
+    lea rsi, [a_placeholder]
+    call get_attr
+    test rax, rax
+    jz .r
+    mov [at_text], rax
+    mov [at_tlen], edx
+    mov dword [at_ph], 1
+.r:
     ret
 
 ; flow_atomic: rdi = elemento, eax = larghezza, edx = altezza (da atomic_info)
@@ -779,6 +884,8 @@ flow_atomic:
     je .out
     cmp r13d, 16
     jb .out
+    cmp dword [rbx + N_TAG], T_TEXTAREA
+    je .multi
     mov rsi, [at_text]
     mov edx, [at_tlen]
     mov ecx, r12d               ; quanti caratteri ci stanno
@@ -832,6 +939,9 @@ flow_atomic:
     lea ecx, [r13 - 19]         ; in alto
 .tz:
     mov [rax + I_Y], ecx
+    cmp dword [at_ph], 0
+    je .out
+    mov dword [rax + I_COLOR], 0x909090
 .out:
     pop r15
     pop r14
@@ -839,6 +949,76 @@ flow_atomic:
     pop r12
     pop rbx
     ret
+.multi:                         ; textarea: una riga di testo per ogni 'a capo'
+    push rbp
+    mov rbp, [at_text]
+    mov eax, [at_tlen]
+    push rax                    ; byte rimasti
+    xor r15d, r15d              ; riga
+.ml:
+    cmp qword [rsp], 0
+    jle .mdone
+    mov eax, r15d
+    shl eax, 4
+    add eax, 22
+    cmp eax, r13d
+    ja .mdone
+    mov rsi, rbp
+    mov rcx, [rsp]
+    xor edx, edx
+.mf:
+    cmp rdx, rcx
+    jae .mfd
+    cmp byte [rsi + rdx], 10
+    je .mfd
+    inc rdx
+    jmp .mf
+.mfd:
+    push rdx                    ; lunghezza della riga
+    mov ecx, r12d
+    sub ecx, 8
+    shr ecx, 3
+    call utf8_prefix
+    test eax, eax
+    jz .mskip
+    push rdx
+    push rax
+    mov edi, IT_TEXT
+    call item_new
+    pop rcx                     ; caratteri
+    pop rdx                     ; byte
+    mov [rax + I_TLEN], rdx
+    mov [rax + I_TEXT], rbp
+    mov [rax + I_NODE], rbx
+    mov dword [rax + I_FLAGS], 1 << 8
+    mov dword [rax + I_H], 16
+    lea ecx, [rcx * 8]
+    mov [rax + I_W], ecx
+    lea edx, [r14 + 4]
+    mov [rax + I_X], edx
+    mov rcx, [rbx + N_STYLE]
+    mov edx, [rcx + S_COLOR]
+    mov [rax + I_COLOR], edx
+    cmp dword [at_ph], 0
+    je .my
+    mov dword [rax + I_COLOR], 0x909090
+.my:
+    mov ecx, r15d
+    shl ecx, 4
+    neg ecx
+    lea ecx, [rcx + r13 - 19]
+    mov [rax + I_Y], ecx
+.mskip:
+    pop rdx
+    inc rdx
+    add rbp, rdx
+    sub [rsp], rdx
+    inc r15d
+    jmp .ml
+.mdone:
+    add rsp, 8
+    pop rbp
+    jmp .out
 
 ; ============================================================================
 ;  Il flusso: i figli di un elemento, uno dopo l'altro

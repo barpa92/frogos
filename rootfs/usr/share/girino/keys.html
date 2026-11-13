@@ -1,0 +1,30 @@
+<html><body>
+<form id=f action="/s">
+<input id=a name=q placeholder="cerca" maxlength=8>
+<textarea id=t name=t></textarea>
+<input id=c type=checkbox name=c value=1>
+<select id=s name=s><option value=x>X<option value=y>Y</select>
+<input type=submit id=sub value=Go>
+</form>
+<script>
+var log=[];
+function key(code,cp,mods){ var r=__keyEvent(code,cp||0,mods||0,0); __keyEvent(code,cp||0,mods||0,1); return r; }
+var a=document.getElementById('a'), t=document.getElementById('t');
+a.addEventListener('input',function(e){log.push('input:'+a.value)});
+a.addEventListener('change',function(){log.push('change:'+a.value)});
+a.focus();
+log.push('active='+(document.activeElement===a));
+key(30,97); key(48,98); key(46,99);
+log.push('v='+a.value);
+key(14); log.push('bs='+a.value);
+key(105); key(105); key(32,0x20); log.push('mid='+a.value);
+key(2,0x31);key(2,0x31);key(2,0x31);key(2,0x31);key(2,0x31);key(2,0x31);key(2,0x31);
+log.push('max='+a.value);
+t.focus(); key(30,97); key(28,0); key(48,98); key(103); log.push('ta='+JSON.stringify(t.value));
+var c=document.getElementById('c'); c.focus(); key(57,0x20); log.push('chk='+c.checked);
+var s=document.getElementById('s'); s.focus(); key(108); log.push('sel='+s.value);
+log.push('q='+__formQuery(document.getElementById('f'),null));
+var d=0; document.addEventListener('keydown',function(e){d++; if(e.key==='z') e.preventDefault();});
+log.push('z='+key(44,0x7a)+' d='+d+' active='+(document.activeElement===document.body));
+document.getElementById('t').value='';document.title='';var p=document.createElement('p');p.textContent='KEY '+log.join('|');document.body.appendChild(p);
+</script></body></html>

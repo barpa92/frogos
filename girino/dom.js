@@ -202,9 +202,6 @@ __EP.getBoundingClientRect = function () {
   var x = this.offsetLeft, y = this.offsetTop, w = this.offsetWidth, h = this.offsetHeight;
   return { x: x, y: y, left: x, top: y, width: w, height: h, right: x + w, bottom: y + h };
 };
-__EP.focus = function () {};
-__EP.blur = function () {};
-__EP.select = function () {};
 __EP.scrollIntoView = function () {};
 __EP.getAttributeNames = function () { var a = this.__attrs(), r = [], i; for (i = 0; i < a.length; i += 2) r.push(a[i]); return r; };
 
@@ -300,6 +297,7 @@ function __dispatch(target, type, x, y) {
     if (ev._stop || !ev.bubbles) break;
     n = n.parentNode || (n === document ? window : null);
   }
+  if (ev.type === 'click' && !ev.defaultPrevented && target !== window && target !== document) __clickDefault(target);
   return !ev.defaultPrevented;
 }
 __EP.addEventListener = function (t, f) {
@@ -442,3 +440,267 @@ XMLHttpRequest.prototype.send = function () {
     if (x.onloadend) x.onloadend({ type: "loadend" });
   }, 0);
 };
+
+// ---- tastiera, fuoco e campi di modulo ---------------------------------------------------------------------------
+var __focus = null;
+var __KN = { 1: 'Escape', 14: 'Backspace', 15: 'Tab', 28: 'Enter', 96: 'Enter', 57: ' ', 103: 'ArrowUp', 108: 'ArrowDown', 105: 'ArrowLeft', 106: 'ArrowRight',
+  102: 'Home', 107: 'End', 104: 'PageUp', 109: 'PageDown', 110: 'Insert', 111: 'Delete', 42: 'Shift', 54: 'Shift', 29: 'Control', 97: 'Control', 56: 'Alt', 100: 'AltGraph', 58: 'CapsLock', 87: 'F11', 88: 'F12' };
+var __KC = {};
+(function () {
+  var i, r1 = 'QWERTYUIOP', r2 = 'ASDFGHJKL', r3 = 'ZXCVBNM';
+  for (i = 0; i < 10; i++) __KC[16 + i] = 'Key' + r1[i];
+  for (i = 0; i < 9; i++) __KC[30 + i] = 'Key' + r2[i];
+  for (i = 0; i < 7; i++) __KC[44 + i] = 'Key' + r3[i];
+  for (i = 0; i < 9; i++) __KC[2 + i] = 'Digit' + (i + 1);
+  __KC[11] = 'Digit0';
+  for (i = 0; i < 10; i++) { __KN[59 + i] = 'F' + (i + 1); __KC[59 + i] = 'F' + (i + 1); }
+  var nm = { 1: 'Escape', 14: 'Backspace', 15: 'Tab', 28: 'Enter', 57: 'Space', 103: 'ArrowUp', 108: 'ArrowDown', 105: 'ArrowLeft', 106: 'ArrowRight', 111: 'Delete', 102: 'Home', 107: 'End', 104: 'PageUp', 109: 'PageDown', 42: 'ShiftLeft', 29: 'ControlLeft', 56: 'AltLeft' };
+  for (i in nm) __KC[i] = nm[i];
+})();
+var __KCODE = { Enter: 13, Backspace: 8, Tab: 9, Escape: 27, ' ': 32, ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46, Home: 36, End: 35, PageUp: 33, PageDown: 34, Shift: 16, Control: 17, Alt: 18 };
+function __legacyCode(key) {
+  var c;
+  if (__KCODE[key] !== undefined) return __KCODE[key];
+  if (key.length === 1) { c = key.toUpperCase().charCodeAt(0); return c; }
+  if (key.charAt(0) === 'F' && key.length <= 3) return 111 + parseInt(key.slice(1), 10);
+  return 0;
+}
+function __cpCount(s) {
+  var n = 0, i, c;
+  for (i = 0; i < s.length; i++) { c = s.charCodeAt(i); if (c >= 0xDC00 && c <= 0xDFFF && i > 0 && s.charCodeAt(i - 1) >= 0xD800 && s.charCodeAt(i - 1) <= 0xDBFF) continue; n++; }
+  return n;
+}
+function __tag(el) { return el && el.tagName ? el.tagName.toUpperCase() : ''; }
+function __ftype(el) { return (el.getAttribute('type') || 'text').toLowerCase(); }
+function __isTextField(el) {
+  var t = __tag(el), ty;
+  if (t === 'TEXTAREA') return true;
+  if (t !== 'INPUT') return false;
+  ty = __ftype(el);
+  return ty !== 'checkbox' && ty !== 'radio' && ty !== 'button' && ty !== 'submit' && ty !== 'reset' && ty !== 'image' && ty !== 'file' && ty !== 'hidden' && ty !== 'range' && ty !== 'color';
+}
+function __focusable(el) {
+  var t = __tag(el);
+  if (el.hasAttribute('disabled')) return false;
+  if (t === 'INPUT') return __ftype(el) !== 'hidden';
+  return t === 'TEXTAREA' || t === 'SELECT' || t === 'BUTTON';
+}
+function __closest(el, tag) {
+  while (el && el.nodeType === 1) { if (__tag(el) === tag) return el; el = el.parentNode; }
+  return null;
+}
+function __fire(el, type, bubbles, props) {
+  var ev = new Event(type, { bubbles: bubbles }), k;
+  ev.target = el;
+  if (props) for (k in props) ev[k] = props[k];
+  __dispatch(el, ev);
+  return ev;
+}
+function __caretOf(el) {
+  var v = el.value, c = el.__caret;
+  if (c === undefined || c > v.length) c = v.length;
+  if (c < 0) c = 0;
+  return c;
+}
+function __updateCaret() {
+  var el = __focus, v, c, b, line, col, gs, size;
+  if (!el || !__isTextField(el)) { __setfocus(el, 0, -1); return; }
+  v = el.value; c = __caretOf(el); b = v.slice(0, c);
+  if (__tag(el) === 'TEXTAREA') {
+    line = b.split('\n').length - 1;
+    col = __cpCount(b.slice(b.lastIndexOf('\n') + 1));
+    __setfocus(el, col, line);
+    return;
+  }
+  col = __cpCount(b);
+  size = parseInt(el.getAttribute('size') || '20', 10) || 20;
+  gs = parseInt(el.getAttribute('data-gs') || '0', 10) || 0;
+  if (col < gs) gs = col;
+  if (col > gs + size - 1) gs = col - size + 1;
+  if (String(gs) !== (el.getAttribute('data-gs') || '0')) el.setAttribute('data-gs', String(gs));
+  __setfocus(el, col - gs, -1);
+}
+function __setFocus(el) {
+  var old = __focus;
+  if (old === el) return;
+  if (old) {
+    if (old.__fv !== undefined && old.value !== old.__fv) __fire(old, 'change', true);
+    __focus = null;
+    document.activeElement = document.body;
+    __fire(old, 'blur', false); __fire(old, 'focusout', true);
+  }
+  __focus = el;
+  if (el) {
+    document.activeElement = el;
+    if (__isTextField(el)) { el.__fv = el.value; el.__caret = el.value.length; } else el.__fv = undefined;
+    __fire(el, 'focus', false); __fire(el, 'focusin', true);
+  }
+  __updateCaret();
+}
+__EP.focus = function () { if (__focusable(this)) __setFocus(this); };
+__EP.blur = function () { if (__focus === this) __setFocus(null); };
+__EP.select = function () { if (__isTextField(this)) { this.__caret = this.value.length; this.selectionStart = 0; this.selectionEnd = this.value.length; if (__focus === this) __updateCaret(); } };
+__EP.setSelectionRange = function (a, b) { this.__caret = b; this.selectionStart = a; this.selectionEnd = b; if (__focus === this) __updateCaret(); };
+function __focusables() {
+  var all = document.querySelectorAll('input, textarea, select, button'), r = [], i;
+  for (i = 0; i < all.length; i++) if (__focusable(all[i])) r.push(all[i]);
+  return r;
+}
+function __options(sel) { return sel.querySelectorAll('option'); }
+function __selIndex(sel) {
+  var o = __options(sel), i;
+  for (i = 0; i < o.length; i++) if (o[i].hasAttribute('selected')) return i;
+  return o.length ? 0 : -1;
+}
+function __selSet(sel, k) {
+  var o = __options(sel), i;
+  if (k < 0 || k >= o.length) return;
+  for (i = 0; i < o.length; i++) { if (i === k) o[i].setAttribute('selected', ''); else o[i].removeAttribute('selected'); }
+}
+function __formQuery(form, submitter) {
+  var els = form.querySelectorAll('input, select, textarea, button'), q = [], i, e, t, n, v, ty, o;
+  for (i = 0; i < els.length; i++) {
+    e = els[i]; n = e.getAttribute('name');
+    if (!n || e.hasAttribute('disabled')) continue;
+    t = __tag(e); v = null;
+    if (t === 'INPUT') {
+      ty = __ftype(e);
+      if (ty === 'checkbox' || ty === 'radio') { if (e.hasAttribute('checked')) v = e.getAttribute('value') || 'on'; }
+      else if (ty === 'submit' || ty === 'button' || ty === 'reset' || ty === 'image' || ty === 'file') { if (e === submitter) v = e.getAttribute('value') || ''; }
+      else v = e.value;
+    } else if (t === 'BUTTON') { if (e === submitter) v = e.getAttribute('value') || ''; }
+    else if (t === 'SELECT') { o = __options(e); i = i; v = o.length ? e.value : null; }
+    else v = e.value;
+    if (v !== null) q.push(encodeURIComponent(n).split('%20').join('+') + '=' + encodeURIComponent(v).split('%20').join('+'));
+  }
+  return q.join('&');
+}
+function __submitForm(form, submitter) {
+  var ev = new Event('submit', { bubbles: true }), act, k, q, method;
+  ev.target = form;
+  if (!__dispatch(form, ev)) return;
+  act = form.getAttribute('action') || location.href;
+  k = act.indexOf('#'); if (k >= 0) act = act.slice(0, k);
+  k = act.indexOf('?'); if (k >= 0) act = act.slice(0, k);
+  q = __formQuery(form, submitter);
+  method = (form.getAttribute('method') || 'get').toLowerCase();
+  __navigate(act + (q ? '?' + q : ''));
+}
+function __clickDefault(t) {
+  var el = t, tag, ty, form, r, i, name, all;
+  while (el && el.nodeType === 1) {
+    tag = __tag(el);
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'LABEL') break;
+    el = el.parentNode;
+  }
+  if (!el || el.nodeType !== 1) { if (__focus) __setFocus(null); return; }
+  if (el.hasAttribute('disabled')) return;
+  if (tag === 'LABEL') {
+    var f = el.getAttribute('for'), target = f ? document.getElementById(f) : el.querySelector('input, textarea, select');
+    if (target && target !== t) { if (__isTextField(target)) __setFocus(target); else target.click(); }
+    return;
+  }
+  if (tag === 'TEXTAREA') { __setFocus(el); return; }
+  if (tag === 'SELECT') {
+    __setFocus(el);
+    i = __selIndex(el); r = __options(el).length;
+    if (r > 1) { __selSet(el, (i + 1) % r); __fire(el, 'input', true); __fire(el, 'change', true); }
+    return;
+  }
+  ty = tag === 'BUTTON' ? (el.getAttribute('type') || 'submit').toLowerCase() : __ftype(el);
+  if (tag === 'INPUT' && __isTextField(el)) { __setFocus(el); return; }
+  __setFocus(el);
+  if (ty === 'checkbox') {
+    el.checked = !el.hasAttribute('checked');
+    __fire(el, 'input', true); __fire(el, 'change', true);
+  } else if (ty === 'radio') {
+    if (!el.hasAttribute('checked')) {
+      name = el.getAttribute('name'); form = __closest(el, 'FORM') || document;
+      if (name) { all = form.querySelectorAll('input'); for (i = 0; i < all.length; i++) if (all[i] !== el && __ftype(all[i]) === 'radio' && all[i].getAttribute('name') === name) all[i].checked = false; }
+      el.checked = true;
+      __fire(el, 'input', true); __fire(el, 'change', true);
+    }
+  } else if (ty === 'submit' || ty === 'image') {
+    form = __closest(el, 'FORM'); if (form) __submitForm(form, el);
+  } else if (ty === 'reset') {
+    form = __closest(el, 'FORM');
+    if (form) { all = form.querySelectorAll('input, textarea'); for (i = 0; i < all.length; i++) if (__isTextField(all[i])) all[i].value = all[i].__dv !== undefined ? all[i].__dv : ''; }
+  }
+}
+function __insertText(el, s) {
+  var v = el.value, c = __caretOf(el), ml = parseInt(el.getAttribute('maxlength') || '-1', 10), ty = __tag(el) === 'INPUT' ? __ftype(el) : 'text';
+  if (ml >= 0 && v.length + s.length > ml) return false;
+  if (ty === 'number' && '0123456789.-+eE'.indexOf(s) < 0) return false;
+  el.value = v.slice(0, c) + s + v.slice(c);
+  el.__caret = c + s.length;
+  return true;
+}
+function __editKey(el, key, ev) {
+  var t = __tag(el), v, c, ro, nl, ty, changed = false, k, ls, le, col, target;
+  if (t === 'SELECT') {
+    if (key === 'ArrowDown' || key === 'ArrowRight') { k = __selIndex(el); if (k < __options(el).length - 1) { __selSet(el, k + 1); __fire(el, 'input', true); __fire(el, 'change', true); } return true; }
+    if (key === 'ArrowUp' || key === 'ArrowLeft') { k = __selIndex(el); if (k > 0) { __selSet(el, k - 1); __fire(el, 'input', true); __fire(el, 'change', true); } return true; }
+    return false;
+  }
+  if (!__isTextField(el)) {
+    if (key === ' ' || key === 'Enter') { el.click(); return true; }
+    return false;
+  }
+  v = el.value; c = __caretOf(el); ro = el.hasAttribute('readonly') || el.hasAttribute('disabled');
+  switch (key) {
+    case 'Backspace':
+      if (ro || c === 0) return true;
+      k = c - 1; if (k > 0 && v.charCodeAt(k) >= 0xDC00 && v.charCodeAt(k) <= 0xDFFF && v.charCodeAt(k - 1) >= 0xD800 && v.charCodeAt(k - 1) <= 0xDBFF) k--;
+      el.value = v.slice(0, k) + v.slice(c); el.__caret = k; changed = true; break;
+    case 'Delete':
+      if (ro || c >= v.length) return true;
+      k = c + 1; if (v.charCodeAt(c) >= 0xD800 && v.charCodeAt(c) <= 0xDBFF && k < v.length) k++;
+      el.value = v.slice(0, c) + v.slice(k); changed = true; break;
+    case 'ArrowLeft': if (c > 0) { c--; if (c > 0 && v.charCodeAt(c) >= 0xDC00 && v.charCodeAt(c) <= 0xDFFF) c--; } el.__caret = c; break;
+    case 'ArrowRight': if (c < v.length) { c++; if (c < v.length && v.charCodeAt(c) >= 0xDC00 && v.charCodeAt(c) <= 0xDFFF) c++; } el.__caret = c; break;
+    case 'Home': el.__caret = t === 'TEXTAREA' ? v.lastIndexOf('\n', c - 1) + 1 : 0; break;
+    case 'End': if (t === 'TEXTAREA') { k = v.indexOf('\n', c); el.__caret = k < 0 ? v.length : k; } else el.__caret = v.length; break;
+    case 'ArrowUp': case 'ArrowDown':
+      if (t !== 'TEXTAREA') { el.__caret = key === 'ArrowUp' ? 0 : v.length; break; }
+      ls = v.lastIndexOf('\n', c - 1) + 1; col = c - ls;
+      if (key === 'ArrowUp') { if (ls === 0) { el.__caret = 0; break; } le = ls - 1; ls = v.lastIndexOf('\n', le - 1) + 1; el.__caret = Math.min(ls + col, le); }
+      else { le = v.indexOf('\n', c); if (le < 0) { el.__caret = v.length; break; } k = v.indexOf('\n', le + 1); if (k < 0) k = v.length; el.__caret = Math.min(le + 1 + col, k); }
+      break;
+    case 'Enter':
+      if (t === 'TEXTAREA') { if (!ro && __insertText(el, '\n')) changed = true; break; }
+      if (el.__fv !== undefined && el.value !== el.__fv) { __fire(el, 'change', true); el.__fv = el.value; }
+      target = __closest(el, 'FORM');
+      if (target) {
+        var sb = target.querySelector('input[type=submit], button[type=submit], button:not([type])');
+        __submitForm(target, sb);
+      }
+      return true;
+    case 'Escape': __setFocus(null); return true;
+    case 'Tab': return false;
+    default:
+      if (ro || key.length === 0 || (key.length > 2) || (key.length === 2 && !(key.charCodeAt(0) >= 0xD800 && key.charCodeAt(0) <= 0xDBFF))) return key.length > 1;
+      if (__insertText(el, key)) changed = true;
+  }
+  if (changed) { el.selectionStart = el.selectionEnd = el.__caret; __fire(el, 'input', true, { inputType: key === 'Backspace' || key === 'Delete' ? 'deleteContentBackward' : 'insertText', data: key.length <= 2 ? key : null }); }
+  __updateCaret();
+  return true;
+}
+function __keyEvent(code, cp, mods, type) {
+  var key = cp ? String.fromCodePoint(cp) : (__KN[code] || 'Unidentified'), tgt = __focus || document.body || document.documentElement, ev, ok, l, i, n;
+  ev = new Event(type ? 'keyup' : 'keydown', { bubbles: true });
+  ev.key = key; ev.code = __KC[code] || ''; ev.keyCode = ev.which = __legacyCode(key);
+  ev.shiftKey = (mods & 1) !== 0; ev.ctrlKey = (mods & 4) !== 0; ev.altKey = (mods & 8) !== 0; ev.metaKey = false; ev.repeat = false;
+  ev.target = tgt;
+  ok = __dispatch(tgt, ev);
+  if (type) return false;
+  if (!ok) return true;
+  if (cp && !ev.ctrlKey && !ev.altKey) { var kp = new Event('keypress', { bubbles: true }); kp.key = key; kp.keyCode = kp.which = cp; kp.charCode = cp; kp.target = tgt; if (!__dispatch(tgt, kp)) return true; }
+  if (key === 'Tab' && !ev.ctrlKey && !ev.altKey) {
+    l = __focusables(); if (!l.length) return false;
+    i = __focus ? l.indexOf(__focus) : -1;
+    n = ev.shiftKey ? (i <= 0 ? l.length - 1 : i - 1) : (i + 1) % l.length;
+    __setFocus(l[n]); return true;
+  }
+  if (__focus && !ev.ctrlKey && !ev.altKey) return __editKey(__focus, key, ev);
+  return false;
+}

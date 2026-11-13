@@ -10,7 +10,7 @@ bits 64
 
 extern rt_init, palloc, page_reset, cstr_len, str_eq_c, utf8_next, memcpy_
 extern html_parse, get_attr, css_reset, css_collect, page_layout, page_h, page_bg, items_head
-extern js_page_init, js_lib_init, js_dom_init, dom_run_scripts, dom_fire_load, dom_click
+extern js_page_init, js_lib_init, js_dom_init, dom_run_scripts, dom_fire_load, dom_click, dom_key, focus_node, focus_col, focus_line
 extern timers_run, timers_delay, nav_pending, pending_nav, dom_root, dom_dirty
 extern fetch, url_resolve, copy_cstr, err_page, err_tail, err_mid, net_msg, final_url
 
@@ -475,6 +475,9 @@ handle:
     mov edi, [rdx + 8]
     cmp dword [rdx + 12], 0
     jne .down
+    push rdi
+    call key_up
+    pop rdi
     cmp edi, [rep_key]
     jne .r
     mov dword [rep_key], 0
@@ -965,11 +968,117 @@ draw_all:
     mov rbx, [rbx + I_NEXT]
     jmp .item
 .bar:
+    call draw_focus
     call draw_scrollbar
     call draw_toolbar
     pop r13
     pop r12
     pop rbx
+    ret
+
+; draw_focus: bordo e cursore del campo che ha il fuoco
+draw_focus:
+    mov rax, [focus_node]
+    test rax, rax
+    jz .ret
+    push rbx
+    push r12
+    push r13
+    mov rbx, [items]
+    xor r12d, r12d              ; cornice
+    xor r13d, r13d              ; testo
+.l:
+    test rbx, rbx
+    jz .d
+    cmp [rbx + I_NODE], rax
+    jne .n
+    cmp dword [rbx + I_TYPE], IT_BORDER
+    jne .t
+    test r12, r12
+    cmovz r12, rbx
+    jmp .n
+.t:
+    cmp dword [rbx + I_TYPE], IT_TEXT
+    jne .n
+    test r13, r13
+    cmovz r13, rbx
+.n:
+    mov rbx, [rbx + I_NEXT]
+    jmp .l
+.d:
+    test r12, r12
+    jz .out
+    mov r8d, [r12 + I_Y]
+    sub r8d, [scroll]
+    add r8d, TOOL_H             ; y della cornice sullo schermo
+    ; bordo a 2 pixel
+    mov edi, [r12 + I_X]
+    mov esi, r8d
+    mov edx, [r12 + I_W]
+    mov ecx, 2
+    push r8
+    mov r8d, 0x2060D0
+    call fill_rect
+    pop r8
+    mov edi, [r12 + I_X]
+    mov esi, r8d
+    add esi, [r12 + I_H]
+    sub esi, 2
+    mov edx, [r12 + I_W]
+    mov ecx, 2
+    push r8
+    mov r8d, 0x2060D0
+    call fill_rect
+    pop r8
+    mov edi, [r12 + I_X]
+    mov esi, r8d
+    mov edx, 2
+    mov ecx, [r12 + I_H]
+    push r8
+    mov r8d, 0x2060D0
+    call fill_rect
+    pop r8
+    mov edi, [r12 + I_X]
+    add edi, [r12 + I_W]
+    sub edi, 2
+    mov esi, r8d
+    mov edx, 2
+    mov ecx, [r12 + I_H]
+    push r8
+    mov r8d, 0x2060D0
+    call fill_rect
+    pop r8
+    ; cursore
+    mov edi, [r12 + I_X]
+    add edi, 4
+    test r13, r13
+    jz .cx
+    mov edi, [r13 + I_X]
+.cx:
+    mov eax, [focus_col]
+    shl eax, 3
+    add edi, eax
+    mov eax, [focus_line]
+    test eax, eax
+    js .one
+    shl eax, 4
+    lea esi, [r8 + rax + 3]
+    jmp .cy
+.one:
+    mov esi, [r12 + I_H]
+    sub esi, 16
+    shr esi, 1
+    add esi, r8d
+.cy:
+    mov edx, 1
+    mov ecx, 16
+    mov r8d, 0
+    call fill_rect
+.out:
+    pop r13
+    pop r12
+    pop rbx
+.ret:
     ret
 
 draw_scrollbar:
@@ -1725,6 +1834,49 @@ reload:
 ; ============================================================================
 ;  Tastiera
 ; ============================================================================
+; key_cp: edi = codice -> eax = carattere Unicode che produce (0 se nessuno o se c'e' Ctrl)
+key_cp:
+    xor eax, eax
+    cmp edi, 128
+    jae .r
+    mov eax, [mods]
+    test al, 4
+    jnz .z
+    xor ecx, ecx
+    test al, 1
+    jz .l1
+    mov ecx, 1
+.l1:
+    test al, 0x80
+    jz .l2
+    or ecx, 2
+.l2:
+    shl ecx, 7
+    add ecx, edi
+    movzx eax, word [keytab + rcx*2]
+    cmp eax, 32
+    jb .z
+    cmp eax, 127
+    je .z
+.r:
+    ret
+.z:
+    xor eax, eax
+    ret
+
+; key_up: edi = codice. Inoltra il rilascio alla pagina
+key_up:
+    cmp byte [focus_addr], 0
+    jne .r
+    push rdi
+    xor esi, esi
+    mov edx, [mods]
+    mov ecx, 1
+    call dom_key
+    pop rdi
+.r:
+    ret
+
 key_press:                      ; edi = codice
     mov eax, [mods]
     cmp edi, 38                 ; Ctrl+L
@@ -1745,6 +1897,21 @@ key_press:                      ; edi = codice
 .k2:
     cmp byte [focus_addr], 0
     jne .addr
+    push rdi                    ; la pagina vede il tasto prima del defaul (campi di testo, keydown)
+    call key_cp
+    mov esi, eax
+    mov edi, [rsp]
+    mov edx, [mods]
+    xor ecx, ecx
+    call dom_key
+    push rax
+    call after_js
+    pop rax
+    pop rdi
+    test eax, eax
+    jz .k3
+    ret
+.k3:
     mov ecx, [scroll]
     call view_h
     lea edx, [rax - 32]
