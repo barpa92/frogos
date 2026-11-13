@@ -66,7 +66,7 @@ build/rootfs/bin/%: user/%.c
 # la stessa ciao, ma static-pie (ELF ET_DYN): verifica il caricamento rilocato
 build/rootfs/bin/ciao-pie: user/ciao.c
 	@mkdir -p $(dir $@)
-	gcc -static-pie -O2 -o $@ $<
+	gcc -static-pie -fPIE -O2 -o $@ $<
 	strip $@
 
 build/rootfs/bin/%: user/%.asm

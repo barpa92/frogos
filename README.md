@@ -236,7 +236,8 @@ presi dal PC con le loro librerie e **non ricompilati**:
   xkb con AltGr). Le due cose nascono da una sola descrizione in
   `tools/mkkeymap.py`.
 - chiamate di sistema aggiunte: `epoll`, `eventfd`, `mremap`, `fallocate`,
-  `mincore`, `prctl`, `mknod`, `socketpair`, `clock_getres`.
+  `mincore`, `prctl`, `mknod`, `socketpair`, `clock_getres`, `sendmmsg` e
+  `recvmmsg` (il resolver di glibc manda cosi' le domande A e AAAA).
 
 Quanto pesa: GTK 3 apre la finestra in 5-14 secondi sotto emulazione; SDL 2
 ne chiede circa 20 e 400 MiB di RAM, quasi tutti di Mesa/LLVM. La causa e'
@@ -265,7 +266,8 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
 - **Rete**: HTTP/1.1 con DNS, redirect e chunked; **HTTPS** con TLS 1.3 scritto in assembly
   (X25519; cifrari ChaCha20-Poly1305, AES-128-GCM/SHA-256 e AES-256-GCM/SHA-384; HMAC/HKDF con SHA-256 o SHA-384: `sha256.asm`, `sha512.asm`, `x25519.asm`, `chacha.asm`, `gcm.asm`, `tls.asm`).
   Le primitive sono confrontate con hashlib/cryptography e il TLS con `openssl s_server`
-  (`make test-crypto`). `girino --get URL` scarica una pagina e ne scrive il contenuto.
+  (`make test-crypto`). `girino --get URL` scarica una pagina e ne scrive il contenuto; se il TLS fallisce, il messaggio
+  riporta il codice d'errore e l'eventuale allarme del server (70 = il server vuole TLS 1.2).
   **Verifica dei certificati** (`x509.asm`, `pk.asm`, `bn.asm`, `sha512.asm`): catena fino a una radice del
   deposito `/etc/ssl/certs/ca-certificates.crt` (PEM, le 117 radici di Mozilla, dal pacchetto `certifi`, incluse nel rootfs), firme RSA PKCS#1 v1.5 e
   RSA-PSS, ECDSA P-256/P-384 (SHA-256/384/512), date di validita', `basicConstraints` CA e `pathLen`,
