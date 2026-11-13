@@ -387,7 +387,108 @@ arr_get:                        ; rdi = array, esi = indice -> rax (undefined fu
     mov rax, V_UNDEF
     ret
 
+
+; ---- indice a hash per gli oggetti con molte proprieta' (solo C_OBJECT: usa O_SCOPE) ----------
+; tabella: dword capacita' (potenza di 2), poi voci dword = indice della proprieta' + 1 (0 = vuota)
+HASH_MIN equ 12
+%macro HASHKEY 1                ; %1 = chiave (registro a 64 bit) -> eax = hash 32 bit
+    mov rax, %1
+    shr rax, 4
+    imul eax, eax, 0x9E3779B1
+    mov edx, eax
+    shr edx, 15
+    xor eax, edx
+%endmacro
+
+; obj_hfind: rdi = oggetto, rsi = chiave -> rax = coppia o 0
+obj_hfind:
+    mov r8, [rdi + O_SCOPE]
+    test r8, r8
+    jnz .have
+    push rdi
+    push rsi
+    call obj_hbuild
+    pop rsi
+    pop rdi
+    mov r8, [rdi + O_SCOPE]
+.have:
+    mov r9d, [r8]
+    dec r9d
+    HASHKEY rsi
+    and eax, r9d
+.p:
+    mov edx, [r8 + 8 + rax*4]
+    test edx, edx
+    jz .no
+    dec edx
+    shl rdx, 4
+    add rdx, [rdi + O_PROPS]
+    cmp [rdx], rsi
+    je .f
+    inc eax
+    and eax, r9d
+    jmp .p
+.f:
+    mov rax, rdx
+    ret
+.no:
+    xor eax, eax
+    ret
+
+; obj_hbuild: rdi = oggetto -> costruisce la tabella da zero
+obj_hbuild:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov ecx, [rbx + O_COUNT]
+    add ecx, ecx
+    mov r12d, 32
+.c:
+    cmp r12d, ecx
+    jae .cd
+    add r12d, r12d
+    jmp .c
+.cd:
+    lea rdi, [r12*4 + 8]
+    call palloc
+    mov [rax], r12d
+    mov [rbx + O_SCOPE], rax
+    mov r8, rax
+    lea r9d, [r12d - 1]
+    xor r13d, r13d
+.i:
+    cmp r13d, [rbx + O_COUNT]
+    jae .done
+    mov rcx, r13
+    shl rcx, 4
+    add rcx, [rbx + O_PROPS]
+    mov rsi, [rcx]
+    HASHKEY rsi
+    and eax, r9d
+.q:
+    cmp dword [r8 + 8 + rax*4], 0
+    je .s
+    inc eax
+    and eax, r9d
+    jmp .q
+.s:
+    lea edx, [r13d + 1]
+    mov [r8 + 8 + rax*4], edx
+    inc r13d
+    jmp .i
+.done:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 obj_find:                       ; rdi = oggetto, rsi = chiave -> rax = coppia (0 se manca)
+    cmp dword [rdi + O_COUNT], HASH_MIN
+    jb .lin
+    cmp dword [rdi + O_CLASS], C_OBJECT
+    je obj_hfind
+.lin:
     mov ecx, [rdi + O_COUNT]
     mov rax, [rdi + O_PROPS]
 .l:
@@ -409,6 +510,16 @@ obj_get:                        ; rdi = oggetto, rsi = chiave -> rax = valore (c
     jz .u
     mov ecx, [rdi + O_COUNT]
     mov rax, [rdi + O_PROPS]
+    cmp ecx, HASH_MIN
+    jb .s
+    cmp dword [rdi + O_CLASS], C_OBJECT
+    jne .s
+    push rdi
+    call obj_hfind
+    pop rdi
+    test rax, rax
+    jz .up
+    jmp .f
 .s:
     test ecx, ecx
     jz .up
@@ -467,6 +578,31 @@ obj_put:                        ; rdi = oggetto, rsi = chiave, rdx = valore
     mov [rax], r12
     mov [rax + 8], r13
     inc dword [rbx + O_COUNT]
+    cmp dword [rbx + O_CLASS], C_OBJECT
+    jne .out
+    mov r8, [rbx + O_SCOPE]
+    test r8, r8
+    jz .out
+    mov ecx, [r8]
+    mov eax, [rbx + O_COUNT]
+    add eax, eax
+    cmp eax, ecx
+    jbe .ins
+    mov qword [rbx + O_SCOPE], 0   ; troppo pieno: si ricostruisce piu' grande alla prossima ricerca
+    jmp .out
+.ins:
+    dec ecx
+    HASHKEY r12
+    and eax, ecx
+.hq:
+    cmp dword [r8 + 8 + rax*4], 0
+    je .hs
+    inc eax
+    and eax, ecx
+    jmp .hq
+.hs:
+    mov edx, [rbx + O_COUNT]
+    mov [r8 + 8 + rax*4], edx   ; indice + 1 = nuovo conteggio
 .out:
     pop r13
     pop r12
@@ -497,6 +633,9 @@ obj_delete:                     ; rdi = oggetto, rsi = chiave: toglie la proprie
     jmp .m
 .d:
     dec dword [rbx + O_COUNT]
+    cmp dword [rbx + O_CLASS], C_OBJECT
+    jne .r
+    mov qword [rbx + O_SCOPE], 0   ; le posizioni sono cambiate: l'indice si rifa'
 .r:
     pop rbx
     ret
