@@ -93,10 +93,39 @@ url_resolve:
     cmp byte [r13], '#'
     je .frag
     cmp byte [r13], '/'
-    je .root
+    jne .rel
+    cmp r14, 2                  ; //host/percorso: solo lo schema della base
+    jb .root
+    cmp byte [r13 + 1], '/'
+    je .proto
+    jmp .root
+.rel:
     ; relativo: la base fino all'ultima '/' (prima di ? e #)
     mov rsi, r12
     call .base_dir
+    jmp .append
+.proto:
+    mov rdi, rbx
+    xor eax, eax
+.pr:                            ; lo schema della base, ':' compreso
+    mov cl, [r12 + rax]
+    cmp cl, ':'
+    je .pr1
+    cmp cl, 'a'                 ; solo lettere: una base senza schema
+    jb .prdef                   ; (un file) diventa https:
+    cmp cl, 'z'
+    ja .prdef
+    mov [rdi + rax], cl
+    inc eax
+    jmp .pr
+.pr1:
+    mov byte [rdi + rax], ':'
+    inc eax
+    jmp .append
+.prdef:
+    mov dword [rdi], 'http'
+    mov word [rdi + 4], 's:'
+    mov eax, 6
     jmp .append
 .root:                          ; /percorso: schema e host della base
     mov rsi, r12
