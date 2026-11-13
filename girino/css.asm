@@ -93,7 +93,7 @@ props:
     db "padding", 0, "padding-top", 0, "padding-right", 0, "padding-bottom", 0, "padding-left", 0
     db "border", 0, "border-width", 0, "border-color", 0, "border-style", 0
     db "width", 0, "height", 0, "max-width", 0, "display", 0, "white-space", 0
-    db "list-style", 0, "list-style-type", 0, 0
+    db "list-style", 0, "list-style-type", 0, "visibility", 0, 0
 align 8
 handlers:
     dq p_color, p_bgcolor, p_bgcolor, p_fontsize, p_weight
@@ -102,7 +102,7 @@ handlers:
     dq p_padding, p_pt, p_pr, p_pb, p_pl
     dq p_border, p_bwidth, p_bcolor, p_bstyle
     dq p_width, p_height, p_maxw, p_display, p_ws
-    dq p_list, p_list
+    dq p_list, p_list, p_visib
 colors:
 %macro COL 2
     db %1, 0
@@ -184,6 +184,7 @@ a_color:    db "color", 0
 a_border:   db "border", 0
 a_type:     db "type", 0
 k_hidden:   db "hidden", 0
+k_collapse: db "collapse", 0
 
 ; stile tipico dei tag: tag, poi coppie (campo, valore) terminate da 0xFF.
 ; Campi: offset dentro lo stile; i valori a 32 bit hanno il bit 7 del campo.
@@ -2384,6 +2385,25 @@ p_display:
     pop rbx
     ret
 
+; visibility: hidden nasconde come display: none (lo spazio non resta
+; riservato: menu a tendina). opacity: 0 no: spesso un'animazione la riporta a 1.
+p_visib:
+    push rdi
+    call token
+    mov rdi, k_hidden
+    call kw_eq
+    mov r8d, eax
+    mov rdi, k_collapse
+    call kw_eq
+    or r8d, eax
+    pop rdi
+    and dword [rdi + S_FLAGS], ~SF_VHIDDEN
+    test r8d, r8d
+    jz .r
+    or dword [rdi + S_FLAGS], SF_VHIDDEN
+.r:
+    ret
+
 p_ws:
     push rdi
     call token
@@ -2731,6 +2751,10 @@ style_tree:
     jne .kids
     call style_node
     mov r12, rax
+    test dword [r12 + S_FLAGS], SF_VHIDDEN
+    jz .vis
+    mov byte [r12 + S_DISPLAY], D_NONE
+.vis:
     cmp byte [r12 + S_DISPLAY], D_NONE
     je .out                     ; invisibile: i figli non servono
 .kids:

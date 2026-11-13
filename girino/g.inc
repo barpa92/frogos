@@ -98,6 +98,7 @@ PCT         equ 0x40000000
 SF_MLAUTO   equ 1               ; margin-left: auto
 SF_MRAUTO   equ 2
 SF_CENTER   equ 4               ; tabella da centrare
+SF_VHIDDEN  equ 8               ; visibility: hidden/collapse
 
 ; --- elemento della lista di disegno -------------------------------------------------
 I_TYPE      equ 0               ; dword: IT_*

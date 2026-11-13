@@ -35,7 +35,7 @@
 #q32{color:#008000} @media (min-height:700px){#q32{color:#ff0000}}
 #q33{color:#008000} @media (min-width:100px) and (max-width:200px){#q33{color:#ff0000}}
 @media screen{@media (min-width:10px){#q34{color:#008000}}}
-#m1,#m2{color:#008000}</style>
+#m1,#m2{color:#008000} .vh{visibility:hidden}</style>
 <style media="print">#m1{color:#ff0000}</style>
 <style media="screen and (min-width:100px)">#m2{color:#008000}</style>
 <link rel=stylesheet media=print href="non-esiste.css">
@@ -75,5 +75,9 @@
 <p id=q33>n33 (min-width:100px) and (max-width:200px)</p>
 <p id=q34>annidata</p>
 <p id=m1>style media=print</p><p id=m2>style media=screen</p>
+<p style="visibility:hidden;color:#ff0000">nascosto</p>
+<div class=vh><p style="color:#ff0000">figlio di nascosto</p></div>
+<p class=vh style="visibility:visible;color:#008000">visibility visible vince</p>
+<p style="visibility:collapse;color:#ff0000">collapse</p>
 <div style="display:table;color:#008000"><span style="display:table-cell">cella</span><span style="display:table-cell">anonima</span></div>
 </body></html>

@@ -34,5 +34,6 @@
 #008000 "annidata"
 #008000 "style media=print"
 #008000 "style media=screen"
+#008000 "visibility visible vince"
 #008000 "cella"
 #008000 "anonima"
