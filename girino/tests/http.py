@@ -28,6 +28,12 @@ def risposta(path):
     if path == "/gzip-chunked":
         z = gzip.compress(BODY); b = b"%x\r\n" % len(z) + z + b"\r\n0\r\n\r\n"
         return h + ["Content-Encoding: gzip", "Transfer-Encoding: chunked"], b, False
+    if path == "/enorme":                  # 12 MB: oltre il massimo di una risposta (8 MB)
+        b = (b"<p>" + b"rana " * 200 + b"</p>\n") * 12000
+        return h + ["Content-Length: %d" % len(b)], b, True
+    if path == "/bomba":                   # gzip che si espande a 40 MB
+        z = gzip.compress(b"a" * (40 << 20), 1)
+        return h + ["Content-Encoding: gzip", "Content-Length: %d" % len(z)], z, True
     if path == "/rotto":
         return h + ["Content-Encoding: gzip"], b"\x1f\x8b\x08\x00" + b"spazzatura" * 5, True
     if path.startswith("/rimanda/"):
@@ -71,13 +77,18 @@ threading.Thread(target=lambda: [threading.Thread(target=servi, args=(s.accept()
 env = dict(os.environ, GIRINO_FONT="girino/tests/font.bin")
 casi = [("/lungo-aperto", BODY), ("/chunked-aperto", BODY), ("/gzip", BODY), ("/zlib", BODY), ("/deflate-puro", BODY),
         ("/gzip-chunked", BODY), ("/rimanda/5", BODY), ("/vuoto", b""), ("/lento", b"".join(b"goccia %d\n" % i for i in range(10))),
-        ("/rotto", None), ("/rimanda/11", None)]
+        ("/rotto", None), ("/rimanda/11", None), ("/enorme", "troncata"), ("/bomba", 40 << 20)]
 male = 0
 for path, atteso in casi:
     t = time.time()
     r = subprocess.run([G, "--get", "http://127.0.0.1:%d%s" % (port, path)], capture_output=True, env=env, timeout=60)
     dt = time.time() - t
-    ok = (r.stdout == atteso) if atteso is not None else (r.returncode != 0 and r.stdout == b"")
+    if atteso == "troncata":               # i primi 8 MB, senza crash
+        ok = r.returncode == 0 and 7 << 20 < len(r.stdout) <= 8 << 20 and r.stdout.startswith(b"<p>rana")
+    elif isinstance(atteso, int):
+        ok = r.returncode == 0 and r.stdout == b"a" * atteso
+    else:
+        ok = (r.stdout == atteso) if atteso is not None else (r.returncode != 0 and r.stdout == b"")
     ok = ok and dt < 6
     male += not ok
     print("%s %-16s %5.1f s  %7d byte  %s" % ("ok  " if ok else "MALE", path, dt, len(r.stdout), r.stderr.decode(errors="replace").strip()[:70]))

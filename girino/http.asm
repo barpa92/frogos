@@ -14,6 +14,7 @@ extern palloc, read_file, url_resolve, copy_cstr, cstr_len, mem_eq
 
 RMAX        equ 8 << 20         ; massimo di una risposta (spazio di indirizzi: le pagine arrivano all'uso)
 TIMEOUT     equ 10000           ; ms senza dati
+CONN_MS     equ 10000           ; ms per stabilire la connessione
 
 section .bss
 global net_msg, final_url
@@ -36,6 +37,7 @@ section .rodata
 m_tls:      db "Connessione sicura (TLS) non riuscita (errore -", 0
 m_tlsal:    db ", allarme ", 0
 m_tls12:    db "Il server accetta solo TLS 1.2, che Girino non supporta ancora (allarme 70).", 0
+m_tls40:    db "Il server ha rifiutato la connessione sicura (allarme 40): probabilmente accetta solo TLS 1.2, che Girino non supporta ancora.", 0
 m_cert:     db "Il certificato del server non e' valido o non e' fidato: connessione rifiutata.", 0
 m_name:     db "Il certificato non appartiene a questo sito: connessione rifiutata.", 0
 m_nocert:   db "Nessuna autorita' di certificazione installata: impossibile verificare il sito.", 0
@@ -128,6 +130,62 @@ poll_in:
     mov esi, 1
     SYS 7
     add rsp, 16
+    ret
+
+; tcp_connect: edi = socket, rsi = sockaddr (16 byte) -> eax = 0, -110 tempo scaduto, altro < 0 errore.
+; Non bloccante con un tempo massimo: un host che non risponde costava i 2 minuti del kernel.
+tcp_connect:
+    push rbx
+    push r12
+    sub rsp, 16
+    mov ebx, edi
+    mov r12, rsi
+    mov edi, ebx
+    mov esi, 4                  ; F_SETFL
+    mov edx, 0x800              ; O_NONBLOCK
+    SYS 72
+    mov edi, ebx
+    mov rsi, r12
+    mov edx, 16
+    SYS 42
+    test eax, eax
+    jz .back
+    cmp eax, -115               ; EINPROGRESS: si aspetta che diventi scrivibile
+    jne .back
+    mov [rsp], ebx
+    mov dword [rsp + 4], 4      ; POLLOUT
+    mov rdi, rsp
+    mov esi, 1
+    mov edx, CONN_MS
+    SYS 7
+    test eax, eax
+    js .back
+    jnz .chk
+    mov eax, -110               ; ETIMEDOUT
+    jmp .back
+.chk:
+    mov dword [rsp + 8], 0      ; SO_ERROR: com'e' andata
+    mov dword [rsp + 12], 4
+    mov edi, ebx
+    mov esi, 1                  ; SOL_SOCKET
+    mov edx, 4                  ; SO_ERROR
+    lea r10, [rsp + 8]
+    lea r8, [rsp + 12]
+    SYS 55
+    test eax, eax
+    js .back
+    mov eax, [rsp + 8]
+    neg eax
+.back:
+    push rax
+    mov edi, ebx                ; di nuovo bloccante: il resto del codice se lo aspetta
+    mov esi, 4
+    xor edx, edx
+    SYS 72
+    pop rax
+    add rsp, 16
+    pop r12
+    pop rbx
     ret
 
 ; ============================================================================
@@ -930,11 +988,13 @@ http_fetch:
     mov [rsi + 4], r14d
     mov qword [rsi + 8], 0
     mov edi, ebx
-    mov edx, 16
-    SYS 42
+    call tcp_connect
     test eax, eax
     jz .connected
     mov qword [net_msg], m_conn
+    cmp eax, -110
+    jne .closefail
+    mov qword [net_msg], m_time
     jmp .closefail
 .connected:
     cmp dword [use_tls], 0
@@ -1261,6 +1321,9 @@ tls_errmsg:
     cmp ebx, -5
     jne .gen
     cmp dword [tls_alert], 70   ; protocol_version: niente TLS 1.3
+    je .set
+    lea rax, [m_tls40]
+    cmp dword [tls_alert], 40   ; handshake_failure: di solito lo stesso (html.spec.whatwg.org)
     je .set
 .gen:
     lea rdi, [tls_msgbuf]
