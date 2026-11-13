@@ -185,17 +185,18 @@ function __nodes(args, doc) {
 __EP.append = function () { var a = __nodes(arguments), i; for (i = 0; i < a.length; i++) this.appendChild(a[i]); };
 __EP.prepend = function () { var a = __nodes(arguments), i, f = this.firstChild; for (i = 0; i < a.length; i++) this.insertBefore(a[i], f); };
 __EP.before = function () { var a = __nodes(arguments), i, p = this.parentNode; for (i = 0; i < a.length; i++) p.insertBefore(a[i], this); };
-__EP.after = function () { var a = __nodes(arguments), i, p = this.parentNode, nx = this.nextSibling; for (i = 0; i < a.length; i++) p.insertBefore(a[i], nx); };
+__EP.after = function () { var a = __nodes(arguments), i, p = this.parentNode, nx = this.nextSibling; while (nx && a.indexOf(nx) >= 0) nx = nx.nextSibling; for (i = 0; i < a.length; i++) p.insertBefore(a[i], nx); };
 __EP.replaceWith = function () { var a = __nodes(arguments), i, p = this.parentNode; for (i = 0; i < a.length; i++) p.insertBefore(a[i], this); p.removeChild(this); };
 __EP.insertAdjacentHTML = function (pos, html) {
   var d = document.createElement('div'), p = this.parentNode, k;
   d.innerHTML = html;
   pos = pos.toLowerCase();
+  var ref = pos === 'afterbegin' ? this.firstChild : this.nextSibling;   // fisso: i nodi restano in ordine
   while ((k = d.firstChild)) {
     if (pos === 'beforebegin') p.insertBefore(k, this);
-    else if (pos === 'afterbegin') this.insertBefore(k, this.__first_ins || this.firstChild);
+    else if (pos === 'afterbegin') this.insertBefore(k, ref);
     else if (pos === 'beforeend') this.appendChild(k);
-    else p.insertBefore(k, this.nextSibling);
+    else p.insertBefore(k, ref);
   }
 };
 __EP.getBoundingClientRect = function () {

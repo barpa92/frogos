@@ -1,0 +1,9 @@
+dom: prepend del primo ab
+dom: insertBefore(x, x) abc
+dom: antenato nel discendente ab
+dom: riferimento non figlio ab
+dom: afterend a123b
+dom: afterbegin 12ab
+dom: beforeend e beforebegin 0ab12
+dom: after con il successivo abxc
+dom: prepend di piu nodi cab

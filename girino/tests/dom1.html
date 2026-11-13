@@ -1,0 +1,16 @@
+<!-- Regressioni del DOM: run.sh confronta le righe "dom:" con dom1.txt (risultati di un browser) -->
+<body><div id=r></div><script>
+var r = document.getElementById('r');
+function reset(n) { r.innerHTML = ''; for (var i = 0; i < n; i++) { var p = document.createElement('p'); p.textContent = 'abcdefgh'[i]; r.appendChild(p); } }
+function show(t) { var s = '', c = r.firstChild; while (c) { s += c.textContent || '?'; c = c.nextSibling; } console.log('dom: ' + t + ' ' + s); }
+reset(2); r.prepend(r.children[0]); show('prepend del primo');                 // un tempo: anello, crash
+reset(3); r.insertBefore(r.children[1], r.children[1]); show('insertBefore(x, x)');
+reset(2); r.children[0].appendChild(r); show('antenato nel discendente');
+reset(2); var q = document.createElement('p'); q.textContent = 'q';
+r.insertBefore(q, document.body); show('riferimento non figlio');
+reset(2); r.children[0].insertAdjacentHTML('afterend', '<p>1</p><p>2</p><p>3</p>'); show('afterend');
+reset(2); r.insertAdjacentHTML('afterbegin', '<p>1</p><p>2</p>'); show('afterbegin');
+reset(2); r.insertAdjacentHTML('beforeend', '<p>1</p><p>2</p>'); r.children[0].insertAdjacentHTML('beforebegin', '<p>0</p>'); show('beforeend e beforebegin');
+reset(3); r.children[0].after(r.children[1], 'x', r.children[2]); show('after con il successivo');
+reset(3); r.prepend(r.children[2], r.children[0]); show('prepend di piu nodi');
+</script></body>

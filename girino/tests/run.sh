@@ -6,4 +6,7 @@ for f in girino/tests/t*.js; do
   case $f in *t9.js) continue;; esac          # t9 usa i timer: prova con --run
   if "$G" --js "$f" > /tmp/g.out 2>&1 && $NODE "$f" > /tmp/n.out 2>&1 && cmp -s /tmp/g.out /tmp/n.out; then echo "ok   $f"; else echo "DIFF $f"; bad=1; fi
 done
+for f in girino/tests/dom*.html; do           # DOM: righe "dom:" contro il risultato atteso
+  if GIRINO_FONT=girino/tests/font.bin timeout 30 "$G" --run "$f" 800 2>&1 | grep '^dom:' | cmp -s - "${f%.html}.txt"; then echo "ok   $f"; else echo "DIFF $f"; bad=1; fi
+done
 exit $bad

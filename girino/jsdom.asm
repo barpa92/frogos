@@ -1544,6 +1544,13 @@ nat_append:                     ; this.appendChild(figlio)
     test rax, rax
     jz .r
     mov r8, rax
+    mov rax, rbx                ; un antenato dentro un discendente: l'albero
+.anc:                           ; diventerebbe un anello (il DOM lancia
+    cmp rax, r8                 ; HierarchyRequestError): non si fa nulla
+    je .r
+    mov rax, [rax + N_PARENT]
+    test rax, rax
+    jnz .anc
     cmp qword [r8 + N_PARENT], 0
     je .att
     push r8
@@ -1585,6 +1592,21 @@ nat_insertbefore:               ; this.insertBefore(nuovo, riferimento)
     jz .r
     test r8, r8
     jz .r
+    mov rax, rbx                ; antenato dentro un discendente: niente
+.anc:
+    cmp rax, r8
+    je .r
+    mov rax, [rax + N_PARENT]
+    test rax, rax
+    jnz .anc
+    test r9, r9
+    jz .ok
+    cmp [r9 + N_PARENT], rbx    ; il riferimento deve essere un figlio
+    jne .r                      ; (NotFoundError nel DOM)
+    cmp r9, r8                  ; insertBefore(x, x): x resta dov'e',
+    jne .ok                     ; si inserisce prima del suo successivo
+    mov r9, [r8 + N_NEXT]
+.ok:
     cmp qword [r8 + N_PARENT], 0
     je .att
     push r8
