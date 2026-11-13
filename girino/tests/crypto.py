@@ -9,11 +9,11 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X
 G = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 T = tempfile.mkdtemp()
 def build():
-    for f in ("sha256", "x25519", "chacha", "tls"):
+    for f in ("sha256", "sha512", "bn", "pk", "x509", "x25519", "chacha", "tls"):
         subprocess.check_call(["nasm", "-f", "elf64", "-I", G, f"{G}/{f}.asm", "-o", f"{T}/{f}.o"])
     for f in ("ctest", "tlstest"):
         subprocess.check_call(["nasm", "-f", "elf64", f"{G}/tests/{f}.asm", "-o", f"{T}/{f}.o"])
-    objs = [f"{T}/{o}.o" for o in ("sha256", "x25519", "chacha", "tls")]
+    objs = [f"{T}/{o}.o" for o in ("sha256", "x25519", "chacha", "sha512", "bn", "pk", "x509", "tls")]
     subprocess.check_call(["ld", "-o", f"{T}/ctest", f"{T}/ctest.o"] + objs[:3])
     subprocess.check_call(["ld", "-o", f"{T}/tlstest", f"{T}/tlstest.o"] + objs)
 res = []
@@ -59,8 +59,26 @@ print("--- TLS 1.3 contro openssl s_server ---")
 if subprocess.run(["which", "openssl"], capture_output=True).returncode:
     print("  (openssl non c'e': salto)")
 else:
-    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
-                    "-keyout", f"{T}/k.pem", "-out", f"{T}/c.pem", "-days", "2", "-subj", "/CN=localhost"], capture_output=True)
+    import datetime, ipaddress
+    from cryptography import x509 as cx
+    from cryptography.x509.oid import NameOID
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    now = datetime.datetime.now(datetime.timezone.utc)
+    def mk(cn, key, ik, icn, ca, san=None, days=(-1, 2)):
+        b = cx.CertificateBuilder().subject_name(cx.Name([cx.NameAttribute(NameOID.COMMON_NAME, cn)])).issuer_name(cx.Name([cx.NameAttribute(NameOID.COMMON_NAME, icn)]))
+        b = b.public_key(key.public_key()).serial_number(cx.random_serial_number()).not_valid_before(now + datetime.timedelta(days=days[0])).not_valid_after(now + datetime.timedelta(days=days[1]))
+        if ca: b = b.add_extension(cx.BasicConstraints(True, None), True)
+        if san: b = b.add_extension(cx.SubjectAlternativeName(san), False)
+        return b.sign(ik, hashes.SHA256())
+    P = serialization.Encoding.PEM
+    cak = ec.generate_private_key(ec.SECP256R1()); ca = mk("Girino Test CA", cak, cak, "Girino Test CA", True)
+    otk = ec.generate_private_key(ec.SECP256R1()); other = mk("Altra CA", otk, otk, "Altra CA", True)
+    sk = ec.generate_private_key(ec.SECP256R1())
+    sc = mk("localhost", sk, cak, "Girino Test CA", False, [cx.DNSName("localhost"), cx.IPAddress(ipaddress.ip_address("127.0.0.1"))])
+    open(f"{T}/c.pem", "wb").write(sc.public_bytes(P)); open(f"{T}/ca.pem", "wb").write(ca.public_bytes(P))
+    open(f"{T}/other.pem", "wb").write(other.public_bytes(P))
+    open(f"{T}/k.pem", "wb").write(sk.private_bytes(P, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
     www = f"{T}/www"; os.makedirs(www)
     open(f"{www}/index.html", "w").write("ciao dal server TLS\n")
     big = os.urandom(300000); open(f"{www}/grande.bin", "wb").write(big)
@@ -70,9 +88,17 @@ else:
                            cwd=www, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     time.sleep(1)
     try:
-        o = subprocess.run([f"{T}/tlstest", str(port), "/index.html"], capture_output=True)
-        check("handshake e pagina piccola", o.returncode == 0 and b"ciao dal server TLS" in o.stdout)
-        o = subprocess.run([f"{T}/tlstest", str(port), "/grande.bin"], capture_output=True)
+        def tt(path, host="localhost", ca="ca.pem", ins=False):
+            a = [f"{T}/tlstest", str(port), path, host, f"{T}/{ca}"] + (["i"] if ins else [])
+            return subprocess.run(a, capture_output=True)
+        o = tt("/index.html")
+        check("handshake con verifica del certificato (CA fidata, nome localhost) e pagina piccola", o.returncode == 0 and b"ciao dal server TLS" in o.stdout)
+        check("nome come indirizzo IP (SAN iPAddress 127.0.0.1)", tt("/index.html", "127.0.0.1").returncode == 0)
+        check("nome sbagliato rifiutato (-9)", tt("/index.html", "evil.test").returncode == 109)
+        check("CA sconosciuta rifiutata (-8)", tt("/index.html", ca="other.pem").returncode == 108)
+        check("file delle radici mancante: errore (-11)", tt("/index.html", ca="manca.pem").returncode == 111)
+        check("modalita' insicura (GIRINO_INSECURE) accetta tutto", tt("/index.html", "evil.test", "other.pem", True).returncode == 0)
+        o = tt("/grande.bin")
         body = o.stdout.split(b"\r\n\r\n", 1)[-1] if b"\r\n\r\n" in o.stdout else o.stdout.split(b"\n\n", 1)[-1]
         check("300 KB in molti record, identici", body == big)
     finally:

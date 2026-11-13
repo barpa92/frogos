@@ -17,6 +17,8 @@ o_get:      db "--get", 0
 o_img:      db "--img", 0
 o_shot:     db "--shot", 0
 s_fontenv:  db "GIRINO_FONT="
+s_caenv:    db "GIRINO_CA="
+s_insenv:   db "GIRINO_INSECURE=1", 0
 s_procfont: db "/proc/font", 0
 o_run:      db "--run", 0
 s_page:     db "pagina altezza=", 0
@@ -31,7 +33,7 @@ o_tree:     db "--tree", 0
 s_text:     db "#text ", 0
 
 section .text
-extern img_decode, ui_shot, font_load
+extern img_decode, ui_shot, font_load, x509_set_ca, tls_insecure
 extern net_msg, fetch, cur_url, copy_cstr
 global _start
 extern os_stack_top
@@ -59,6 +61,8 @@ _start:
     lea rdi, [s_procfont]
     call font_load
 .fdone:
+    lea rdi, [r13 + r12 * 8 + 8]
+    call env_tls
     xor edi, edi                ; senza argomenti: la finestra, pagina iniziale
     cmp r12, 1
     je .gui
@@ -467,5 +471,32 @@ dump_tree:
 .out:
     pop r13
     pop r12
+    pop rbx
+    ret
+
+; env_tls: rdi = ambiente. GIRINO_CA=file (radici fidate), GIRINO_INSECURE=1 (niente verifica dei certificati)
+env_tls:
+    push rbx
+    mov rbx, rdi
+.l:
+    mov rdi, [rbx]
+    test rdi, rdi
+    jz .e
+    add rbx, 8
+    lea rsi, [s_caenv]
+    mov ecx, 10
+    repe cmpsb
+    jne .n1
+    call x509_set_ca
+    jmp .l
+.n1:
+    mov rdi, [rbx - 8]
+    lea rsi, [s_insenv]
+    mov ecx, 18
+    repe cmpsb
+    jne .l
+    mov dword [tls_insecure], 1
+    jmp .l
+.e:
     pop rbx
     ret

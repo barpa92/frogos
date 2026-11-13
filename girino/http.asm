@@ -30,6 +30,9 @@ port:       resd 1
 
 section .rodata
 m_tls:      db "Connessione sicura (TLS) non riuscita.", 0
+m_cert:     db "Il certificato del server non e' valido o non e' fidato: connessione rifiutata.", 0
+m_name:     db "Il certificato non appartiene a questo sito: connessione rifiutata.", 0
+m_nocert:   db "Nessuna autorita' di certificazione installata: impossibile verificare il sito.", 0
 m_tlsun:    db "Il server usa una cifratura che Girino non supporta ancora.", 0
 m_dns:      db "Non riesco a trovare il server: nome non risolto.", 0
 m_conn:     db "Connessione rifiutata o server irraggiungibile.", 0
@@ -675,6 +678,22 @@ http_fetch:
     jne .t2
     mov qword [net_msg], m_tlsun
 .t2:
+    cmp eax, -8
+    jne .t3
+    mov qword [net_msg], m_cert
+.t3:
+    cmp eax, -10
+    jne .t4
+    mov qword [net_msg], m_cert
+.t4:
+    cmp eax, -9
+    jne .t5
+    mov qword [net_msg], m_name
+.t5:
+    cmp eax, -11
+    jne .t6
+    mov qword [net_msg], m_nocert
+.t6:
     jmp .closefail
 .req:
     ; richiesta

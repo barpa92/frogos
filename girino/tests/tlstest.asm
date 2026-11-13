@@ -1,7 +1,7 @@
 ; prova del TLS: tlstest PORTA  -> si collega a 127.0.0.1, fa GET / e scrive la risposta
 bits 64
 default rel
-extern tls_connect, tls_send, tls_recv
+extern tls_connect, tls_send, tls_recv, x509_set_ca, tls_insecure
 section .rodata
 req: db "GET ", " HTTP/1.0", 13, 10, "Host: localhost", 13, 10, 13, 10
 reqend:
@@ -41,8 +41,25 @@ _start:
     syscall
     test eax, eax
     jnz .fail
-    mov edi, ebx
+    mov rax, [rsp]              ; argv[3] = nome (opz.), argv[4] = file delle radici (opz.), argv[5] = insecure
     lea rsi, [host]
+    cmp rax, 3
+    jbe .nh
+    mov rsi, [rsp + 32]
+.nh:
+    push rsi
+    cmp rax, 4
+    jbe .nca
+    mov rdi, [rsp + 8 + 40]
+    call x509_set_ca
+.nca:
+    mov rax, [rsp + 8]
+    cmp rax, 5
+    jbe .nin
+    mov dword [tls_insecure], 1
+.nin:
+    pop rsi
+    mov edi, ebx
     call tls_connect
     test eax, eax
     jnz .fail

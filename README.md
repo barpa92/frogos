@@ -266,7 +266,14 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   (X25519 + ChaCha20-Poly1305, SHA-256/HMAC/HKDF: `sha256.asm`, `x25519.asm`, `chacha.asm`, `tls.asm`).
   Le primitive sono confrontate con hashlib/cryptography e il TLS con `openssl s_server`
   (`make test-crypto`). `girino --get URL` scarica una pagina e ne scrive il contenuto.
-  **Il certificato del server non e' ancora verificato**: la connessione e' cifrata ma non autenticata.
+  **Verifica dei certificati** (`x509.asm`, `pk.asm`, `bn.asm`, `sha512.asm`): catena fino a una radice del
+  deposito `/etc/ssl/certs/ca-certificates.crt` (PEM, ~120 radici incluse nel rootfs), firme RSA PKCS#1 v1.5 e
+  RSA-PSS, ECDSA P-256/P-384 (SHA-256/384/512), date di validita', `basicConstraints` CA e `pathLen`,
+  nome del sito (SAN dNSName con jolly sul primo livello, SAN iPAddress per gli indirizzi IPv4) e firma
+  del `CertificateVerify`. Variabili d'ambiente: `GIRINO_CA=file.pem` (altro deposito di radici),
+  `GIRINO_INSECURE=1` (salta la verifica, come `curl -k`). Prove: `python3 girino/tests/pk.py` (matematica e
+  catene contro `cryptography`) e `make test-crypto` (handshake veri contro `openssl s_server`: CA giusta/sbagliata,
+  nome DNS/IP, deposito mancante).
 
 - **Memoria**: heap a classi di dimensione con **garbage collector conservativo mark-sweep**
   (`girino/gc.asm`): radici = pile (anche dei generatori), registri, dati e arene; puntatori grezzi
@@ -274,7 +281,7 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   indice a hash. Una pagina che produce centinaia di MB di spazzatura resta sotto ~30 MB.
 - **JSON** nativo (`JSON.parse`, citazione di `stringify`), template taggati, `String.raw`.
 
-Limiti: niente verifica dei certificati (i CSS esterni invece si caricano), solo ChaCha20-Poly1305 (niente AES-GCM, quindi qualche server potrebbe rifiutare), font monospazio, niente immagini, regex (con i letterali /../flags), classi, getter/setter, etichette, Symbol, iteratori, generatori, Map/Set, Promise e async/await ci sono; fetch e XMLHttpRequest bloccano la pagina finche arriva la risposta.
+Limiti: certificati senza revoca (CRL/OCSP), senza Certificate Transparency e senza name constraints; solo nomi SAN (non il CN); certificati firmati con RSA-PSS o Ed25519 non supportati; se l'orologio e' prima del 2023 le date non si controllano; solo ChaCha20-Poly1305 (niente AES-GCM, quindi qualche server potrebbe rifiutare), font monospazio, niente immagini, regex (con i letterali /../flags), classi, getter/setter, etichette, Symbol, iteratori, generatori, Map/Set, Promise e async/await ci sono; fetch e XMLHttpRequest bloccano la pagina finche arriva la risposta.
 **Moduli ES**: `<script type=module>` (inline o `src`), `import`/`export` (default, nominati, `* as`, `export … from`, `export *`), `import()` dinamico, `import.meta.url`, top-level `await`; `new Function(...)`. Il sorgente e' riscritto in una funzione: gli export sono accessori (binding vivi) ma gli import nominati sono copiati al momento dell'import, e in `export const a = 1, b = 2` si esporta solo il primo nome.
 Mancano ancora: Proxy con trap, BigInt, `eval`, niente eventi da tastiera nelle pagine.
 Le stringhe sono UTF-8 in memoria ma per JavaScript contano unita' UTF-16 (`length`, `charCodeAt`, `slice`, `indexOf`, `s[i]`, `codePointAt`, regex), con surrogati isolati in forma WTF-8; `toUpperCase`/`toLowerCase` coprono Latin-1, Latino esteso-A, greco e cirillico; ci sono `encodeURIComponent`/`decodeURIComponent` e simili. Limite: `indexOf` con un ago che comincia o finisce a meta' di una coppia surrogata non trova nulla.

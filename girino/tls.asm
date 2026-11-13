@@ -6,9 +6,10 @@
 ;    tls_recv(rdi = buffer, rsi = massimo)                          -> eax = byte (> 0), 0 = chiusa, < 0 errore
 ;
 ;  Errori: -1 rete, -2 tempo scaduto, -3 protocollo, -4 firma del record errata,
-;          -5 allarme del server, -6 "Finished" errato, -7 non supportato.
-;  ATTENZIONE: il certificato del server non e' ancora verificato (tls_verified = 0):
-;  la connessione e' cifrata, ma chi la intercetta potrebbe farsi passare per il server.
+;          -5 allarme del server, -6 "Finished" errato, -7 non supportato,
+;          -8 certificato non valido / catena non fidata, -9 nome non corrispondente,
+;          -10 CertificateVerify errato, -11 nessuna radice fidata caricata.
+;  Il certificato e' verificato (x509.asm) salvo tls_insecure = 1; tls_verified = 1 se lo e' stato.
 ; =============================================================================
 bits 64
 default rel
@@ -16,6 +17,7 @@ default rel
 
 extern sha256, sha256_init, sha256_update, sha256_final, hmac_sha256
 extern x25519, x25519_base, aead_seal, aead_open
+extern x509_check, x509_cv
 
 TLS_TIMEOUT equ 10000
 HS_MAX      equ 65536
@@ -35,8 +37,12 @@ ccs_rec:   db 20, 3, 3, 0, 1, 1
 sigalgs:   db 0x04,0x03, 0x05,0x03, 0x08,0x04, 0x08,0x05, 0x08,0x06, 0x04,0x01, 0x05,0x01
 
 section .bss
-global tls_verified
+global tls_verified, tls_insecure
 tls_verified: resd 1
+tls_insecure: resd 1
+cert_ok:    resd 1
+cv_ok:      resd 1
+srv_name:   resq 1
 t_fd:       resd 1
 renc:       resd 1
 t_open:     resd 1
@@ -666,9 +672,70 @@ hs_feed:
     cmp ebx, eax
     ja .out
     cmp byte [hs_buf], 20
+    je .fin
+    cmp byte [hs_buf], 11
+    je .cert
+    cmp byte [hs_buf], 15
+    je .cver
+    jmp .add
+.cert:                          ; Certificate: catena, radice fidata, nome
+    mov esi, ecx
+    lea rdi, [hs_buf + 4]
+    mov rdx, [srv_name]
+    call x509_check
+    test eax, eax
+    jz .cert_ok
+    cmp dword [tls_insecure], 0
+    je .ret_eax
+    jmp .add
+.cert_ok:
+    mov dword [cert_ok], 1
+    jmp .add
+.cver:                          ; CertificateVerify: firma della trascrizione con la chiave della foglia
+    cmp ecx, 4
+    jb .bad
+    movzx eax, byte [hs_buf + 6]
+    shl eax, 8
+    movzx edx, byte [hs_buf + 7]
+    or eax, edx
+    add eax, 4
+    cmp eax, ecx
+    jne .bad
+    sub eax, 4
+    lea rdi, [thash]
+    push rax
+    call tr_hash                ; senza questo messaggio
+    pop rdx
+    cmp dword [cert_ok], 0
+    je .cv_fail
+    movzx edi, byte [hs_buf + 4]
+    shl edi, 8
+    movzx eax, byte [hs_buf + 5]
+    or edi, eax
+    lea rsi, [hs_buf + 8]
+    lea rcx, [thash]
+    call x509_cv
+    test eax, eax
+    jz .cv_fail
+    mov dword [cv_ok], 1
+    jmp .add
+.cv_fail:
+    cmp dword [tls_insecure], 0
     jne .add
+    mov eax, -10
+    jmp .r
+.ret_eax:
+    jmp .r
+.fin:
     cmp ecx, 32
     jne .bad
+    cmp dword [tls_insecure], 0
+    jne .fin_go
+    cmp dword [cert_ok], 0
+    je .bad8
+    cmp dword [cv_ok], 0
+    je .bad10
+.fin_go:
     lea rdi, [s_hs]
     lea rsi, [l_fin]
     xor edx, edx
@@ -699,6 +766,9 @@ hs_feed:
     lea rsp, [rsp + 32]         ; (lea: non tocca i flag del confronto)
     jnz .badfin
     mov r12d, 1
+    mov eax, [cert_ok]
+    and eax, [cv_ok]
+    mov [tls_verified], eax
 .add:
     lea rdi, [hs_buf]
     mov esi, ebx
@@ -718,6 +788,12 @@ hs_feed:
 .badfin:
     mov eax, -6
     jmp .r
+.bad8:
+    mov eax, -8
+    jmp .r
+.bad10:
+    mov eax, -10
+    jmp .r
 .bad:
     mov eax, -3
 .r: pop r12
@@ -734,6 +810,9 @@ tls_connect:
     push r15
     mov [t_fd], edi
     mov r12, rsi
+    mov [srv_name], rsi
+    mov dword [cert_ok], 0
+    mov dword [cv_ok], 0
     mov dword [renc], 0
     mov dword [t_open], 0
     mov dword [pt_len], 0
