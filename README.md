@@ -267,7 +267,7 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   Le primitive sono confrontate con hashlib/cryptography e il TLS con `openssl s_server`
   (`make test-crypto`). `girino --get URL` scarica una pagina e ne scrive il contenuto.
   **Verifica dei certificati** (`x509.asm`, `pk.asm`, `bn.asm`, `sha512.asm`): catena fino a una radice del
-  deposito `/etc/ssl/certs/ca-certificates.crt` (PEM, ~120 radici incluse nel rootfs), firme RSA PKCS#1 v1.5 e
+  deposito `/etc/ssl/certs/ca-certificates.crt` (PEM, le 117 radici di Mozilla, dal pacchetto `certifi`, incluse nel rootfs), firme RSA PKCS#1 v1.5 e
   RSA-PSS, ECDSA P-256/P-384 (SHA-256/384/512), date di validita', `basicConstraints` CA e `pathLen`,
   nome del sito (SAN dNSName con jolly sul primo livello, SAN iPAddress per gli indirizzi IPv4) e firma
   del `CertificateVerify`. Variabili d'ambiente: `GIRINO_CA=file.pem` (altro deposito di radici),

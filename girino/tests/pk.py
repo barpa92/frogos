@@ -143,7 +143,7 @@ nc = mkcert("Inter", ik, "Root", rk, ca=False)                                  
 lf = mkcert("l", lk, "Inter", ik, san=[cx.DNSName("example.test")])
 check("intermedio senza basicConstraints CA rifiutato", chk(pem(root), cmsg(lf, nc), "example.test")[0] == -8)
 try:
-    bundle = open("/etc/ssl/certs/ca-certificates.crt", "rb").read()
+    bundle = open(os.path.join(G, "..", "rootfs/etc/ssl/certs/ca-certificates.crt"), "rb").read()   # quello che va in FrogOS
     rk = mkkey("p256"); root = mkcert("Root", rk, "Root", rk, ca=True); lk = mkkey("p256")
     lf = mkcert("l", lk, "Root", rk, san=[cx.DNSName("example.test")])
     nb = bundle.count(b"BEGIN CERT")
