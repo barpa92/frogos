@@ -26,10 +26,13 @@ req_buf:    resb 4096
 dns_buf:    resb 512
 sockaddr:   resb 16
 dns_ip:     resd 1
+tls_msgbuf: resb 96
 port:       resd 1
 
 section .rodata
-m_tls:      db "Connessione sicura (TLS) non riuscita.", 0
+m_tls:      db "Connessione sicura (TLS) non riuscita (errore -", 0
+m_tlsal:    db ", allarme ", 0
+m_tls12:    db "Il server accetta solo TLS 1.2, che Girino non supporta ancora (allarme 70).", 0
 m_cert:     db "Il certificato del server non e' valido o non e' fidato: connessione rifiutata.", 0
 m_name:     db "Il certificato non appartiene a questo sito: connessione rifiutata.", 0
 m_nocert:   db "Nessuna autorita' di certificazione installata: impossibile verificare il sito.", 0
@@ -56,7 +59,7 @@ k_chunked:  db "chunked", 0
 
 section .text
 global http_fetch
-extern tls_connect, tls_send, tls_recv
+extern tls_connect, tls_send, tls_recv, tls_alert
 
 ; --- piccoli attrezzi -------------------------------------------------------------------
 ; parse_ip: rsi = testo, rdx = fine -> eax = indirizzo (come va in rete), CF se non e' a.b.c.d
@@ -669,7 +672,7 @@ http_fetch:
     call tls_connect
     test eax, eax
     jz .req
-    mov qword [net_msg], m_tls
+    call tls_errmsg
     cmp eax, -2
     jne .t1
     mov qword [net_msg], m_time
@@ -757,7 +760,7 @@ http_fetch:
     jz .done
     test r13, r13               ; errore: va bene se qualcosa e' gia' arrivato
     jnz .done
-    mov qword [net_msg], m_tls
+    call tls_errmsg
     cmp eax, -2
     jne .te
     mov qword [net_msg], m_time
@@ -946,4 +949,72 @@ http_fetch:
     inc rdi
     cmp rsi, r8
     jb .pc
+    ret
+
+; tls_errmsg: eax = errore del TLS (< 0) -> net_msg = messaggio con il codice
+; (e l'allarme ricevuto, se -5). eax resta com'era.
+tls_errmsg:
+    push rax
+    push rbx
+    mov ebx, eax
+    lea rax, [m_tls12]
+    cmp ebx, -5
+    jne .gen
+    cmp dword [tls_alert], 70   ; protocol_version: niente TLS 1.3
+    je .set
+.gen:
+    lea rdi, [tls_msgbuf]
+    lea rsi, [m_tls]
+    call copy_cstr
+    mov eax, ebx
+    neg eax
+    call .dec
+    cmp ebx, -5
+    jne .end
+    lea rsi, [m_tlsal]
+    call copy_cstr
+    mov eax, [tls_alert]
+    call .dec
+.end:
+    mov word [rdi], ').'
+    mov byte [rdi + 2], 0
+    lea rax, [tls_msgbuf]
+.set:
+    mov [net_msg], rax
+    pop rbx
+    pop rax
+    ret
+.dec:                           ; eax (< 1000) in decimale a rdi
+    mov ecx, 100
+.d1:
+    cmp eax, ecx
+    jae .d2
+    cmp ecx, 1
+    je .d2
+    push rax
+    xor edx, edx
+    mov eax, ecx
+    mov ecx, 10
+    div ecx
+    mov ecx, eax
+    pop rax
+    jmp .d1
+.d2:
+    xor edx, edx
+    div ecx
+    add al, '0'
+    mov [rdi], al
+    inc rdi
+    mov eax, edx
+    cmp ecx, 1
+    je .dret
+    push rax
+    xor edx, edx
+    mov eax, ecx
+    mov ecx, 10
+    div ecx
+    mov ecx, eax
+    pop rax
+    jmp .d2
+.dret:
     ret

@@ -38,7 +38,8 @@ ccs_rec:   db 20, 3, 3, 0, 1, 1
 sigalgs:   db 0x04,0x03, 0x05,0x03, 0x08,0x04, 0x08,0x05, 0x08,0x06, 0x04,0x01, 0x05,0x01
 
 section .bss
-global tls_verified, tls_insecure
+global tls_verified, tls_insecure, tls_alert
+tls_alert:  resd 1              ; descrizione dell'ultimo allarme ricevuto
 tls_verified: resd 1
 tls_insecure: resd 1
 t_cipher:   resd 1             ; 0 = ChaCha20-Poly1305, 1 = AES-128-GCM, 2 = AES-256-GCM
@@ -399,6 +400,8 @@ read_record:
 .alert0:
     cmp dword [renc], 0
     jne .proto
+    movzx eax, byte [recbuf + 6]
+    mov [tls_alert], eax
     mov eax, -5
     jmp .ret
 .enc:
@@ -993,6 +996,9 @@ tls_connect:
     xor eax, eax
     jmp .ret
 .alert:
+    mov rsi, [rec_ptr]
+    movzx eax, byte [rsi + 1]
+    mov [tls_alert], eax
     mov eax, -5
     jmp .ret
 .io:

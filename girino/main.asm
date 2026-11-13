@@ -10,6 +10,7 @@ extern js_page_init, js_lib_init, js_run_script, js_dom_init, dom_run_scripts, d
 extern gui_main, str_eq_c, cstr_len, parse_uint, css_collect, page_layout, page_h, page_bg
 
 section .rodata
+nl_char:    db 10
 m_usage:    db "uso: girino --tree FILE | --dump FILE [larghezza] | --js FILE", 0
 o_dump:     db "--dump", 0
 o_js:       db "--js", 0
@@ -182,6 +183,10 @@ _start:
     call cstr_len
     mov rdx, rax
     mov edi, 2
+    SYS 1
+    mov edi, 2                  ; a capo, come ogni messaggio d'errore
+    lea rsi, [nl_char]
+    mov edx, 1
     SYS 1
 .gf2:
     mov edi, 1
