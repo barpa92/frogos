@@ -671,16 +671,59 @@ Math.SQRT2 = 1.4142135623730951;
 Math.LOG2E = 1.4426950408889634;
 Math.LOG10E = 0.4342944819032518;
 
-// ---- Date (UTC, essenziale) ------------------------------------------------------------------------
-function Date(t) {
-  if (!(this instanceof Date)) return new Date().toISOString();
-  this._t = t === undefined ? __now() : Number(t);
+// ---- Date (ora locale = UTC: FrogOS non ha fusi orari) -----------------------------------------------
+function Date(a, b, c, d, e, f, g) {
+  if (!(this instanceof Date)) return new Date().toString();
+  var n = arguments.length;
+  if (n === 0) this._t = __now();
+  else if (n === 1) {
+    if (a instanceof Date) this._t = a._t;
+    else { a = typeof a === "object" && a !== null ? a.valueOf() : a; this._t = typeof a === "string" ? Date.parse(a) : __tclip(Number(a)); }
+  } else this._t = Date.UTC.apply(null, arguments);
 }
+function __tclip(t) { return isFinite(t) && Math.abs(t) <= 8.64e15 ? (t < 0 ? Math.ceil(t) : Math.floor(t)) + 0 : NaN; }
+function __dfc(y, m, d) {        // giorni dal 1970-01-01 (m da 1 a 12)
+  y -= m <= 2 ? 1 : 0;
+  var era = Math.floor(y / 400), yoe = y - era * 400, doy = Math.floor((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5) + d - 1;
+  return era * 146097 + yoe * 365 + Math.floor(yoe / 4) - Math.floor(yoe / 100) + doy - 719468;
+}
+Date.UTC = function (y, m, d, h, mi, s, ms) {
+  y = Number(y);
+  return __mkt(y >= 0 && y <= 99 && Math.trunc(y) === y ? y + 1900 : y, m, d, h, mi, s, ms);
+};
+function __mkt(y, m, d, h, mi, s, ms) {     // come Date.UTC, ma l'anno e' quello (0-99 compresi)
+  var a = [y, m === undefined ? 0 : m, d === undefined ? 1 : d, h || 0, mi || 0, s || 0, ms || 0].map(Number), k;
+  for (k = 0; k < 7; k++) if (!isFinite(a[k])) return NaN;
+  for (k = 0; k < 7; k++) a[k] = Math.trunc(a[k]);
+  a[0] += Math.floor(a[1] / 12); a[1] = ((a[1] % 12) + 12) % 12;
+  return __tclip((__dfc(a[0], a[1] + 1, 1) + a[2] - 1) * 86400000 + a[3] * 3600000 + a[4] * 60000 + a[5] * 1000 + a[6]);
+};
 Date.now = function () { return __now(); };
-Date.prototype.getTime = function () { return this._t; };
-Date.prototype.valueOf = function () { return this._t; };
-Object.defineProperty(Date.prototype, "__toPrim", { value: function (h) { return h === "number" ? this._t : this.toString(); } });
-Date.prototype.getTimezoneOffset = function () { return 0; };
+var __MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"],
+    __DAY = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+Date.parse = function (s) {
+  var m, t, k, mon, z;
+  s = String(s).trim();
+  m = /^([+-]\d{6}|\d{4})(?:-(\d\d)(?:-(\d\d))?)?(?:[T ](\d\d):(\d\d)(?::(\d\d)(?:[.,](\d{1,9}))?)?)?\s*(Z|[+-]\d\d:?\d\d)?$/i.exec(s);
+  if (m) {
+    t = __mkt(+m[1], m[2] ? m[2] - 1 : 0, m[3] ? +m[3] : 1, +(m[4] || 0), +(m[5] || 0), +(m[6] || 0), m[7] ? +(m[7] + "00").slice(0, 3) : 0);
+    if (m[8] && m[8].toUpperCase() !== "Z") { z = m[8].replace(":", ""); t -= (z[0] === "-" ? -1 : 1) * (+z.slice(1, 3) * 60 + +z.slice(3, 5)) * 60000; }
+    if (m[2] && (+m[2] < 1 || +m[2] > 12) || m[3] && (+m[3] < 1 || +m[3] > 31) || +(m[4] || 0) > 24 || +(m[5] || 0) > 59) return NaN;
+    return t;
+  }
+  // "Fri, 13 Nov 2026 15:04:05 GMT", "13 Nov 2026", "Nov 13, 2026 10:00", "2026/11/13 10:00:00 +0100"
+  m = /^(?:[a-z]+,?\s+)?(?:(\d{1,2})\s+([a-z]{3})[a-z]*\.?|([a-z]{3})[a-z]*\.?\s+(\d{1,2}),?)\s+(\d{4})(?:\s+(\d{1,2}):(\d\d)(?::(\d\d))?)?\s*(?:(?:GMT|UTC|Z)?\s*([+-]\d\d:?\d\d)?)?(?:\s*\(.*\))?$/i.exec(s);
+  if (m) {
+    mon = m[2] || m[3]; k = __MON.indexOf(mon.charAt(0).toUpperCase() + mon.slice(1, 3).toLowerCase());
+    if (k < 0) return NaN;
+    t = Date.UTC(+m[5], k, +(m[1] || m[4]), +(m[6] || 0), +(m[7] || 0), +(m[8] || 0));
+    if (m[9]) { z = m[9].replace(":", ""); t -= (z[0] === "-" ? -1 : 1) * (+z.slice(1, 3) * 60 + +z.slice(3, 5)) * 60000; }
+    return t;
+  }
+  m = /^(\d{4})\/(\d{1,2})\/(\d{1,2})(?:\s+(\d{1,2}):(\d\d)(?::(\d\d))?)?$/.exec(s);
+  if (m) return Date.UTC(+m[1], m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0));
+  return NaN;
+};
 function __civil(t) {
   var days = Math.floor(t / 86400000), z = days + 719468, era = Math.floor(z / 146097), doe = z - era * 146097;
   var yoe = Math.floor((doe - Math.floor(doe / 1460) + Math.floor(doe / 36524) - Math.floor(doe / 146096)) / 365);
@@ -689,27 +732,55 @@ function __civil(t) {
   var m = mp < 10 ? mp + 3 : mp - 9;
   return [m <= 2 ? y + 1 : y, m, d];
 }
-Date.prototype.getFullYear = function () { return __civil(this._t)[0]; };
-Date.prototype.getMonth = function () { return __civil(this._t)[1] - 1; };
-Date.prototype.getDate = function () { return __civil(this._t)[2]; };
-Date.prototype.getDay = function () { return ((Math.floor(this._t / 86400000) % 7) + 11) % 7; };
-Date.prototype.getHours = function () { return Math.floor(this._t / 3600000) % 24; };
-Date.prototype.getMinutes = function () { return Math.floor(this._t / 60000) % 60; };
-Date.prototype.getSeconds = function () { return Math.floor(this._t / 1000) % 60; };
-Date.prototype.getMilliseconds = function () { return this._t % 1000; };
-Date.prototype.getUTCFullYear = Date.prototype.getFullYear;
-Date.prototype.getUTCMonth = Date.prototype.getMonth;
-Date.prototype.getUTCDate = Date.prototype.getDate;
-Date.prototype.getUTCHours = Date.prototype.getHours;
-Date.prototype.getUTCMinutes = Date.prototype.getMinutes;
-Date.prototype.getUTCSeconds = Date.prototype.getSeconds;
+(function (P) {
+  function tod(t) { return t - Math.floor(t / 86400000) * 86400000; }      // millisecondi nel giorno
+  function g(f) { return function () { return isNaN(this._t) ? NaN : f(this._t); }; }
+  var get = {
+    FullYear: function (t) { return __civil(t)[0]; }, Month: function (t) { return __civil(t)[1] - 1; },
+    Date: function (t) { return __civil(t)[2]; }, Day: function (t) { return ((Math.floor(t / 86400000) % 7) + 11) % 7; },
+    Hours: function (t) { return Math.floor(tod(t) / 3600000); }, Minutes: function (t) { return Math.floor(tod(t) / 60000) % 60; },
+    Seconds: function (t) { return Math.floor(tod(t) / 1000) % 60; }, Milliseconds: function (t) { return tod(t) % 1000; }
+  }, k;
+  for (k in get) { P["get" + k] = g(get[k]); P["getUTC" + k] = P["get" + k]; }
+  P.getTime = P.valueOf = function () { return this._t; };
+  P.getYear = function () { return this.getFullYear() - 1900; };
+  P.getTimezoneOffset = function () { return isNaN(this._t) ? NaN : 0; };
+  // setter: si scompone, si cambia il pezzo, si ricompone
+  function parts(t) { var c = __civil(t); return [c[0], c[1] - 1, c[2], get.Hours(t), get.Minutes(t), get.Seconds(t), get.Milliseconds(t)]; }
+  function setter(first, max) {
+    return function () {
+      var a = isNaN(this._t) ? (first === 0 ? [NaN, 0, 1, 0, 0, 0, 0] : null) : parts(this._t), i;
+      if (a === null) return NaN;
+      if (first === 0 && isNaN(a[0])) a[0] = 1970;
+      for (i = 0; i < max && i < arguments.length; i++) a[first + i] = Number(arguments[i]);
+      if (arguments.length === 0) a[first] = NaN;
+      return this._t = __mkt(a[0], a[1], a[2], a[3], a[4], a[5], a[6]);
+    };
+  }
+  var sets = { FullYear: [0, 3], Month: [1, 2], Date: [2, 1], Hours: [3, 4], Minutes: [4, 3], Seconds: [5, 2], Milliseconds: [6, 1] };
+  for (k in sets) { P["set" + k] = setter(sets[k][0], sets[k][1]); P["setUTC" + k] = P["set" + k]; }
+  P.setTime = function (t) { return this._t = __tclip(Number(t)); };
+  P.setYear = function (y) { y = Number(y); return this.setFullYear(y >= 0 && y <= 99 ? 1900 + y : y); };
+  function hms(t) { return __p2(get.Hours(t)) + ":" + __p2(get.Minutes(t)) + ":" + __p2(get.Seconds(t)); }
+  function ymd(t) { var c = __civil(t), y = c[0]; return (y < 0 ? "-" + ("00000" + -y).slice(-6) : y > 9999 ? "+" + ("00000" + y).slice(-6) : ("000" + y).slice(-4)); }
+  P.toISOString = function () {
+    if (isNaN(this._t)) throw new RangeError("Invalid time value");
+    var c = __civil(this._t), ms = get.Milliseconds(this._t);
+    return ymd(this._t) + "-" + __p2(c[1]) + "-" + __p2(c[2]) + "T" + hms(this._t) + "." + ("00" + ms).slice(-3) + "Z";
+  };
+  P.toJSON = function () { return isNaN(this._t) ? null : this.toISOString(); };
+  function y4(t) { var y = __civil(t)[0]; return y < 0 ? "-" + ("00000" + -y).slice(-6) : ("000" + y).slice(-4); }
+  P.toDateString = function () { if (isNaN(this._t)) return "Invalid Date"; var c = __civil(this._t); return __DAY[get.Day(this._t)] + " " + __MON[c[1] - 1] + " " + __p2(c[2]) + " " + y4(this._t); };
+  P.toTimeString = function () { return isNaN(this._t) ? "Invalid Date" : hms(this._t) + " GMT+0000 (Coordinated Universal Time)"; };
+  P.toString = function () { return isNaN(this._t) ? "Invalid Date" : this.toDateString() + " " + this.toTimeString(); };
+  P.toUTCString = P.toGMTString = function () {
+    if (isNaN(this._t)) return "Invalid Date";
+    var c = __civil(this._t);
+    return __DAY[get.Day(this._t)] + ", " + __p2(c[2]) + " " + __MON[c[1] - 1] + " " + y4(this._t) + " " + hms(this._t) + " GMT";
+  };
+})(Date.prototype);
+Object.defineProperty(Date.prototype, "__toPrim", { value: function (h) { return h === "number" ? this._t : this.toString(); } });
 function __p2(n) { return n < 10 ? '0' + n : String(n); }
-Date.prototype.toISOString = function () {
-  var c = __civil(this._t), ms = this._t % 1000;
-  return c[0] + '-' + __p2(c[1]) + '-' + __p2(c[2]) + 'T' + __p2(this.getHours()) + ':' + __p2(this.getMinutes()) + ':' + __p2(this.getSeconds()) + '.' + (ms < 10 ? '00' + ms : ms < 100 ? '0' + ms : ms) + 'Z';
-};
-Date.prototype.toString = Date.prototype.toISOString;
-Date.prototype.toJSON = Date.prototype.toISOString;
 
 // ---- JSON -----------------------------------------------------------------------------------------------------
 function __jsonStr(v, ind, cur, key, holder) {
@@ -1688,9 +1759,27 @@ function __atStmtStart(S, k) {
   if (i < 0) return true;
   c = S.charCodeAt(i);
   if (c === 10 || c === 13 || c === 59 || c === 125) {
-    ls = S.lastIndexOf("\n", k - 1) + 1;                  // dentro un commento di riga?
-    var cm = S.indexOf("//", ls);
-    return !(cm >= 0 && cm < k);
+    ls = S.lastIndexOf("\n", k - 1) + 1;                  // dentro un commento di riga? (le // dentro
+    var q = 0, j, p = 59, cls;                             // le stringhe e le regex non contano: codice minificato)
+    for (j = ls; j < k; j++) {
+      c = S.charCodeAt(j);
+      if (q) { if (c === 92) j++; else if (c === q) { q = 0; p = 34; } continue; }
+      if (c === 34 || c === 39 || c === 96) { q = c; continue; }
+      if (c === 47) {
+        if (S.charCodeAt(j + 1) === 47) return false;
+        if (S.charCodeAt(j + 1) === 42) { j = S.indexOf("*/", j + 2); if (j < 0 || j > k) return false; j++; p = 59; continue; }
+        if ("(,=:[!&|?{};+-*%<>~^".indexOf(String.fromCharCode(p)) >= 0) {   // una regex: fino alla / che la chiude
+          cls = false;
+          for (j++; j < k; j++) {
+            c = S.charCodeAt(j);
+            if (c === 92) j++; else if (c === 91) cls = true; else if (c === 93) cls = false; else if (c === 47 && !cls) break;
+          }
+          p = 41; continue;
+        }
+      }
+      if (c !== 32 && c !== 9) p = c;
+    }
+    return true;
   }
   return false;
 }
@@ -2113,4 +2202,188 @@ Function.prototype = __F0.prototype;
     return c(v);
   };
 })();
-if (!Date.prototype.toGMTString) Date.prototype.toGMTString = Date.prototype.toUTCString;
+// ---- Intl e toLocale*: en-US, en-GB, it, de, fr, es (le altre lingue come en-US); ora locale = UTC ----------
+(function () {
+  var NB = " ", NNB = " ";
+  var LOC = {
+    "en-US": { d: ".", g: ",", mg: 1, ord: "mdy", sep: "/", pad: 0, h12: 1, lng: "en", dt: ", ", cur: "pre", pct: "",
+               ld: "{M} {d}, {y}", wd: "{W}, ", md: "{m} {d}", my: "{M} {y}" },
+    "en-GB": { d: ".", g: ",", mg: 1, ord: "dmy", sep: "/", pad: 1, h12: 0, lng: "en", dt: ", ", cur: "pre", pct: "",
+               ld: "{d} {M} {y}", wd: "{W}, ", md: "{d} {m}", my: "{M} {y}" },
+    it: { d: ",", g: ".", mg: 2, ord: "dmy", sep: "/", pad: 0, h12: 0, lng: "it", dt: ", ", cur: "post", pct: "",
+          ld: "{d} {M} {y}", wd: "{W} ", md: "{d} {m}", my: "{M} {y}" },
+    de: { d: ",", g: ".", mg: 1, ord: "dmy", sep: ".", pad: 0, h12: 0, lng: "de", dt: ", ", cur: "post", pct: NB,
+          ld: "{d}. {M} {y}", wd: "{W}, ", md: "{d}. {m}", my: "{M} {y}" },
+    fr: { d: ",", g: NNB, mg: 1, ord: "dmy", sep: "/", pad: 1, h12: 0, lng: "fr", dt: " ", cur: "post", pct: NB,
+          ld: "{d} {M} {y}", wd: "{W} ", md: "{d} {m}", my: "{M} {y}" },
+    es: { d: ",", g: ".", mg: 2, ord: "dmy", sep: "/", pad: 0, h12: 0, lng: "es", dt: ", ", cur: "post", pct: NB,
+          ld: "{d} de {M} de {y}", wd: "{W}, ", md: "{d} {m}", my: "{M} de {y}" }
+  };
+  var NAMES = {
+    en: { M: "January February March April May June July August September October November December", m: "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec",
+          W: "Sunday Monday Tuesday Wednesday Thursday Friday Saturday", w: "Sun Mon Tue Wed Thu Fri Sat" },
+    it: { M: "gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre", m: "gen feb mar apr mag giu lug ago set ott nov dic",
+          W: "domenica lunedì martedì mercoledì giovedì venerdì sabato", w: "dom lun mar mer gio ven sab" },
+    de: { M: "Januar Februar März April Mai Juni Juli August September Oktober November Dezember", m: "Jan. Feb. März Apr. Mai Juni Juli Aug. Sept. Okt. Nov. Dez.",
+          W: "Sonntag Montag Dienstag Mittwoch Donnerstag Freitag Samstag", w: "So. Mo. Di. Mi. Do. Fr. Sa." },
+    fr: { M: "janvier février mars avril mai juin juillet août septembre octobre novembre décembre", m: "janv. févr. mars avr. mai juin juil. août sept. oct. nov. déc.",
+          W: "dimanche lundi mardi mercredi jeudi vendredi samedi", w: "dim. lun. mar. mer. jeu. ven. sam." },
+    es: { M: "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre", m: "ene feb mar abr may jun jul ago sept oct nov dic",
+          W: "domingo lunes martes miércoles jueves viernes sábado", w: "dom lun mar mié jue vie sáb" }
+  };
+  var k; for (k in NAMES) { NAMES[k].M = NAMES[k].M.split(" "); NAMES[k].m = NAMES[k].m.split(" "); NAMES[k].W = NAMES[k].W.split(" "); NAMES[k].w = NAMES[k].w.split(" "); }
+  function pick(l) {
+    if (Array.isArray(l)) l = l[0];
+    if (l === undefined) l = typeof navigator !== "undefined" && navigator.language ? navigator.language : "en-US";
+    l = String(l);
+    if (LOC[l]) return [l, LOC[l]];
+    var b = l.split("-")[0].toLowerCase();
+    if (b === "en") return [/^en-(GB|IE|AU|NZ|IN|ZA)$/i.test(l) ? "en-GB" : "en-US", /^en-(GB|IE|AU|NZ|IN|ZA)$/i.test(l) ? LOC["en-GB"] : LOC["en-US"]];
+    if (LOC[b]) return [l, LOC[b]];
+    return ["en-US", LOC["en-US"]];
+  }
+  // ---- numeri ----
+  var SYM = { EUR: "€", USD: "$", GBP: "£", JPY: "¥", CHF: "CHF", INR: "₹", CNY: "CN¥" };
+  function group(s, L) {
+    if (L.mg === 2 && s.length <= 4) return s;
+    var o = "", i;
+    for (i = 0; i < s.length; i++) { if (i && (s.length - i) % 3 === 0) o += L.g; o += s[i]; }
+    return o;
+  }
+  function fmtNum(n, l, o) {
+    var P = pick(l), L = P[1], st, mn, mx, s, neg, ip, fp, cur, sym, r;
+    o = o || {}; n = Number(n);
+    st = o.style || "decimal";
+    if (st === "percent") n *= 100;
+    if (isNaN(n)) return "NaN";
+    neg = n < 0 || (n === 0 && 1 / n < 0 && false); if (neg) n = -n;
+    cur = st === "currency" ? String(o.currency || "USD").toUpperCase() : null;
+    mn = o.minimumFractionDigits !== undefined ? +o.minimumFractionDigits : cur ? (cur === "JPY" ? 0 : 2) : 0;
+    mx = o.maximumFractionDigits !== undefined ? +o.maximumFractionDigits : Math.max(mn, cur ? (cur === "JPY" ? 0 : 2) : st === "percent" ? 0 : 3);
+    if (mx < mn) mx = mn;
+    if (!isFinite(n)) s = "∞";
+    else {
+      if (o.maximumSignificantDigits !== undefined) { s = Number(n.toPrecision(+o.maximumSignificantDigits)).toFixed(20).replace(/\.?0+$/, ""); }
+      else s = (Math.round(n * Math.pow(10, mx)) / Math.pow(10, mx)).toFixed(mx);
+      r = s.split("."); ip = r[0]; fp = r[1] || "";
+      while (fp.length > mn && fp.charAt(fp.length - 1) === "0") fp = fp.slice(0, -1);
+      if (o.minimumIntegerDigits) while (ip.length < o.minimumIntegerDigits) ip = "0" + ip;
+      s = (o.useGrouping === false ? ip : group(ip, L)) + (fp ? L.d + fp : "");
+    }
+    if (neg && s.replace(/[0.,\s]/g, "") !== "") s = "-" + s;
+    if (st === "percent") return s + L.pct + "%";
+    if (cur) {
+      sym = o.currencyDisplay === "code" ? cur : SYM[cur] || cur;
+      if (P[0] === "en-US" && cur !== "USD" && !SYM[cur]) sym = cur + NB;
+      return L.cur === "pre" ? (s.charAt(0) === "-" ? "-" + sym + s.slice(1) : sym + s) : s + NB + sym;
+    }
+    return s;
+  }
+  Number.prototype.toLocaleString = function (l, o) { return fmtNum(this, l, o); };
+  // ---- date ----
+  function fmtDate(d, l, o, def) {
+    var P = pick(l), L = P[1], N = NAMES[L.lng], t = d instanceof Date ? d.getTime() : Number(d), x, y, mo, da, wd, out = [], ds = "", ts = "", h, pm, mi, se, h12, hasD, hasT;
+    if (isNaN(t)) return "Invalid Date";
+    o = o || {};
+    hasD = o.year || o.month || o.day || o.weekday; hasT = o.hour || o.minute || o.second;
+    if (o.dateStyle || o.timeStyle) {
+      o = { year: o.dateStyle ? "numeric" : undefined, month: o.dateStyle === "long" || o.dateStyle === "full" ? "long" : o.dateStyle === "medium" ? "short" : o.dateStyle ? "numeric" : undefined,
+            day: o.dateStyle ? "numeric" : undefined, weekday: o.dateStyle === "full" ? "long" : undefined,
+            hour: o.timeStyle ? "numeric" : undefined, minute: o.timeStyle ? "2-digit" : undefined, second: o.timeStyle && o.timeStyle !== "short" ? "2-digit" : undefined };
+      hasD = o.year; hasT = o.hour;
+    }
+    if (!hasD && !hasT) {
+      if (def !== "time") { o.year = "numeric"; o.month = "numeric"; o.day = "numeric"; hasD = 1; }
+      if (def === "time" || def === "all") { o.hour = "numeric"; o.minute = "2-digit"; o.second = "2-digit"; hasT = 1; }
+    }
+    x = new Date(t); y = x.getUTCFullYear(); mo = x.getUTCMonth(); da = x.getUTCDate(); wd = x.getUTCDay();
+    if (hasD) {
+      var Y = o.year === "2-digit" ? __p2(y % 100) : String(y), Dd = o.day === "2-digit" ? __p2(da) : String(da);
+      if (o.month === "long" || o.month === "short" || o.month === "narrow") {
+        var Mn = o.month === "long" ? N.M[mo] : o.month === "short" ? N.m[mo] : N.M[mo].charAt(0).toUpperCase();
+        if (o.day && o.year) ds = L.ld.replace("{y}", Y);
+        else if (o.day) ds = L.md;
+        else if (o.year) ds = L.my.replace("{y}", Y);
+        else ds = "{M}";
+        ds = ds.replace("{M}", Mn).replace("{m}", Mn).replace("{d}", Dd);
+        if (o.weekday) ds = L.wd.replace("{W}", o.weekday === "long" ? N.W[wd] : N.w[wd]) + ds;
+      } else {
+        var Mm = o.month === "2-digit" || (L.pad && o.month) ? __p2(mo + 1) : String(mo + 1);
+        if (L.pad && o.day) Dd = __p2(da);
+        var parts = { d: o.day ? Dd : null, m: o.month ? Mm : null, y: o.year ? Y : null };
+        ds = L.ord.split("").map(function (c) { return parts[c]; }).filter(function (v) { return v !== null; }).join(L.sep);
+        if (o.weekday) ds = (o.weekday === "long" ? N.W[wd] : N.w[wd]) + (ds ? ", " + ds : "");
+      }
+    }
+    if (hasT) {
+      h = x.getUTCHours(); mi = x.getUTCMinutes(); se = x.getUTCSeconds();
+      h12 = o.hour12 !== undefined ? o.hour12 : o.hourCycle ? /h1[12]/.test(o.hourCycle) : L.h12;
+      var hs;
+      if (h12) { pm = h >= 12; hs = String(h % 12 === 0 ? 12 : h % 12); if (o.hour === "2-digit") hs = __p2(+hs); }
+      else hs = __p2(h);
+      ts = o.hour ? hs : "";
+      if (o.minute) ts += (ts ? ":" : "") + __p2(mi);
+      if (o.second) ts += (ts ? ":" : "") + __p2(se);
+      if (h12 && o.hour) ts += " " + (pm ? "PM" : "AM");
+    }
+    return ds && ts ? ds + L.dt + ts : ds || ts;
+  }
+  Date.prototype.toLocaleDateString = function (l, o) { return fmtDate(this, l, Object.assign({}, o), "date"); };
+  Date.prototype.toLocaleTimeString = function (l, o) { return fmtDate(this, l, Object.assign({}, o), "time"); };
+  Date.prototype.toLocaleString = function (l, o) { return fmtDate(this, l, Object.assign({}, o), "all"); };
+  // ---- Intl ----
+  function DTF(l, o) { if (!(this instanceof DTF)) return new DTF(l, o); this.__l = pick(l)[0]; this.__o = Object.assign({}, o); }
+  DTF.prototype.format = function (d) { return fmtDate(d === undefined ? new Date() : d, this.__l, Object.assign({}, this.__o), "date"); };
+  DTF.prototype.formatToParts = function (d) { return [{ type: "literal", value: this.format(d) }]; };
+  DTF.prototype.formatRange = function (a, b) { return this.format(a) + " – " + this.format(b); };
+  DTF.prototype.resolvedOptions = function () { return Object.assign({ locale: this.__l, calendar: "gregory", numberingSystem: "latn", timeZone: "UTC" }, this.__o); };
+  function NF(l, o) { if (!(this instanceof NF)) return new NF(l, o); this.__l = pick(l)[0]; this.__o = Object.assign({}, o); }
+  NF.prototype.format = function (n) { return fmtNum(n, this.__l, this.__o); };
+  NF.prototype.formatToParts = function (n) { return [{ type: "literal", value: this.format(n) }]; };
+  NF.prototype.resolvedOptions = function () { return Object.assign({ locale: this.__l, numberingSystem: "latn", style: "decimal" }, this.__o); };
+  function PR(l, o) { if (!(this instanceof PR)) throw new TypeError("Constructor Intl.PluralRules requires 'new'"); this.__l = pick(l)[0]; this.__o = o || {}; }
+  PR.prototype.select = function (n) {
+    n = Number(n);
+    if (this.__o.type === "ordinal") { if (this.__l.slice(0, 2) !== "en") return "other"; var a = n % 10, b = n % 100; return a === 1 && b !== 11 ? "one" : a === 2 && b !== 12 ? "two" : a === 3 && b !== 13 ? "few" : "other"; }
+    if (this.__l === "fr") return n >= 0 && n < 2 ? "one" : "other";
+    return n === 1 ? "one" : "other";
+  };
+  PR.prototype.resolvedOptions = function () { return { locale: this.__l, type: this.__o.type || "cardinal" }; };
+  var REL = {
+    en: { s: ["second", "seconds"], mi: ["minute", "minutes"], h: ["hour", "hours"], d: ["day", "days"], w: ["week", "weeks"], mo: ["month", "months"], q: ["quarter", "quarters"], y: ["year", "years"],
+          fut: "in {n} {u}", past: "{n} {u} ago", auto: { d: ["yesterday", "today", "tomorrow"], y: ["last year", "this year", "next year"], mo: ["last month", "this month", "next month"], w: ["last week", "this week", "next week"] } },
+    it: { s: ["secondo", "secondi"], mi: ["minuto", "minuti"], h: ["ora", "ore"], d: ["giorno", "giorni"], w: ["settimana", "settimane"], mo: ["mese", "mesi"], q: ["trimestre", "trimestri"], y: ["anno", "anni"],
+          fut: "tra {n} {u}", past: "{n} {u} fa", auto: { d: ["ieri", "oggi", "domani"], y: ["anno scorso", "quest’anno", "anno prossimo"], mo: ["mese scorso", "questo mese", "mese prossimo"], w: ["settimana scorsa", "questa settimana", "settimana prossima"] } }
+  };
+  var UNIT = { second: "s", seconds: "s", minute: "mi", minutes: "mi", hour: "h", hours: "h", day: "d", days: "d", week: "w", weeks: "w", month: "mo", months: "mo", quarter: "q", quarters: "q", year: "y", years: "y" };
+  function RTF(l, o) { if (!(this instanceof RTF)) throw new TypeError("Constructor Intl.RelativeTimeFormat requires 'new'"); this.__l = pick(l); this.__o = o || {}; }
+  RTF.prototype.format = function (v, u) {
+    var R = REL[this.__l[1].lng] || REL.en, k = UNIT[u], n = Number(v), a;
+    if (!k) throw new RangeError("Invalid unit argument for format() '" + u + "'");
+    if (this.__o.numeric === "auto" && R.auto[k] && (n === -1 || n === 0 || n === 1)) return R.auto[k][n + 1];
+    a = Math.abs(n);
+    return (n < 0 || (n === 0 && 1 / n < 0) ? R.past : R.fut).replace("{n}", fmtNum(a, this.__l[0])).replace("{u}", R[k][a === 1 ? 0 : 1]);
+  };
+  function COL(l, o) { if (!(this instanceof COL)) return new COL(l, o); this.__o = o || {}; var t = this; this.compare = function (a, b) {
+    a = String(a); b = String(b);
+    if (t.__o.sensitivity === "base" || t.__o.sensitivity === "accent") { a = a.toLowerCase(); b = b.toLowerCase(); }
+    if (t.__o.numeric) { var x = /^\d+/.exec(a), y = /^\d+/.exec(b); if (x && y && +x[0] !== +y[0]) return +x[0] < +y[0] ? -1 : 1; }
+    return a.localeCompare(b);
+  }; }
+  COL.prototype.resolvedOptions = function () { return { locale: "en-US", sensitivity: this.__o.sensitivity || "variant" }; };
+  function LF(l, o) { if (!(this instanceof LF)) throw new TypeError("Constructor Intl.ListFormat requires 'new'"); this.__l = pick(l)[1].lng; this.__o = o || {}; }
+  LF.prototype.format = function (a) {
+    a = Array.from(a).map(String);
+    var w = this.__o.type === "disjunction" ? { en: "or", it: "o", de: "oder", fr: "ou", es: "o" } : { en: "and", it: "e", de: "und", fr: "et", es: "y" }, c = w[this.__l] || "and";
+    if (a.length < 2) return a.join("");
+    return a.slice(0, -1).join(", ") + (this.__l === "en" && a.length > 2 ? "," : "") + " " + c + " " + a[a.length - 1];
+  };
+  globalThis.Intl = { DateTimeFormat: DTF, NumberFormat: NF, PluralRules: PR, RelativeTimeFormat: RTF, Collator: COL, ListFormat: LF,
+    getCanonicalLocales: function (l) { return l === undefined ? [] : [].concat(l).map(String); },
+    supportedValuesOf: function () { return []; } };
+  DTF.supportedLocalesOf = NF.supportedLocalesOf = PR.supportedLocalesOf = RTF.supportedLocalesOf = COL.supportedLocalesOf = LF.supportedLocalesOf =
+    function (l) { return [].concat(l === undefined ? [] : l).map(String); };
+})();
+Object.seal = Object.preventExtensions = function (o) { return o; };
+Object.isSealed = function (o) { return false; };
+Object.isExtensible = function (o) { return (typeof o === "object" && o !== null) || typeof o === "function"; };

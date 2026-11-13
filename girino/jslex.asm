@@ -104,29 +104,38 @@ tpl_expr_end:
     push rsi
     push rbx
     xor ebx, ebx                ; graffe aperte dentro l'espressione
+    mov r10d, '('               ; ultimo carattere significativo (regex o divisione?)
+    jmp .l
+.sig:
+    mov r10d, eax
 .l:
     cmp rsi, rdx
     jae .no
-    mov al, [rsi]
+    movzx eax, byte [rsi]
     inc rsi
+    cmp al, ' '
+    jbe .l
     cmp al, '{'
     jne .c1
     inc ebx
-    jmp .l
+    jmp .sig
 .c1:
     cmp al, '}'
     jne .c2
     test ebx, ebx
     jz .found
     dec ebx
-    jmp .l
+    jmp .sig
 .c2:
     cmp al, '`'
     jne .c3
+    push r10
     call tpl_end                ; modello annidato
+    pop r10
     test rax, rax
     jz .no
     mov rsi, rax
+    mov r10d, ')'
     jmp .l
 .c3:
     cmp al, '"'
@@ -134,13 +143,51 @@ tpl_expr_end:
     cmp al, "'"
     je .str
     cmp al, '/'
-    jne .l
+    jne .sig
     cmp rsi, rdx
     jae .l
     cmp byte [rsi], '/'
     je .line
     cmp byte [rsi], '*'
-    jne .l
+    je .blk0
+    push rdi                    ; dopo un operatore o una parentesi aperta: regex
+    lea rdi, [rx_before]
+    mov ecx, rx_before_len
+    push rax
+    mov eax, r10d
+    repne scasb
+    pop rax
+    pop rdi
+    jne .sig                    ; divisione
+.rx:
+    xor ecx, ecx                ; dentro [ ]
+.rx1:
+    cmp rsi, rdx
+    jae .no
+    mov al, [rsi]
+    inc rsi
+    cmp al, '\'
+    jne .rx2
+    inc rsi
+    jmp .rx1
+.rx2:
+    cmp al, '['
+    jne .rx3
+    mov ecx, 1
+    jmp .rx1
+.rx3:
+    cmp al, ']'
+    jne .rx4
+    xor ecx, ecx
+    jmp .rx1
+.rx4:
+    cmp al, '/'
+    jne .rx1
+    test ecx, ecx
+    jnz .rx1
+    mov r10d, ')'
+    jmp .l
+.blk0:
     inc rsi
 .blk:                           ; /* ... */
     lea rcx, [rsi + 1]
@@ -174,6 +221,7 @@ tpl_expr_end:
 .s2:
     cmp al, cl
     jne .s1
+    mov r10d, ')'
     jmp .l
 .found:
     lea rax, [rsi - 1]
@@ -185,6 +233,11 @@ tpl_expr_end:
     pop rbx
     pop rsi
     ret
+
+section .rodata
+rx_before:  db "(,=:[!&|?{};+-*%<>~^"
+rx_before_len equ $ - rx_before
+section .text
 
 ; str_escape: rsi = inizio del testo, rdx = fine, rdi = destinazione, r8b = carattere di chiusura
 ; -> rax = byte scritti, rsi dopo la chiusura (se r8b != 0); ZF... CF = 1 se non chiusa

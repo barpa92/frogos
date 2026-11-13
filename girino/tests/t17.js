@@ -121,3 +121,29 @@ if (true) { } /x/g.exec("x") && console.log("dopo if");
 var o = { \u0061b: 1, \uFB01: 2, \u{62}c: 3 }; console.log(o.ab, o["\uFB01"], o.\u0061b, o.bc);
 var \u0275prov = 5; console.log(\u0275prov);
 })();
+// regex, divisioni e commenti dentro ${ } (github)
+(function () {
+var v = { pathname: "/a/b" }, k = 6, w = 3;
+console.log(`p=${v.pathname.replace(/^\//,"")} d=${k / 2 / 1} r=${"x".replace(/[/]/g, "")} c=${/* } */ 1} s=${"//"}`);
+})();
+// Date completo (UTC) e Intl/toLocale* (prima: new Date(stringa) = NaN, Date.UTC e Intl assenti)
+(function () {
+const D = [new Date(Date.UTC(2026, 10, 13, 15, 4, 5, 7)), new Date("2026-11-13T12:00:00Z"), new Date("2026-11-13T12:00:00+02:00"),
+  new Date("2026-11-13"), new Date(2026, 0, 31), new Date(-1), new Date("Fri, 13 Nov 2026 15:04:05 GMT"), new Date("Nov 13, 2026 10:00:00 GMT"),
+  new Date(0), new Date(1960, 1, 29, 23, 59), new Date("2026-02-30"), new Date("rana"), new Date(99, 0), new Date(8.64e15 + 1)];
+for (const d of D) console.log(d.getTime(), isNaN(d) ? "-" : d.toISOString(), d.toUTCString(), d.getDay(), d.getHours(), d.getMinutes(), JSON.stringify(d));
+const x = new Date(Date.UTC(2026, 0, 31)); x.setMonth(1); console.log(x.toISOString());
+x.setDate(0); console.log(x.toISOString()); x.setHours(25, 61, 61, 1001); console.log(x.toISOString());
+x.setFullYear(2000, 1, 29); console.log(x.toISOString(), x.getYear()); x.setTime(5); console.log(x.getTime(), x.getMilliseconds());
+console.log(Date.UTC(2026), Date.UTC(2026, 13), Date.parse("2026-11-13T12:00:00.123Z"), Date.parse("2026/11/13"), Date.parse("13 Nov 2026 10:00 +0100"));
+console.log(new Date(Date.UTC(2026, 10, 13)) - new Date(Date.UTC(2026, 10, 12)), new Date(5) < new Date(6), +new Date(42), new Date(new Date(7)).getTime());
+const y = new Date(0); y.setFullYear(50); console.log(y.toISOString(), new Date("0050-06-01T00:00:00Z").getUTCFullYear(), new Date(Date.UTC(50, 0)).getUTCFullYear(), new Date(50, 0).getFullYear());
+const d = new Date(Date.UTC(2026, 10, 13, 15, 4, 5));
+const L = ["en-US", "it-IT", "de-DE", "en-GB", "fr-FR", "es-ES"];
+for (const l of L) console.log(l, "|", d.toLocaleDateString(l), "|", d.toLocaleTimeString(l), "|", d.toLocaleString(l), "|",
+  d.toLocaleDateString(l, { year: "numeric", month: "long", day: "numeric" }), "|", d.toLocaleDateString(l, { weekday: "long", year: "numeric", month: "long", day: "numeric" }), "|",
+  d.toLocaleDateString(l, { month: "short", day: "numeric" }), "|", d.toLocaleTimeString(l, { hour: "2-digit", minute: "2-digit" }), "|",
+  (1234567.891).toLocaleString(l), "|", (1234.5).toLocaleString(l), "|", new Intl.NumberFormat(l, { style: "currency", currency: "EUR" }).format(1234.5), "|",
+  new Intl.NumberFormat(l, { style: "percent" }).format(0.256), "|", (0.5).toLocaleString(l, { minimumFractionDigits: 2 }));
+console.log(new Intl.PluralRules("en-US").select(1), new Intl.PluralRules("it").select(2), new Intl.RelativeTimeFormat("en", { numeric: "auto" }).format(-1, "day"), new Intl.RelativeTimeFormat("it").format(3, "hour"), new Intl.DateTimeFormat().resolvedOptions().timeZone);
+})();
