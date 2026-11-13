@@ -47,6 +47,7 @@ eph_next:   resq 1
 section .text
 global sys_socket, sys_bind, sys_listen, sys_accept, sys_accept4, sys_connect
 global sys_sendto, sys_recvfrom, sys_sendmsg, sys_recvmsg, sys_shutdown
+global sys_sendmmsg, sys_recvmmsg
 global sys_getsockname, sys_getpeername, sys_setsockopt, sys_getsockopt
 global sys_select, sys_pselect6
 extern is_unix, ux_connect, ux_sendto, ux_sendmsg, ux_recvmsg, ux_recvfrom
@@ -1376,6 +1377,74 @@ sock_write:
     pop r14
     pop r13
     pop r12
+    pop rbx
+    ret
+
+; sendmmsg(fd, vec, vlen, flags) e recvmmsg(fd, vec, vlen, flags, timeout):
+; un sendmsg/recvmsg per ogni struct mmsghdr (msghdr di 56 byte + msg_len,
+; 64 byte in tutto). Il resolver di glibc manda cosi' le domande A e AAAA.
+; recvmmsg: dopo il primo messaggio non aspetta piu' (timeout ignorato).
+sys_sendmmsg:
+    lea rax, [sys_sendmsg]
+    xor r8d, r8d
+    jmp mmsg_loop
+sys_recvmmsg:
+    lea rax, [sys_recvmsg]
+    mov r8d, MSG_DONTWAIT
+mmsg_loop:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 24
+    mov rbx, rax                ; gestore
+    mov [rsp + 8], r8           ; flag da aggiungere dopo il primo
+    mov r12, rdi                ; fd
+    mov r13, rsi                ; vettore
+    mov r14d, edx               ; quanti
+    cmp r14d, 1024              ; UIO_MAXIOV, come Linux
+    jbe .n_ok
+    mov r14d, 1024
+.n_ok:
+    mov r15d, ecx               ; flags (r10 all'ingresso)
+    xor ebp, ebp                ; messaggi fatti
+.next:
+    cmp ebp, r14d
+    jae .done
+    mov rdi, r12
+    mov esi, ebp
+    shl rsi, 6
+    add rsi, r13
+    mov edx, r15d
+    call rbx
+    test rax, rax
+    js .err
+    mov [rsp], eax
+    mov edi, ebp
+    shl rdi, 6
+    lea rdi, [r13 + rdi + 56]   ; msg_len
+    mov rsi, rsp
+    mov edx, 4
+    call copy_to_user
+    test rax, rax
+    jnz .err
+    inc ebp
+    or r15d, [rsp + 8]
+    jmp .next
+.err:
+    test ebp, ebp               ; errore dopo almeno un messaggio: si conta
+    jz .out
+.done:
+    mov eax, ebp
+.out:
+    add rsp, 24
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
     pop rbx
     ret
 

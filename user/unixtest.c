@@ -13,6 +13,8 @@
 #include <sys/un.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 
 static int sendfd(int s, int fd, const char *text) {
     struct iovec iov = { (void *)text, strlen(text) };
@@ -164,6 +166,39 @@ int main(void) {
     long got = 0;
     while ((n = read(sv[1], big, sizeof big)) > 0) got += n;
     printf("riletti tutti: %d, poll scrittura: %d\n", got == tot, poll(&pw, 1, 0));
+
+    // 6. piu' messaggi in una chiamata (sendmmsg/recvmmsg), come il resolver di glibc
+    for (int fam = 0; fam < 2; fam++) {
+        int x, y;
+        if (fam == 0) {
+            socketpair(AF_UNIX, SOCK_DGRAM, 0, sv); x = sv[0]; y = sv[1];
+        } else {
+            struct sockaddr_in ia = { AF_INET, 0, { htonl(INADDR_LOOPBACK) } };
+            socklen_t il = sizeof ia;
+            y = socket(AF_INET, SOCK_DGRAM, 0);
+            bind(y, (struct sockaddr *)&ia, sizeof ia);
+            getsockname(y, (struct sockaddr *)&ia, &il);
+            x = socket(AF_INET, SOCK_DGRAM, 0);
+            connect(x, (struct sockaddr *)&ia, sizeof ia);
+        }
+        struct iovec io[3] = { { "domanda A", 9 }, { "domanda AAAA", 12 }, { "terza", 5 } };
+        struct mmsghdr mm[3] = { 0 };
+        for (int i = 0; i < 3; i++) { mm[i].msg_hdr.msg_iov = &io[i]; mm[i].msg_hdr.msg_iovlen = 1; }
+        r = sendmmsg(x, mm, 2, MSG_NOSIGNAL);
+        printf("%s sendmmsg %d: lunghezze %u %u\n", fam ? "udp" : "unix", r, mm[0].msg_len, mm[1].msg_len);
+        char rb[3][32];
+        struct iovec ri[3];
+        struct mmsghdr rm[3] = { 0 };
+        for (int i = 0; i < 3; i++) {
+            ri[i].iov_base = rb[i]; ri[i].iov_len = sizeof rb[i];
+            rm[i].msg_hdr.msg_iov = &ri[i]; rm[i].msg_hdr.msg_iovlen = 1;
+        }
+        r = recvmmsg(y, rm, 3, MSG_WAITFORONE, 0);
+        printf("recvmmsg %d: %.*s / %.*s\n", r, (int)rm[0].msg_len, rb[0], (int)rm[1].msg_len, rb[1]);
+        r = sendmmsg(x, mm, 0, 0);
+        printf("sendmmsg di nessun messaggio: %d\n", r);
+        close(x); close(y);
+    }
     puts("UNIX OK");
     return 0;
 }

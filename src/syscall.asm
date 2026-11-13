@@ -28,6 +28,7 @@ PTE_LAZY    equ 1 << 10         ; pagina di mmap non ancora toccata (vedi lazy_f
 PTE_SHARED  equ 1 << 11         ; pagina di memoria condivisa: mai copy-on-write
 MAP_SHARED  equ 1
 extern sys_socket, sys_connect, sys_accept, sys_accept4, sys_sendto, sys_recvfrom
+extern sys_sendmmsg, sys_recvmmsg
 extern sys_sendmsg, sys_recvmsg, sys_shutdown, sys_bind, sys_listen, sys_getsockname
 extern sys_getpeername, sys_setsockopt, sys_getsockopt, sys_select, sys_pselect6
 extern sys_sync, sys_mount, sys_umount2, sys_statfs, sys_fstatfs, ext2_shutdown
@@ -128,6 +129,8 @@ sys_list:
     dq 45, sys_recvfrom
     dq 46, sys_sendmsg
     dq 47, sys_recvmsg
+    dq 307, sys_sendmmsg
+    dq 299, sys_recvmmsg
     dq 48, sys_shutdown
     dq 49, sys_bind
     dq 50, sys_listen
