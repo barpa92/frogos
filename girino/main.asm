@@ -6,7 +6,7 @@ bits 64
 %include "g.inc"
 
 extern rt_init, read_file, html_parse, out_str, out_cstr, out_char, out_num, out_flush, fatal
-extern str_eq_c, cstr_len, parse_uint, css_collect, page_layout, page_h, page_bg
+extern gui_main, str_eq_c, cstr_len, parse_uint, css_collect, page_layout, page_h, page_bg
 
 section .rodata
 m_usage:    db "uso: girino --tree FILE | --dump FILE [larghezza]", 0
@@ -27,6 +27,12 @@ _start:
     mov r12, [rsp]              ; argc
     lea r13, [rsp + 8]          ; argv
     call rt_init
+    xor edi, edi                ; senza argomenti: la finestra, pagina iniziale
+    cmp r12, 1
+    je .gui
+    mov rdi, [r13 + 8]
+    cmp word [rdi], '--'
+    jne .gui                    ; un indirizzo: la finestra su quella pagina
     cmp r12, 3
     jb .usage
     mov rdi, [r13 + 8]
@@ -101,6 +107,10 @@ _start:
 .noopen:
     mov rsi, m_open
     call fatal
+
+.gui:
+    lea rsi, [r13 + r12*8 + 8]
+    jmp gui_main
 
 ; out_hex: eax -> #rrggbb
 out_hex:

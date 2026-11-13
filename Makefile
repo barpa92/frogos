@@ -10,7 +10,7 @@ USER_C   = $(wildcard user/*.c)
 USER_ASM = $(wildcard user/*.asm)
 PROGS    = $(patsubst user/%.c,build/rootfs/bin/%,$(USER_C)) \
            $(patsubst user/%.asm,build/rootfs/bin/%,$(USER_ASM)) \
-           build/rootfs/bin/ciao-pie
+           build/rootfs/bin/ciao-pie build/rootfs/bin/girino
 INITRD   = build/initramfs.cpio
 # BusyBox statico (vedi README): se c'e', diventa /bin/sh e tutti i comandi Unix
 BUSYBOX ?= $(HOME)/tools/busybox/busybox
@@ -73,6 +73,14 @@ build/rootfs/bin/%: user/%.asm
 	@mkdir -p $(dir $@) build/user
 	$(ASM) -f elf64 $< -o build/user/$*.o
 	$(LD) -o $@ build/user/$*.o
+
+# Girino, il browser: tutto in assembly, senza libreria C (sorgenti in girino/)
+GIRINO_SRC = $(wildcard girino/*.asm girino/*.inc)
+build/rootfs/bin/girino: $(GIRINO_SRC)
+	@mkdir -p $(dir $@) build/girino
+	cd girino && for f in rt html css layout net ui main; do $(ASM) -f elf64 -o ../build/girino/$$f.o $$f.asm || exit 1; done
+	$(LD) -o $@ $(addprefix build/girino/,rt.o html.o css.o layout.o net.o ui.o main.o)
+	strip $@
 
 # Albero dell'initramfs: programmi compilati + file fissi da rootfs/ + link
 ROOTFS_FILES = $(shell find rootfs -type f)
