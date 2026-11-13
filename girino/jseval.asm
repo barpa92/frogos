@@ -984,6 +984,7 @@ safe_result: resq 1
 script_src: resq 1
 script_len: resq 1
 arguments_kw: resq 1
+jump_label: resq 1
 parent_kw:  resq 1
 class_kw:   resq 1
 cs_kw:      resq 1
@@ -3227,7 +3228,7 @@ exec:                           ; rdi = nodo, rsi = ambiente -> eax = esito
     mov r12, rsi
     mov eax, [rbx]
     sub eax, S_EXPR
-    cmp eax, S_CASE - S_EXPR
+    cmp eax, S_LABEL - S_EXPR
     ja ev_bad
     lea rcx, [rel ex_tab]
     jmp [rcx + rax*8]
@@ -3321,12 +3322,23 @@ ex_if:
     call exec
     jmp ex_ret
 
-; dopo il corpo di un ciclo: eax = esito -> CF=1 se si deve uscire dal ciclo con eax
-%macro LOOP_STATUS 1
+; dopo il corpo di un ciclo: eax = esito. Esce a %1 se il ciclo finisce (break), a %2 se
+; l'esito va propagato (return, o break/continue con l'etichetta di un ciclo piu' esterno).
+%macro LOOPCTL 2
     cmp eax, X_BREAK
-    je %1_brk
+    jb %%n
     cmp eax, X_RETURN
-    je ex_ret
+    je %2
+    mov rcx, [jump_label]
+    test rcx, rcx
+    jz %%own
+    cmp rcx, [rbx + JN_NAME]
+    jne %2
+    mov qword [jump_label], 0
+%%own:
+    cmp eax, X_BREAK
+    je %1
+%%n:
 %endmacro
 
 ex_while:
@@ -3341,10 +3353,7 @@ ex_while:
     mov rdi, [rbx + JN_B]
     mov rsi, r12
     call exec
-    cmp eax, X_BREAK
-    je ex_zero
-    cmp eax, X_RETURN
-    je ex_ret
+    LOOPCTL ex_zero, ex_ret
     jmp .l
 
 ex_dowhile:
@@ -3352,10 +3361,7 @@ ex_dowhile:
     mov rdi, [rbx + JN_B]
     mov rsi, r12
     call exec
-    cmp eax, X_BREAK
-    je ex_zero
-    cmp eax, X_RETURN
-    je ex_ret
+    LOOPCTL ex_zero, ex_ret
     mov rdi, [rbx + JN_A]
     mov rsi, r12
     call eval
@@ -3393,10 +3399,7 @@ ex_for:
     mov rdi, [rbx + JN_D]
     mov rsi, r13
     call exec
-    cmp eax, X_BREAK
-    je .zero
-    cmp eax, X_RETURN
-    je .out
+    LOOPCTL .zero, .out
     mov eax, [rbx + JN_FLAGS]
     and eax, JF_LET | JF_CLOSURE
     cmp eax, JF_LET | JF_CLOSURE
@@ -3478,10 +3481,7 @@ ex_forin:
     call scope_free
     pop rax
 .nofree:
-    cmp eax, X_BREAK
-    je .zero
-    cmp eax, X_RETURN
-    je .out
+    LOOPCTL .zero, .out
     jmp .l
 .zero:
     xor eax, eax
@@ -3504,10 +3504,27 @@ ex_return:
     mov eax, X_RETURN
     jmp ex_ret
 ex_break:
+    mov rax, [rbx + JN_A]
+    mov [jump_label], rax
     mov eax, X_BREAK
     jmp ex_ret
 ex_continue:
+    mov rax, [rbx + JN_A]
+    mov [jump_label], rax
     mov eax, X_CONTINUE
+    jmp ex_ret
+
+ex_label:
+    mov rdi, [rbx + JN_B]
+    mov rsi, r12
+    call exec
+    cmp eax, X_BREAK
+    jne ex_ret
+    mov rcx, [jump_label]
+    cmp rcx, [rbx + JN_A]
+    jne ex_ret
+    mov qword [jump_label], 0
+    xor eax, eax
     jmp ex_ret
 
 ex_block:
@@ -3663,6 +3680,8 @@ ex_switch:
 .stop:
     cmp eax, X_BREAK
     jne .out
+    cmp qword [jump_label], 0
+    jne .out
 .zero:
     xor eax, eax
 .out:
@@ -3684,4 +3703,4 @@ ev_tab:
 ex_tab:
     dq ex_expr, ex_var, ex_if, ex_for, ex_forin, ex_while, ex_dowhile, ex_return
     dq ex_break, ex_continue, ex_block, ex_zero, ex_try, ex_throw, ex_switch, ex_zero
-    dq ev_bad, ev_bad
+    dq ev_bad, ev_bad, ex_label

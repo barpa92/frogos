@@ -10,6 +10,7 @@ bits 64
 %include "js.inc"
 
 extern palloc, str_new, str_from_c, str_concat, intern_c, obj_new, arr_new, arr_push
+extern def_accessor
 extern obj_find, obj_put, obj_get, native_new, key_from_value, to_string, to_number, to_bool
 extern global_obj, proto_object, proto_function, proto_array, proto_string, proto_number
 extern proto_boolean, proto_error, k_length, k_prototype, k_constructor, k_name, k_message
@@ -678,6 +679,22 @@ nat_keys:
     or rax, rcx
     pop rbx
     ret
+nat_defacc:                     ; __defacc(o, k, fn, tipo): tipo 1 = getter, 2 = setter
+    push rbx
+    mov rbx, rsi
+    mov rdi, [rbx + 8]
+    call key_from_value
+    mov rsi, rax
+    mov rdi, PTR_MASK
+    and rdi, [rbx]
+    mov rdx, [rbx + 16]
+    mov rax, [rbx + 24]
+    movq xmm0, rax
+    cvttsd2si ecx, xmm0
+    call def_accessor
+    mov rax, V_UNDEF
+    pop rbx
+    ret
 nat_hasown:                     ; __hasOwn(o, k)
     push rbx
     push r12
@@ -1113,6 +1130,7 @@ js_lib_init:
     DEF [global_obj], "__lower", nat_lower
     DEF [global_obj], "__keys", nat_keys
     DEF [global_obj], "__hasOwn", nat_hasown
+    DEF [global_obj], "__defacc", nat_defacc
     DEF [global_obj], "__getProto", nat_getproto
     DEF [global_obj], "__setProto", nat_setproto
     DEF [global_obj], "__create", nat_create

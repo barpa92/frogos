@@ -23,7 +23,12 @@ Object.freeze = function (o) { return o; };
 Object.isFrozen = function (o) { return false; };
 Object.getOwnPropertyNames = function (o) { return __keys(o); };
 Object.fromEntries = function (a) { var o = {}, i; for (i = 0; i < a.length; i++) o[a[i][0]] = a[i][1]; return o; };
-Object.defineProperty = function (o, k, d) { o[k] = d.value; return o; };
+Object.defineProperty = function (o, k, d) {
+  if (d.get) __defacc(o, k, d.get, 1);
+  if (d.set) __defacc(o, k, d.set, 2);
+  if (!d.get && !d.set) o[k] = d.value;
+  return o;
+};
 Object.prototype.hasOwnProperty = function (k) { return __hasOwn(this, k); };
 Object.prototype.isPrototypeOf = function (o) {
   var p = __getProto(o);

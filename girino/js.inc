@@ -117,7 +117,8 @@ S_SWITCH    equ 54
 S_EMPTY     equ 55
 S_DECL      equ 56              ; dichiarazione: nome (a), inizializzazione (b)
 S_CASE      equ 57
-J_TYPES     equ 58
+S_LABEL     equ 58              ; nome (a), istruzione (b)
+J_TYPES     equ 59
 
 ; operatori (codici dei "punteggiatori")
 P_EQ3       equ 128

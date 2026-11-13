@@ -315,16 +315,23 @@ parse_statement:
     mov edi, S_CONTINUE
 .jump:
     push rdi
+    push qword 0
     call next_token
-    cmp dword [tok_type], TK_IDENT      ; etichette: ignorate
+    cmp dword [tok_type], TK_IDENT      ; break/continue con etichetta
     jne .j1
     cmp dword [tok_nl], 0
     jne .j1
+    mov rax, [tok_val]
+    mov [rsp], rax
     call next_token
 .j1:
     call consume_semi
-    pop rdi
-    jmp node_new
+    mov rdi, [rsp + 8]
+    call node_new
+    pop rcx
+    mov [rax + JN_A], rcx
+    add rsp, 8
+    ret
 
 
 parse_expr_stmt:
@@ -334,6 +341,34 @@ parse_expr_stmt:
     mov rbx, rax
     call parse_expression
     mov [rbx + JN_A], rax
+    cmp dword [rax], E_IDENT
+    jne .nolabel
+    IFNP ':', .nolabel
+    call next_token             ; etichetta:  istruzione
+    mov rcx, [rbx + JN_A]
+    mov rcx, [rcx + JN_A]
+    mov dword [rbx], S_LABEL
+    mov [rbx + JN_A], rcx
+    push rcx
+    call parse_statement
+    pop rcx
+    mov [rbx + JN_B], rax
+    mov edx, [rax]
+    cmp edx, S_FOR
+    je .lp
+    cmp edx, S_FORIN
+    je .lp
+    cmp edx, S_WHILE
+    je .lp
+    cmp edx, S_DOWHILE
+    jne .lend
+.lp:
+    mov [rax + JN_NAME], rcx
+.lend:
+    mov rax, rbx
+    pop rbx
+    ret
+.nolabel:
     call consume_semi
     mov rax, rbx
     pop rbx
