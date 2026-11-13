@@ -3,7 +3,7 @@
 ;   hmac: input = 1 byte lunghezza chiave | chiave | messaggio
 bits 64
 default rel
-extern sha256, hmac_sha256, x25519, aead_seal, aead_open
+extern sha256_init, sha256_update, sha256_final, sha256, hmac_sha256, x25519, aead_seal, aead_open
 section .bss
 buf: resb 1<<20
 out: resb 256
@@ -39,6 +39,8 @@ _start:
     je .aead
     cmp al, 'd'
     je .aead
+    cmp al, 'i'                 ; i: 1 byte = dimensione dei pezzi, poi i dati: SHA-256 a pezzi
+    je .inc
     cmp al, 's'
     jne .hmac
     lea rdi, [buf]
@@ -85,6 +87,34 @@ _start:
     xor edi, edi
     mov eax, 60
     syscall
+.inc:
+    sub rsp, 112
+    mov rdi, rsp
+    call sha256_init
+    movzx r13d, byte [buf]
+    lea r14, [buf + 1]
+    lea r15, [r12 - 1]
+.ic:
+    test r15, r15
+    jz .id
+    mov rdx, r13
+    cmp rdx, r15
+    cmova rdx, r15
+    mov rdi, rsp
+    mov rsi, r14
+    push rdx
+    call sha256_update
+    pop rdx
+    add r14, rdx
+    sub r15, rdx
+    jmp .ic
+.id:
+    mov rdi, rsp
+    lea rsi, [out]
+    call sha256_final
+    add rsp, 112
+    mov edx, 32
+    jmp .w
 .hmac:
     movzx esi, byte [buf]
     lea rdi, [buf + 1]

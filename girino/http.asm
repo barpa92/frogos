@@ -18,6 +18,7 @@ global net_msg, final_url
 net_msg:    resq 1
 final_url:  resq 1
 http_url:   resb 2048
+use_tls:    resd 1
 tmp_url2:   resb 2048
 host_buf:   resb 256
 path_buf:   resb 2048
@@ -28,7 +29,8 @@ dns_ip:     resd 1
 port:       resd 1
 
 section .rodata
-m_https:    db "HTTPS non e' ancora supportato da Girino (c'e' solo HTTP).", 0
+m_tls:      db "Connessione sicura (TLS) non riuscita.", 0
+m_tlsun:    db "Il server usa una cifratura che Girino non supporta ancora.", 0
 m_dns:      db "Non riesco a trovare il server: nome non risolto.", 0
 m_conn:     db "Connessione rifiutata o server irraggiungibile.", 0
 m_time:     db "Il server non risponde (tempo scaduto).", 0
@@ -51,6 +53,7 @@ k_chunked:  db "chunked", 0
 
 section .text
 global http_fetch
+extern tls_connect, tls_send, tls_recv
 
 ; --- piccoli attrezzi -------------------------------------------------------------------
 ; parse_ip: rsi = testo, rdx = fine -> eax = indirizzo (come va in rete), CF se non e' a.b.c.d
@@ -534,25 +537,30 @@ http_fetch:
     call copy_cstr
     mov r15d, 6                 ; reindirizzamenti ancora permessi
 .again:
+    mov dword [use_tls], 0
     lea rdi, [http_url]
     mov rsi, s_https
     mov ecx, 8
     call .prefix
     test eax, eax
     jz .plain
-    mov qword [net_msg], m_https
-    jmp .fail
+    mov dword [use_tls], 1
+    mov dword [port], 443
+    lea rsi, [http_url + 8]
+    jmp .parse
 .plain:
     lea rdi, [http_url]
     mov rsi, s_http
     mov ecx, 7
     call .prefix
     test eax, eax
-    jnz .parse
+    jnz .parse1
     mov qword [net_msg], m_big
     jmp .fail
-.parse:
+.parse1:
+    mov dword [port], 80
     lea rsi, [http_url + 7]
+.parse:
     lea rdi, [host_buf]
     xor ecx, ecx
 .h:
@@ -581,7 +589,6 @@ http_fetch:
     mov byte [rdi], 0
     test ecx, ecx
     jz .bigname
-    mov dword [port], 80
     cmp byte [rsi], ':'
     jne .path
     inc rsi
@@ -652,6 +659,24 @@ http_fetch:
     mov qword [net_msg], m_conn
     jmp .closefail
 .connected:
+    cmp dword [use_tls], 0
+    je .req
+    mov edi, ebx
+    lea rsi, [host_buf]
+    call tls_connect
+    test eax, eax
+    jz .req
+    mov qword [net_msg], m_tls
+    cmp eax, -2
+    jne .t1
+    mov qword [net_msg], m_time
+.t1:
+    cmp eax, -7
+    jne .t2
+    mov qword [net_msg], m_tlsun
+.t2:
+    jmp .closefail
+.req:
     ; richiesta
     lea rdi, [req_buf]
     mov rsi, r_get
@@ -662,7 +687,12 @@ http_fetch:
     call copy_cstr
     lea rsi, [host_buf]
     call copy_cstr
-    cmp dword [port], 80
+    mov eax, 80
+    cmp dword [use_tls], 0
+    je .dp
+    mov eax, 443
+.dp:
+    cmp [port], eax
     je .nop
     mov byte [rdi], ':'
     inc rdi
@@ -674,6 +704,16 @@ http_fetch:
     lea rsi, [req_buf]
     mov rdx, rdi
     sub rdx, rsi
+    cmp dword [use_tls], 0
+    je .plainsend
+    mov rdi, rsi
+    mov rsi, rdx
+    call tls_send
+    test eax, eax
+    jns .sent
+    mov qword [net_msg], m_conn
+    jmp .closefail
+.plainsend:
     mov edi, ebx
     SYS 1
     test rax, rax
@@ -685,6 +725,28 @@ http_fetch:
     call palloc
     mov r12, rax                ; buffer
     xor r13d, r13d              ; byte ricevuti
+    cmp dword [use_tls], 0
+    je .recv
+.trecv:                         ; ricezione cifrata: tls_recv fa da se' l'attesa
+    lea rdi, [r12 + r13]
+    mov esi, RMAX - 1
+    sub esi, r13d
+    jz .done
+    call tls_recv
+    test eax, eax
+    jg .tgot
+    jz .done
+    test r13, r13               ; errore: va bene se qualcosa e' gia' arrivato
+    jnz .done
+    mov qword [net_msg], m_tls
+    cmp eax, -2
+    jne .te
+    mov qword [net_msg], m_time
+.te:
+    jmp .closefail
+.tgot:
+    add r13, rax
+    jmp .trecv
 .recv:
     mov edi, ebx
     mov esi, TIMEOUT

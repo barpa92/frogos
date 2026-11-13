@@ -13,6 +13,7 @@ section .rodata
 m_usage:    db "uso: girino --tree FILE | --dump FILE [larghezza] | --js FILE", 0
 o_dump:     db "--dump", 0
 o_js:       db "--js", 0
+o_get:      db "--get", 0
 o_run:      db "--run", 0
 s_page:     db "pagina altezza=", 0
 s_bg:       db " sfondo=", 0
@@ -25,6 +26,7 @@ o_tree:     db "--tree", 0
 s_text:     db "#text ", 0
 
 section .text
+extern net_msg, fetch
 global _start
 _start:
     mov r12, [rsp]              ; argc
@@ -46,6 +48,14 @@ _start:
     call str_eq_c
     test eax, eax
     jnz .js
+    mov rdi, [r13 + 8]
+    call cstr_len
+    mov rdx, rax
+    mov rdi, [r13 + 8]
+    mov rsi, o_get
+    call str_eq_c
+    test eax, eax
+    jnz .get
     mov rdi, [r13 + 8]
     call cstr_len
     mov rdx, rax
@@ -73,6 +83,30 @@ _start:
     jz .usage
     mov r14d, 2
 .mode:
+    jmp .mode2
+.get:                           ; --get URL: scarica la pagina e ne scrive il contenuto
+    mov rdi, [r13 + 16]
+    call fetch
+    test rax, rax
+    jz .getfail
+    mov rsi, rax
+    mov edi, 1
+    SYS 1
+    xor edi, edi
+    SYS 60
+.getfail:
+    mov rdi, [net_msg]
+    test rdi, rdi
+    jz .gf2
+    mov rsi, rdi
+    call cstr_len
+    mov rdx, rax
+    mov edi, 2
+    SYS 1
+.gf2:
+    mov edi, 1
+    SYS 60
+.mode2:
     mov rdi, [r13 + 16]
     call read_file
     test rax, rax
