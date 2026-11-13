@@ -358,6 +358,18 @@ nat_pow:
     pop r12
     pop rbx
     ret
+nat_rand32:                     ; __rand32() -> intero casuale a 32 bit dal kernel (getrandom)
+    sub rsp, 8
+    mov dword [rsp], 0
+    mov rdi, rsp
+    mov esi, 4
+    xor edx, edx
+    SYS 318
+    mov eax, [rsp]
+    add rsp, 8
+    cvtsi2sd xmm0, rax
+    movq rax, xmm0
+    ret
 nat_random:
     mov rax, [rnd_state]
     test rax, rax
@@ -706,6 +718,64 @@ nat_keys:
     or rax, rcx
     pop rbx
     ret
+nat_getacc:                     ; __getacc(o, k): propria, senza chiamare il getter ->
+    push rbx                    ; [get, set] accessorio, [valore] dato, undefined se manca
+    push r12
+    push r13
+    mov rbx, rsi
+    cmp rdx, 2
+    jb .none
+    mov rax, [rbx]
+    shr rax, 48
+    cmp eax, 0xFFFB             ; solo oggetti
+    jne .none
+    mov rdi, [rbx + 8]
+    call key_from_value
+    mov rsi, rax
+    mov rdi, PTR_MASK
+    and rdi, [rbx]
+    call obj_find
+    test rax, rax
+    jz .none
+    mov r12, [rax + 8]          ; il valore grezzo
+    xor edi, edi
+    call arr_new
+    mov r13, rax
+    mov rax, r12
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .data
+    mov rax, PTR_MASK
+    and rax, r12
+    cmp dword [rax + O_CLASS], C_ACCESSOR
+    jne .data
+    push rax
+    mov rdi, r13
+    mov rsi, [rax + O_X]
+    call arr_push
+    pop rax
+    mov rdi, r13
+    mov rsi, [rax + O_Y]
+    call arr_push
+    jmp .ret
+.data:
+    mov rdi, r13
+    mov rsi, r12
+    call arr_push
+.ret:
+    mov rax, OBJ_TAG
+    or rax, r13
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.none:
+    mov rax, V_UNDEF
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 nat_defacc:                     ; __defacc(o, k, fn, tipo): tipo 1 = getter, 2 = setter
     push rbx
     mov rbx, rsi
@@ -1875,6 +1945,8 @@ js_lib_init:
     DEF [global_obj], "__jsonParse", nat_jsonparse
     DEF [global_obj], "__jsonQuote", nat_jsonquote
     DEF [global_obj], "__defacc", nat_defacc
+    DEF [global_obj], "__getacc", nat_getacc
+    DEF [global_obj], "__rand32", nat_rand32
     DEF [global_obj], "__getProto", nat_getproto
     DEF [global_obj], "__setProto", nat_setproto
     DEF [global_obj], "__create", nat_create

@@ -30,7 +30,7 @@ m_badchar:  db "carattere inatteso", 0
 m_badnum:   db "numero non valido", 0
 
 section .text
-global next_token, lex_set, str_escape
+global next_token, lex_set, str_escape, tpl_expr_end
 
 ; lex_set: rdi = inizio, rsi = byte -> prepara la lettura del primo token
 lex_set:
@@ -64,6 +64,126 @@ ident_char:
     ret
 .n:
     xor eax, eax                ; ZF = 1
+    ret
+
+; tpl_end: rsi = dopo la ` di apertura, rdx = fine -> rax = dopo la ` di chiusura (0 = non chiuso).
+; Le ${ } possono contenere stringhe, commenti e altri modelli (styled-components, lit...).
+tpl_end:
+    cmp rsi, rdx
+    jae .no
+    mov al, [rsi]
+    inc rsi
+    cmp al, '\'
+    jne .a
+    inc rsi
+    jmp tpl_end
+.a:
+    cmp al, '`'
+    je .yes
+    cmp al, '$'
+    jne tpl_end
+    cmp rsi, rdx
+    jae tpl_end
+    cmp byte [rsi], '{'
+    jne tpl_end
+    inc rsi
+    call tpl_expr_end
+    test rax, rax
+    jz .no
+    lea rsi, [rax + 1]
+    jmp tpl_end
+.yes:
+    mov rax, rsi
+    ret
+.no:
+    xor eax, eax
+    ret
+
+; tpl_expr_end: rsi = dopo "${", rdx = fine -> rax = la } gemella (0 = non chiusa); rsi resta
+tpl_expr_end:
+    push rsi
+    push rbx
+    xor ebx, ebx                ; graffe aperte dentro l'espressione
+.l:
+    cmp rsi, rdx
+    jae .no
+    mov al, [rsi]
+    inc rsi
+    cmp al, '{'
+    jne .c1
+    inc ebx
+    jmp .l
+.c1:
+    cmp al, '}'
+    jne .c2
+    test ebx, ebx
+    jz .found
+    dec ebx
+    jmp .l
+.c2:
+    cmp al, '`'
+    jne .c3
+    call tpl_end                ; modello annidato
+    test rax, rax
+    jz .no
+    mov rsi, rax
+    jmp .l
+.c3:
+    cmp al, '"'
+    je .str
+    cmp al, "'"
+    je .str
+    cmp al, '/'
+    jne .l
+    cmp rsi, rdx
+    jae .l
+    cmp byte [rsi], '/'
+    je .line
+    cmp byte [rsi], '*'
+    jne .l
+    inc rsi
+.blk:                           ; /* ... */
+    lea rcx, [rsi + 1]
+    cmp rcx, rdx
+    jae .no
+    cmp word [rsi], '*/'
+    je .blke
+    inc rsi
+    jmp .blk
+.blke:
+    add rsi, 2
+    jmp .l
+.line:                          ; // ... fine riga
+    cmp rsi, rdx
+    jae .no
+    cmp byte [rsi], 10
+    je .l
+    inc rsi
+    jmp .line
+.str:
+    mov cl, al
+.s1:
+    cmp rsi, rdx
+    jae .no
+    mov al, [rsi]
+    inc rsi
+    cmp al, '\'
+    jne .s2
+    inc rsi
+    jmp .s1
+.s2:
+    cmp al, cl
+    jne .s1
+    jmp .l
+.found:
+    lea rax, [rsi - 1]
+    pop rbx
+    pop rsi
+    ret
+.no:
+    xor eax, eax
+    pop rbx
+    pop rsi
     ret
 
 ; str_escape: rsi = inizio del testo, rdx = fine, rdi = destinazione, r8b = carattere di chiusura
@@ -669,65 +789,22 @@ next_token:
 .template:
     inc rsi
     mov [tok_val], rsi          ; inizio del contenuto grezzo
-    xor ecx, ecx                ; profondita' delle ${ }
-.tl:
-    cmp rsi, rdx
-    jae .unterm
-    mov al, [rsi]
-    inc rsi
-    cmp al, '\'
-    jne .t1
-    inc rsi
-    jmp .tl
-.t1:
-    cmp al, 10
-    jne .t2
+    push rsi
+    call tpl_end                ; anche ${ } con stringhe e modelli annidati
+    pop rsi
+    test rax, rax
+    jz .unterm
+.tlines:                        ; le righe del modello
+    cmp rsi, rax
+    jae .tlok
+    cmp byte [rsi], 10
+    jne .tln
     inc qword [lx_line]
-.t2:
-    test ecx, ecx
-    jnz .tin
-    cmp al, '`'
-    je .tend
-    cmp al, '$'
-    jne .tl
-    cmp rsi, rdx
-    jae .tl
-    cmp byte [rsi], '{'
-    jne .tl
+.tln:
     inc rsi
-    mov ecx, 1
-    jmp .tl
-.tin:
-    cmp al, '{'
-    jne .t3
-    inc ecx
-    jmp .tl
-.t3:
-    cmp al, '}'
-    jne .t4
-    dec ecx
-    jmp .tl
-.t4:
-    cmp al, '"'
-    je .tq
-    cmp al, "'"
-    je .tq
-    jmp .tl
-.tq:                            ; una stringa dentro ${ }
-    mov r8b, al
-.tq1:
-    cmp rsi, rdx
-    jae .unterm
-    mov al, [rsi]
-    inc rsi
-    cmp al, '\'
-    jne .tq2
-    inc rsi
-    jmp .tq1
-.tq2:
-    cmp al, r8b
-    jne .tq1
-    jmp .tl
+    jmp .tlines
+.tlok:
+    mov rsi, rax
 .tend:
     mov [lx_pos], rsi
     lea rax, [rsi - 1]
@@ -802,7 +879,25 @@ next_token:
     mov r11d, P_NE2
     jmp .pdone
 .q2:
+    cmp al, '>'                 ; >>>=
+    jne .q3
+    cmp cl, '>'
+    jne .q3
+    cmp r8b, '>'
+    jne .q3
+    lea r9, [rsi + 3]
+    cmp r9, rdx
+    jae .q3
+    cmp byte [rsi + 3], '='
+    jne .q3
+    mov r10d, 4
+    mov r11d, P_USHREQ
+    jmp .pdone
+.q3:
     P3 '.', '.', '.', P_ELLIPSIS
+    P3 '<', '<', '=', P_SHLEQ
+    P3 '>', '>', '=', P_SHREQ
+    P3 '*', '*', '=', P_POWEQ
     P3 '>', '>', '>', P_USHR
     P3 '&', '&', '=', P_ANDANDEQ
     P3 '|', '|', '=', P_OROREQ

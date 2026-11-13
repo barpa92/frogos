@@ -158,6 +158,10 @@ P_QDOT      equ 153             ; ?.
 P_ANDANDEQ  equ 154
 P_OROREQ    equ 155
 P_NULLEQ    equ 156
+P_SHLEQ     equ 157             ; <<=
+P_SHREQ     equ 158             ; >>=
+P_USHREQ    equ 159             ; >>>=
+P_POWEQ     equ 170             ; **=
 
 ; token
 TK_EOF      equ 0

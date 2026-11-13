@@ -732,3 +732,35 @@ function __keyEvent(code, cp, mods, type) {
   if (__focus && !ev.ctrlKey && !ev.altKey) return __editKey(__focus, key, ev);
   return false;
 }
+// ---- finestra e costruttori del DOM (prima mancavano: "self is not defined", instanceof HTMLElement...) ----
+var self = window, top = window, parent = window, frames = window;
+function Node() { throw new TypeError("Illegal constructor"); }
+Node.prototype = __EP;
+Node.ELEMENT_NODE = 1; Node.ATTRIBUTE_NODE = 2; Node.TEXT_NODE = 3; Node.COMMENT_NODE = 8;
+Node.DOCUMENT_NODE = 9; Node.DOCUMENT_FRAGMENT_NODE = 11;
+var Element = Node, HTMLElement = Node, HTMLDivElement = Node, HTMLAnchorElement = Node, HTMLImageElement = Node,
+    HTMLInputElement = Node, HTMLFormElement = Node, HTMLScriptElement = Node, SVGElement = Node, Text = Node,
+    DocumentFragment = Node, EventTarget = Node;
+function Image(w, h) {
+  var i = document.createElement('img');
+  if (w !== undefined) i.setAttribute('width', String(w));
+  if (h !== undefined) i.setAttribute('height', String(h));
+  return i;
+}
+__EP.toggleAttribute = function (n, force) {
+  var has = this.hasAttribute(n);
+  if (force === undefined) force = !has;
+  if (force && !has) this.setAttribute(n, '');
+  else if (!force && has) this.removeAttribute(n);
+  return !!force;
+};
+Event.prototype.initEvent = function (type, bubbles, cancelable) { this.type = type; this.bubbles = !!bubbles; this.cancelable = !!cancelable; };
+Event.prototype.initCustomEvent = function (type, bubbles, cancelable, detail) { this.initEvent(type, bubbles, cancelable); this.detail = detail; };
+document.createEvent = function () { return new Event(''); };
+var customElements = {
+  __d: {},
+  define: function (n, c) { this.__d[n] = c; },
+  get: function (n) { return this.__d[n]; },
+  whenDefined: function (n) { return Promise.resolve(this.__d[n]); },
+  upgrade: function () {}
+};

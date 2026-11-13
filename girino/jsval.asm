@@ -10,6 +10,7 @@ bits 64
 %include "js.inc"
 
 extern fn_prototype
+extern global_scope, scope_find_local
 extern u16_len, str_slice_u, concat_needs_merge, concat_merge, galloc_str, galloc, palloc, call_function, throw_type, throw_type_key, to_str_hook_native
 
 INTERN_BITS equ 16
@@ -831,6 +832,23 @@ get_member:
     test rax, rax
     jnz .ret
 .plain:
+    cmp rdi, [global_obj]       ; window.x: le variabili globali (var,
+    jne .plain2                 ; function, librerie) sono sue proprieta'
+    push rdi
+    push rsi
+    mov rdi, [global_scope]
+    test rdi, rdi
+    jz .gno
+    call scope_find_local
+    test rax, rax
+    jz .gno
+    mov rax, [rax + 8]
+    add rsp, 16
+    ret
+.gno:
+    pop rsi
+    pop rdi
+.plain2:
     cmp byte [accessors_used], 0
     je obj_get
     push rdi
@@ -926,6 +944,29 @@ set_member:
     test eax, eax
     jnz .ret
 .plain:
+    cmp rdi, [global_obj]       ; window.x = v con una variabile globale x:
+    jne .plain2                 ; si aggiorna la variabile
+    push rdi
+    push rsi
+    push rdx
+    mov rdi, [global_scope]
+    test rdi, rdi
+    jz .gno
+    call scope_find_local
+    test rax, rax
+    jz .gno
+    test byte [rax], 1          ; costante: resta com'e'
+    jnz .gro
+    mov rdx, [rsp]
+    mov [rax + 8], rdx
+.gro:
+    add rsp, 24
+    ret
+.gno:
+    pop rdx
+    pop rsi
+    pop rdi
+.plain2:
     cmp byte [accessors_used], 0
     je obj_put
     push rdi

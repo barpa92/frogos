@@ -65,6 +65,7 @@ global js_stack_top, stack_saved, cur_gen, gen_reg, scope_free, js_throw, throw_
 global make_error, scope_new, scope_define, get_var, set_var, call_function, run_protected
 global eval, exec, exec_list, report_exception
 global to_str_hook_native, make_closure, lookup_this, iterate_to_array, has_property, to_int32
+global scope_find_local
 global collect_keys, parse_index, fmod_d, copy_props, js_run_script, js_call_safe, js_page_init, instance_of, throw_not_function_str, pow_d, fn_prototype, binop_apply, new_flag, scope_find, get_var_soft
 
 ; ============================================================================
@@ -1785,6 +1786,18 @@ compound_base:
     je .r
     mov eax, '|'
     cmp edi, P_OREQ
+    je .r
+    mov eax, P_SHL
+    cmp edi, P_SHLEQ
+    je .r
+    mov eax, P_SHR
+    cmp edi, P_SHREQ
+    je .r
+    mov eax, P_USHR
+    cmp edi, P_USHREQ
+    je .r
+    mov eax, P_POW
+    cmp edi, P_POWEQ
     je .r
     mov eax, '^'
 .r:

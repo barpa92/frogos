@@ -31,3 +31,58 @@ console.log(Reflect.ownKeys({ a: 1, b: 2 }), Reflect.has({ c: 1 }, "c"));
 // for-in con un'espressione con la virgola a destra (github.com)
 for (var fk in 0, { x: 1, y: 2 }) console.log("for-in virgola", fk);
 (async function () { const o = { s: { a: 1 } }; for (let t in await 0, o.s) console.log("for-in await", t); })();
+// <<= >>= >>>= **= (jQuery, librerie minificate)
+(function () {
+var a=-17,b=5,c=3,d=2;a>>>=1;b<<=2;c>>=1;d**=10;console.log(a,b,c,d);
+var e=8;for(;e>0;)e>>=1;console.log(e);
+var o={x:-1,y:[1]};o.x>>>=28;o.y[0]<<=31;o["x"]**=2;console.log(o.x,o.y[0]);
+let s="ab";s+="c";var t=1;t>>=0;console.log(s,t, 1>>>0, 8>>1, 2**3);
+var r=1,q;q=(r<<=3);console.log(q,r);
+})();
+// Object.getOwnPropertyDescriptor(s) (12 errori su siti veri)
+(function () {
+  const o = { a: 1, get b() { return 2; }, set c(v) {} };
+  const d = Object.getOwnPropertyDescriptor(o, "a"), g = Object.getOwnPropertyDescriptor(o, "b");
+  console.log(d.value, d.writable, typeof g.get, g.set, typeof Object.getOwnPropertyDescriptor(o, "c").set);
+  console.log(Object.getOwnPropertyDescriptor(o, "zz"), Object.getOwnPropertyDescriptor([7, 8], 1).value,
+    Object.getOwnPropertyDescriptor("abc", "length").value, Object.keys(Object.getOwnPropertyDescriptors(o)).join(),
+    Reflect.getOwnPropertyDescriptor(o, "a").value, Object.getOwnPropertyDescriptor(Object.create(o), "a"));
+})();
+// btoa/atob, URL, URLSearchParams, structuredClone, crypto (mancavano: btoa/URL/crypto is not defined)
+(function () {
+  console.log(btoa(""), btoa("f"), btoa("fo"), btoa("foo"), btoa("Ciao, rana!"), atob("Q2lhbywgcmFuYSE="), atob(" Zm9v\n"), atob("Zg"));
+  try { btoa("€"); } catch (e) { console.log("btoa €:", e.name); }
+  try { atob("a"); } catch (e) { console.log("atob a:", e.name); }
+  const u = new URL("HTTPS://User:Pw@Example.COM:443/a/./b/../c?x=1&y=a+b#frag");
+  console.log(u.href, u.protocol, u.host, u.hostname, u.port, u.pathname, u.search, u.hash, u.origin, u.username, u.password);
+  console.log(u.searchParams.get("y"), u.searchParams.has("x"), [...u.searchParams.keys()].join());
+  u.searchParams.append("z", "è & ok"); u.searchParams.delete("x"); console.log(u.search, u.href);
+  console.log(new URL("../d/e?q#h", "http://h.it:8080/a/b/c").href, new URL("//cdn.x/y", "https://a.b/c").href,
+    new URL("?k=v", "https://a.b/p/q").href, new URL("#n", "https://a.b/p?s").href, new URL("/abs", "https://a.b/p/q").href);
+  console.log(new URL("mailto:rana@stagno.it").pathname, new URL("http://x.y:80/").href, String(new URL("https://x.y")), JSON.stringify({ u: new URL("https://x.y/z") }));
+  try { new URL("senza-schema"); } catch (e) { console.log(e.name); }
+  console.log(URL.canParse("a", "https://b.c"), URL.canParse("::"));
+  const p = new URLSearchParams("?a=1&b=2&a=3&c=%20x+y");
+  console.log(p.getAll("a").join(), p.get("c"), p.toString(), p.size);
+  p.set("a", "9"); p.sort(); console.log(p.toString(), new URLSearchParams({ q: "rana verde", n: 2 }).toString(), new URLSearchParams([["x", "1"]]).toString());
+  const s = { a: [1, { b: 2 }], d: new Date(0), m: new Map([[1, "u"]]), st: new Set([3]) }; s.self = s;
+  const c = structuredClone(s);
+  console.log(c !== s, c.a[1].b, c.a !== s.a, c.d.getTime(), c.m.get(1), c.st.has(3), c.self === c);
+  const id = crypto.randomUUID();
+  console.log(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(id));
+})();
+// modelli annidati dentro ${ } (styled-components)
+(function () {
+const t = { css: (s, ...v) => s.raw.join("|") + "#" + v.length };
+const th = { c: "rosso" };
+const a = `esterno ${ `interno ${ th.c } fine` } e ${ "}" + '`' } e ${ { x: 1 }.x } ${ /* } */ 2 } ${ [1,2].map(x => `<${x}>`).join("") }`;
+console.log(a);
+console.log(t.css`
+  color: ${({ theme: e }) => e.c};
+  margin: ${p => p.big ? `${4}px` : "0"};
+`);
+const n = `riga1
+riga2 ${ `
+annidata` }`;
+console.log(n.split("\n").length);
+})();

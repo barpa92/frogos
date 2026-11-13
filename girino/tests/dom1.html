@@ -24,3 +24,18 @@ performance.mark('m1');
 console.log('dom: performance ' + [performance.mark('m2').name, performance.getEntriesByName('m1').length,
   typeof performance.measure('ms', 'm1', 'm2').duration, performance.getEntriesByType('mark').length].join(' '));
 </script>
+<script>
+var gvar = 1; function gfun() { return 2; }
+window.gvar2 = 3;
+var esito = [window.gvar, typeof window.gfun, typeof window.addEventListener, typeof window.matchMedia, gvar2];
+window.gvar = 5; esito.push(gvar);
+console.log('dom: window ' + esito.join(' '));
+</script>
+<script>
+var el = document.createElement('div'), ev = document.createEvent('Event'), got = '';
+el.addEventListener('rana', function (e) { got = e.type + e.bubbles; });
+ev.initEvent('rana', true, true); el.dispatchEvent(ev);
+var t1 = el.toggleAttribute('hidden'), t2 = el.hasAttribute('hidden'), t3 = el.toggleAttribute('hidden'), t4 = el.toggleAttribute('x', true);
+console.log('dom: api ' + [self === window, el instanceof HTMLElement, el instanceof Node, Node.ELEMENT_NODE,
+  t1, t2, t3, t4, got, new Image(3, 4).tagName, new Image(3, 4).getAttribute('width'), typeof customElements.define].join(' '));
+</script>

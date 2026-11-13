@@ -43,6 +43,21 @@ Object.defineProperty = function (o, k, d) {
   if (!d.get && !d.set) o[k] = d.value;
   return o;
 };
+Object.getOwnPropertyDescriptor = function (o, k) {
+  if (o === null || o === undefined) throw new TypeError("Cannot convert undefined or null to object");
+  var r = __getacc(o, k);
+  if (r !== undefined && r.length === 2) return { get: r[0], set: r[1], enumerable: true, configurable: true };
+  if (r !== undefined) return { value: r[0], writable: true, enumerable: true, configurable: true };
+  if (typeof o === "object" || typeof o === "function") {
+    if (!__hasOwn(o, k)) return undefined;
+  } else if (typeof o !== "string" || !(k === "length" || (k >= 0 && k < o.length))) return undefined;
+  return { value: o[k], writable: typeof o !== "string", enumerable: k !== "length", configurable: typeof o !== "string" };
+};
+Object.getOwnPropertyDescriptors = function (o) {
+  var r = {}, ks = __keys(o), i;
+  for (i = 0; i < ks.length; i++) r[ks[i]] = Object.getOwnPropertyDescriptor(o, ks[i]);
+  return r;
+};
 Object.prototype.hasOwnProperty = function (k) { return __hasOwn(this, k); };
 Object.prototype.isPrototypeOf = function (o) {
   var p = __getProto(o);
@@ -1887,7 +1902,214 @@ Function.prototype = __F0.prototype;
     getPrototypeOf: function (o) { if (!isObj(o)) throw new TypeError("Reflect.getPrototypeOf called on non-object"); return GP(o); },
     setPrototypeOf: function (o, p) { if (!isObj(o)) throw new TypeError("Reflect.setPrototypeOf called on non-object"); SP(o, p); return true; },
     defineProperty: function (o, k, d) { Object.defineProperty(o, k, d); return true; },
+    getOwnPropertyDescriptor: function (o, k) { if (!isObj(o)) throw new TypeError("Reflect.getOwnPropertyDescriptor called on non-object"); return Object.getOwnPropertyDescriptor(o, k); },
+    isExtensible: function (o) { return isObj(o); },
+    preventExtensions: function (o) { return true; },
     apply: function (f, t, a) { return f.apply(t, a); },
     construct: function (F, a) { var o = CR(F.prototype), r = F.apply(o, a); return isObj(r) ? r : o; }
+  };
+})();
+// ---- btoa/atob, URL, URLSearchParams, crypto, structuredClone -------------------------------------------
+(function () {
+  var B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+  function bad(m) { var e = new Error(m); e.name = "InvalidCharacterError"; return e; }
+  globalThis.btoa = function (s) {
+    s = String(s);
+    var o = [], i, a, b, c;
+    for (i = 0; i < s.length; i++) if (s.charCodeAt(i) > 255) throw bad("Invalid character");
+    for (i = 0; i < s.length; i += 3) {
+      a = s.charCodeAt(i); b = i + 1 < s.length ? s.charCodeAt(i + 1) : -1; c = i + 2 < s.length ? s.charCodeAt(i + 2) : -1;
+      o.push(B64.charAt(a >> 2), B64.charAt(((a & 3) << 4) | (b < 0 ? 0 : b >> 4)),
+             b < 0 ? "=" : B64.charAt(((b & 15) << 2) | (c < 0 ? 0 : c >> 6)), c < 0 ? "=" : B64.charAt(c & 63));
+    }
+    return o.join("");
+  };
+  globalThis.atob = function (s) {
+    s = String(s).replace(/[\t\n\f\r ]/g, "");
+    if (s.length % 4 === 0) s = s.replace(/==?$/, "");
+    if (s.length % 4 === 1 || /[^A-Za-z0-9+\/]/.test(s)) throw bad("The string to be decoded is not correctly encoded.");
+    var o = [], bits = 0, n = 0, i;
+    for (i = 0; i < s.length; i++) {
+      bits = ((bits << 6) | B64.indexOf(s.charAt(i))) & 0xFFFFFF; n += 6;
+      if (n >= 8) { n -= 8; o.push(String.fromCharCode((bits >> n) & 255)); }
+    }
+    return o.join("");
+  };
+
+  // URLSearchParams: coppie in ordine; se appartiene a un URL ne aggiorna search
+  function enc(s) { return encodeURIComponent(s).replace(/%20/g, "+").replace(/[!'()~]/g, function (c) { return "%" + c.charCodeAt(0).toString(16).toUpperCase(); }); }
+  function dec(s) { s = s.replace(/\+/g, " "); try { return decodeURIComponent(s); } catch (e) { return s; } }
+  function USP(init) {
+    var i, k, p, parts;
+    this.__p = []; this.__u = null;
+    if (init === undefined || init === null) return;
+    if (typeof init === "object") {
+      if (init instanceof USP) { this.__p = init.__p.map(function (x) { return [x[0], x[1]]; }); return; }
+      if (typeof init.length === "number" || typeof init[Symbol.iterator] === "function") {
+        for (p of init) this.__p.push([String(p[0]), String(p[1])]);
+      } else for (k in init) this.__p.push([k, String(init[k])]);
+      return;
+    }
+    init = String(init);
+    if (init.charAt(0) === "?") init = init.slice(1);
+    parts = init.split("&");
+    for (i = 0; i < parts.length; i++) {
+      if (parts[i] === "") continue;
+      k = parts[i].indexOf("=");
+      this.__p.push(k < 0 ? [dec(parts[i]), ""] : [dec(parts[i].slice(0, k)), dec(parts[i].slice(k + 1))]);
+    }
+  }
+  USP.prototype = {
+    constructor: USP,
+    __upd: function () { if (this.__u) { var s = this.toString(); this.__u.__search = s ? "?" + s : ""; } },
+    append: function (k, v) { this.__p.push([String(k), String(v)]); this.__upd(); },
+    delete: function (k, v) { k = String(k); this.__p = this.__p.filter(function (x) { return x[0] !== k || (v !== undefined && x[1] !== String(v)); }); this.__upd(); },
+    get: function (k) { k = String(k); for (var i = 0; i < this.__p.length; i++) if (this.__p[i][0] === k) return this.__p[i][1]; return null; },
+    getAll: function (k) { k = String(k); return this.__p.filter(function (x) { return x[0] === k; }).map(function (x) { return x[1]; }); },
+    has: function (k, v) { k = String(k); return this.__p.some(function (x) { return x[0] === k && (v === undefined || x[1] === String(v)); }); },
+    set: function (k, v) {
+      var i, done = false, out = [];
+      k = String(k); v = String(v);
+      for (i = 0; i < this.__p.length; i++) {
+        if (this.__p[i][0] !== k) out.push(this.__p[i]);
+        else if (!done) { out.push([k, v]); done = true; }
+      }
+      if (!done) out.push([k, v]);
+      this.__p = out; this.__upd();
+    },
+    sort: function () {
+      var a = this.__p.map(function (x, i) { return [x, i]; });
+      a.sort(function (x, y) { return x[0][0] < y[0][0] ? -1 : x[0][0] > y[0][0] ? 1 : x[1] - y[1]; });
+      this.__p = a.map(function (x) { return x[0]; }); this.__upd();
+    },
+    forEach: function (f, t) { for (var i = 0; i < this.__p.length; i++) f.call(t, this.__p[i][1], this.__p[i][0], this); },
+    keys: function () { return this.__p.map(function (x) { return x[0]; })[Symbol.iterator](); },
+    values: function () { return this.__p.map(function (x) { return x[1]; })[Symbol.iterator](); },
+    entries: function () { return this.__p.map(function (x) { return [x[0], x[1]]; })[Symbol.iterator](); },
+    toString: function () { return this.__p.map(function (x) { return enc(x[0]) + "=" + enc(x[1]); }).join("&"); }
+  };
+  USP.prototype[Symbol.iterator] = USP.prototype.entries;
+  Object.defineProperty(USP.prototype, "size", { get: function () { return this.__p.length; } });
+  globalThis.URLSearchParams = USP;
+
+  // URL: scomposizione WHATWG semplificata (schemi speciali, porte predefinite, punti nel percorso)
+  var PORTS = { "http:": "80", "https:": "443", "ws:": "80", "wss:": "443", "ftp:": "21" };
+  function dots(p) {
+    var parts = p.split("/"), out = [], i;
+    for (i = 0; i < parts.length; i++) {
+      if (parts[i] === ".") { if (i === parts.length - 1) out.push(""); continue; }
+      if (parts[i] === "..") { if (out.length > 1) out.pop(); if (i === parts.length - 1) out.push(""); continue; }
+      out.push(parts[i]);
+    }
+    return out.join("/");
+  }
+  function parse(s) {
+    var m = /^([a-zA-Z][a-zA-Z0-9+.-]*):(.*)$/.exec(s), r, rest, i, auth, at, hp, special;
+    if (!m) return null;
+    r = { protocol: m[1].toLowerCase() + ":", username: "", password: "", hostname: "", port: "", pathname: "", search: "", hash: "" };
+    rest = m[2];
+    special = r.protocol in PORTS || r.protocol === "file:";
+    if (special) rest = rest.replace(/\\/g, "/");
+    i = rest.indexOf("#"); if (i >= 0) { r.hash = rest.slice(i) === "#" ? "" : rest.slice(i); rest = rest.slice(0, i); }
+    i = rest.indexOf("?"); if (i >= 0) { r.search = rest.slice(i) === "?" ? "" : rest.slice(i); rest = rest.slice(0, i); }
+    if (rest.slice(0, 2) === "//" || (special && r.protocol !== "file:")) {
+      rest = rest.replace(/^\/*/, "");
+      i = rest.indexOf("/"); auth = i < 0 ? rest : rest.slice(0, i); rest = i < 0 ? "" : rest.slice(i);
+      at = auth.lastIndexOf("@");
+      if (at >= 0) { hp = auth.slice(0, at).split(":"); r.username = hp[0]; r.password = hp.slice(1).join(":"); auth = auth.slice(at + 1); }
+      i = auth.lastIndexOf(":");
+      if (i >= 0 && auth.indexOf("]", i) < 0) { r.port = auth.slice(i + 1); auth = auth.slice(0, i); }
+      if (r.port !== "" && !/^[0-9]+$/.test(r.port)) return null;
+      if (r.port !== "") r.port = String(+r.port);
+      if (PORTS[r.protocol] === r.port) r.port = "";
+      r.hostname = auth.toLowerCase();
+      if (special && r.protocol !== "file:" && r.hostname === "") return null;
+      r.pathname = special ? dots(rest === "" ? "/" : rest) : rest;
+    } else r.pathname = special ? dots(rest) : rest;
+    return r;
+  }
+  function URL(u, base) {
+    var r, b, s;
+    u = String(u).replace(/^[\x00-\x20]+|[\x00-\x20]+$/g, "").replace(/[\t\n\r]/g, "");
+    r = parse(u);
+    if (!r && base !== undefined) {
+      b = base instanceof URL ? base : new URL(base);
+      s = b.protocol + (b.host !== "" || b.protocol === "file:" ? "//" + (b.username ? b.username + (b.password ? ":" + b.password : "") + "@" : "") + b.host : "");
+      if (u.slice(0, 2) === "//") r = parse(b.protocol + u);
+      else if (u.charAt(0) === "/") r = parse(s + u);
+      else if (u.charAt(0) === "?") r = parse(s + b.pathname + u);
+      else if (u.charAt(0) === "#") r = parse(s + b.pathname + b.search + u);
+      else if (u === "") r = parse(s + b.pathname + b.search);
+      else r = parse(s + b.pathname.slice(0, b.pathname.lastIndexOf("/") + 1) + u);
+    }
+    if (!r) throw new TypeError("Failed to construct 'URL': Invalid URL");
+    this.protocol = r.protocol; this.username = r.username; this.password = r.password;
+    this.hostname = r.hostname; this.port = r.port; this.pathname = r.pathname; this.hash = r.hash;
+    this.__search = r.search;
+    this.__sp = new USP(r.search); this.__sp.__u = this;
+  }
+  Object.defineProperties(URL.prototype, {
+    host: { get: function () { return this.hostname + (this.port ? ":" + this.port : ""); },
+            set: function (v) { var i = String(v).lastIndexOf(":"); if (i >= 0) { this.hostname = v.slice(0, i); this.port = v.slice(i + 1); } else this.hostname = String(v); } },
+    origin: { get: function () { return this.protocol in PORTS ? this.protocol + "//" + this.host : "null"; } },
+    search: { get: function () { return this.__search; },
+              set: function (v) { v = String(v); if (v !== "" && v.charAt(0) !== "?") v = "?" + v; this.__search = v === "?" ? "" : v; this.__sp = new USP(this.__search); this.__sp.__u = this; } },
+    searchParams: { get: function () { return this.__sp; } },
+    href: { get: function () {
+              var a = this.protocol, sp = this.protocol in PORTS || this.protocol === "file:";
+              if (sp || this.hostname !== "") a += "//" + (this.username ? this.username + (this.password ? ":" + this.password : "") + "@" : "") + this.host;
+              return a + this.pathname + this.__search + this.hash;
+            },
+            set: function (v) { var u = new URL(v), k; for (k of ["protocol", "username", "password", "hostname", "port", "pathname", "hash", "__search"]) this[k] = u[k]; this.__sp = new USP(this.__search); this.__sp.__u = this; } }
+  });
+  URL.prototype.toString = function () { return this.href; };
+  URL.prototype.toJSON = function () { return this.href; };
+  URL.canParse = function (u, b) { try { new URL(u, b); return true; } catch (e) { return false; } };
+  URL.parse = function (u, b) { try { return new URL(u, b); } catch (e) { return null; } };
+  URL.createObjectURL = function () { return "blob:null/" + Math.random().toString(36).slice(2); };
+  URL.revokeObjectURL = function () {};
+  globalThis.URL = URL;
+
+  // crypto: byte casuali dal kernel (getrandom). Senza array tipizzati: si riempie per elementi da 8 bit,
+  // oppure con la larghezza dichiarata da un oggetto che abbia BYTES_PER_ELEMENT.
+  globalThis.crypto = {
+    getRandomValues: function (a) {
+      var w = a && a.BYTES_PER_ELEMENT ? a.BYTES_PER_ELEMENT : 1, i, v;
+      for (i = 0; i < a.length; i++) { v = __rand32(); a[i] = w >= 4 ? v : w === 2 ? v & 0xFFFF : v & 0xFF; }
+      return a;
+    },
+    randomUUID: function () {
+      var h = "", i, b;
+      for (i = 0; i < 16; i++) {
+        b = __rand32() & 255;
+        if (i === 6) b = (b & 15) | 64;
+        if (i === 8) b = (b & 63) | 128;
+        h += (b < 16 ? "0" : "") + b.toString(16);
+        if (i === 3 || i === 5 || i === 7 || i === 9) h += "-";
+      }
+      return h;
+    }
+  };
+
+  // structuredClone: oggetti, array, Date, Map, Set, RegExp; cicli compresi
+  globalThis.structuredClone = function (v) {
+    var seen = new Map();
+    function c(x) {
+      var r, k;
+      if (x === null || typeof x !== "object") {
+        if (typeof x === "function" || typeof x === "symbol") { var e = new Error(String(x) + " could not be cloned."); e.name = "DataCloneError"; throw e; }
+        return x;
+      }
+      if (seen.has(x)) return seen.get(x);
+      if (x instanceof Date) { r = new Date(x.getTime()); seen.set(x, r); return r; }
+      if (x instanceof RegExp) { r = new RegExp(x.source, x.flags); seen.set(x, r); return r; }
+      if (x instanceof Map) { r = new Map(); seen.set(x, r); x.forEach(function (val, key) { r.set(c(key), c(val)); }); return r; }
+      if (x instanceof Set) { r = new Set(); seen.set(x, r); x.forEach(function (val) { r.add(c(val)); }); return r; }
+      r = Array.isArray(x) ? [] : {};
+      seen.set(x, r);
+      for (k of Object.keys(x)) r[k] = c(x[k]);
+      return r;
+    }
+    return c(v);
   };
 })();

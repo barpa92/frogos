@@ -10,6 +10,7 @@ bits 64
 %include "g.inc"
 %include "js.inc"
 
+extern tpl_expr_end
 extern palloc, str_new, intern_c, intern_bytes, str_escape
 extern next_token, lex_set, throw_syntax
 extern lx_pos, lx_end, tok_type, tok_nl, tok_val, tok_len, lx_line
@@ -1457,6 +1458,12 @@ parse_assign:
     je .assign
     cmp eax, P_NULLEQ
     je .assign
+    cmp eax, P_SHLEQ            ; <<= >>= >>>=
+    jb .ret
+    cmp eax, P_USHREQ
+    jbe .assign
+    cmp eax, P_POWEQ
+    je .assign
     jmp .ret
 .assign:
     mov eax, [rbx]
@@ -2688,44 +2695,12 @@ parse_template:
     cmp r12, r13
     jae .done
     add r12, 2                  ; oltre "${"
-    mov rcx, r12
-    mov edx, 1                  ; profondita'
-.f:
-    cmp rcx, r13
-    jae .unterm
-    mov al, [rcx]
-    cmp al, '{'
-    jne .f1
-    inc edx
-    jmp .fn
-.f1:
-    cmp al, '}'
-    jne .f2
-    dec edx
-    jz .found
-    jmp .fn
-.f2:
-    cmp al, '"'
-    je .fq
-    cmp al, "'"
-    jne .fn
-.fq:
-    mov r8b, al
-.fq1:
-    inc rcx
-    cmp rcx, r13
-    jae .unterm
-    mov al, [rcx]
-    cmp al, '\'
-    jne .fq2
-    inc rcx
-    jmp .fq1
-.fq2:
-    cmp al, r8b
-    jne .fq1
-.fn:
-    inc rcx
-    jmp .f
+    mov rsi, r12                ; la } gemella (stringhe e modelli annidati compresi)
+    mov rdx, r13
+    call tpl_expr_end
+    test rax, rax
+    jz .unterm
+    mov rcx, rax
 .found:
     mov [rsp + 48], rcx         ; la '}' di chiusura
     mov rdi, rsp
