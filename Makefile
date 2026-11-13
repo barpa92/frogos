@@ -182,6 +182,7 @@ test: all
 # crittografia e TLS di Girino (sul PC: servono nasm, python3-cryptography, openssl)
 test-crypto:
 	python3 girino/tests/crypto.py
+	python3 girino/tests/pk.py
 
 clean:
 	rm -rf build
