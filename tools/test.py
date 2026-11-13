@@ -218,6 +218,9 @@ def girino_tests():
     check("Girino: il JavaScript della pagina gira", "pronto: 1 voce" in out)
     check("Girino: il DOM modifica l'impaginazione", '"Aggiungi voce"' in out and '"prima voce"' in out)
     check("Girino: i timer scattano", "secondi: 0" in out or "secondi: 1" in out)
+    vm.send("girino --run /usr/share/girino/css1.html 400; echo FAT''TO")
+    out, _ = vm.read_until("FATTO", 30)
+    check("Girino: <link rel=stylesheet> caricato e applicato", '#ff0000 256 "rosso"' in out and '#0000ff 256 "blu"' in out)
     vm.kill()
 
 

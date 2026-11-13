@@ -26,7 +26,7 @@ o_tree:     db "--tree", 0
 s_text:     db "#text ", 0
 
 section .text
-extern net_msg, fetch
+extern net_msg, fetch, cur_url, copy_cstr
 global _start
 _start:
     mov r12, [rsp]              ; argc
@@ -111,6 +111,11 @@ _start:
     call read_file
     test rax, rax
     jz .noopen
+    push rax
+    lea rdi, [cur_url]
+    mov rsi, [r13 + 16]
+    call copy_cstr
+    pop rax
     mov rsi, rax
     xor edi, edi
     call html_parse

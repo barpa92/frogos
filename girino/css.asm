@@ -10,7 +10,7 @@
 bits 64
 %include "g.inc"
 
-extern palloc, salloc, str_eq_c, get_attr, parse_uint
+extern palloc, salloc, str_eq_c, get_attr, parse_uint, fetch, url_resolve, cur_url
 
 R_NEXT      equ 0
 R_SEL       equ 8
@@ -26,6 +26,9 @@ rules:      dq 0
 view_w:     dd 800              ; larghezza della finestra (per % e vw)
 
 section .rodata
+s_rel:      db "rel", 0
+s_href:     db "href", 0
+s_sheet:    db "stylesheet"
 ; proprieta' conosciute: nome, 0, poi nella tabella parallela il gestore
 props:
     db "color", 0, "background-color", 0, "background", 0, "font-size", 0, "font-weight", 0
@@ -1856,6 +1859,53 @@ style_node:
     pop rbx
     ret
 
+; css_link: rdi = nodo <link>; se e' rel="stylesheet" scarica il foglio e lo aggiunge
+css_link:
+    push rbx
+    push r12
+    sub rsp, 2056
+    mov rbx, rdi
+    lea rsi, [s_rel]
+    call get_attr
+    test rax, rax
+    jz .out
+    cmp rdx, 10
+    jb .out
+    mov r8, rax
+    lea r9, [rdx - 9]           ; posizioni di partenza possibili
+.scan:
+    mov rdi, r8
+    lea rsi, [s_sheet]
+    mov ecx, 10
+    repe cmpsb
+    je .yes
+    inc r8
+    dec r9
+    jnz .scan
+    jmp .out
+.yes:
+    mov rdi, rbx
+    lea rsi, [s_href]
+    call get_attr
+    test rax, rax
+    jz .out
+    mov rcx, rdx
+    mov rdx, rax
+    mov rdi, rsp
+    lea rsi, [cur_url]
+    call url_resolve
+    mov rdi, rsp
+    call fetch
+    test rax, rax
+    jz .out
+    mov rsi, rax
+    call css_add_sheet          ; rdx = byte letti da fetch
+.out:
+    add rsp, 2056
+    pop r12
+    pop rbx
+    ret
+
 ; css_collect: rdi = nodo -> legge tutti i <style> del sottoalbero
 global css_collect
 css_collect:
@@ -1863,6 +1913,12 @@ css_collect:
     mov rbx, rdi
     cmp dword [rbx + N_TYPE], NT_ELEMENT
     jne .kids
+    cmp dword [rbx + N_TAG], T_LINK
+    jne .notlink
+    mov rdi, rbx
+    call css_link
+    jmp .out
+.notlink:
     cmp dword [rbx + N_TAG], T_STYLE
     jne .kids
     mov rax, [rbx + N_FIRST]

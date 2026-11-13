@@ -268,6 +268,6 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   (`make test-crypto`). `girino --get URL` scarica una pagina e ne scrive il contenuto.
   **Il certificato del server non e' ancora verificato**: la connessione e' cifrata ma non autenticata.
 
-Limiti: niente verifica dei certificati, solo ChaCha20-Poly1305 (niente AES-GCM, quindi qualche server potrebbe rifiutare), font monospazio, niente immagini, niente classi/regex/generatori/async/Map/Set,
+Limiti: niente verifica dei certificati (i CSS esterni invece si caricano), solo ChaCha20-Poly1305 (niente AES-GCM, quindi qualche server potrebbe rifiutare), font monospazio, niente immagini, niente classi/regex/generatori/async/Map/Set,
 niente GC (arena azzerata a ogni navigazione), niente eventi da tastiera nelle pagine.
 Pagina di prova: `girino /usr/share/girino/js.html`. Test: `python3 tools/test.py girino`.
