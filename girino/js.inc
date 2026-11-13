@@ -37,6 +37,7 @@ C_NATIVE    equ 3
 C_ELEMENT   equ 4
 C_ERROR     equ 5
 C_DATE      equ 6
+C_ACCESSOR  equ 7               ; coppia getter (O_X) / setter (O_Y): vive come valore di una proprieta'
 
 ; ambiente (variabili locali): genitore, variabili, "this"
 SC_PARENT   equ 0
@@ -95,6 +96,8 @@ E_PROP      equ 24              ; elemento di un oggetto letterale: chiave (a), 
 E_TYPEOF    equ 25
 E_DELETE    equ 26
 E_SPREAD    equ 27
+E_CLASS     equ 28              ; nome (NAME), extends (a), membri E_PROP (b), costruttore (c)
+E_SUPER     equ 29
 ; istruzioni
 S_EXPR      equ 40
 S_VAR       equ 41

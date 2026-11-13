@@ -21,6 +21,7 @@ global proto_number, proto_boolean, proto_error, hook_get, hook_set
 global k_length, k_prototype, k_constructor, k_tostring, k_message, k_name, k_valueof
 global str_undefined, str_null, str_true, str_false, str_empty, str_object, str_function
 global str_number, str_string, str_boolean, str_nan, str_infinity, str_objobj
+accessors_used: resb 8          ; 1 se la pagina ha definito almeno un getter/setter
 intern_tab:     resq 1
 global_obj:     resq 1
 proto_object:   resq 1
@@ -575,7 +576,31 @@ get_member:
     test rax, rax
     jnz .ret
 .plain:
-    jmp obj_get
+    cmp byte [accessors_used], 0
+    je obj_get
+    push rdi
+    call obj_get
+    pop rdi
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .ret
+    mov rcx, PTR_MASK
+    and rcx, rax
+    cmp dword [rcx + O_CLASS], C_ACCESSOR
+    jne .ret
+    mov rax, [rcx + O_X]        ; getter
+    mov rcx, V_UNDEF
+    cmp rax, rcx
+    je .ret
+    mov rsi, OBJ_TAG
+    or rsi, rdi                 ; this = l'oggetto da cui si legge
+    mov rdi, rax
+    sub rsp, 8
+    mov rdx, rsp
+    xor ecx, ecx
+    call call_function
+    add rsp, 8
 .ret:
     ret
 
@@ -637,9 +662,100 @@ set_member:
     test eax, eax
     jnz .ret
 .plain:
+    cmp byte [accessors_used], 0
+    je obj_put
+    push rdi
+    push rsi
+    push rdx
+    call obj_get
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .nacc
+    mov rcx, PTR_MASK
+    and rcx, rax
+    cmp dword [rcx + O_CLASS], C_ACCESSOR
+    jne .nacc
+    mov rax, [rcx + O_Y]        ; setter
+    mov rcx, V_UNDEF
+    cmp rax, rcx
+    je .nosetter
+    pop rdx
+    pop rsi
+    pop rdi
+    push rdx                    ; il valore, come unico argomento
+    mov rsi, OBJ_TAG
+    or rsi, rdi
+    mov rdi, rax
+    mov rdx, rsp
+    mov ecx, 1
+    call call_function
+    add rsp, 8
+    ret
+.nosetter:
+    add rsp, 24                 ; solo getter: la scrittura non fa nulla
+    ret
+.nacc:
+    pop rdx
+    pop rsi
+    pop rdi
     jmp obj_put
 .nobj:
 .ret:
+    ret
+
+; def_accessor: rdi = oggetto (puntatore), rsi = chiave, rdx = funzione (valore), ecx = 1 getter / 2 setter
+global def_accessor
+def_accessor:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+    mov r14d, ecx
+    mov byte [accessors_used], 1
+    call obj_find
+    test rax, rax
+    jz .new
+    mov rcx, [rax + 8]
+    mov rdx, rcx
+    shr rdx, 48
+    cmp edx, 0xFFFB
+    jne .new
+    mov rdx, PTR_MASK
+    and rdx, rcx
+    cmp dword [rdx + O_CLASS], C_ACCESSOR
+    jne .new
+    mov rax, rdx                ; l'accessorio c'e' gia': si completa
+    jmp .set
+.new:
+    mov rdi, 0
+    call obj_new
+    mov dword [rax + O_CLASS], C_ACCESSOR
+    mov rcx, V_UNDEF
+    mov [rax + O_X], rcx
+    mov [rax + O_Y], rcx
+    push rax
+    mov rdx, OBJ_TAG
+    or rdx, rax
+    mov rdi, rbx
+    mov rsi, r12
+    call obj_put
+    pop rax
+.set:
+    cmp r14d, 1
+    jne .s2
+    mov [rax + O_X], r13
+    jmp .o
+.s2:
+    mov [rax + O_Y], r13
+.o:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 ; key_from_value: rdi = valore -> rax = chiave (stringa unica)

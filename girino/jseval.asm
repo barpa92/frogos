@@ -11,6 +11,7 @@ bits 64
 %include "js.inc"
 
 extern palloc, str_new, str_from_c, str_concat, intern_c, intern_str, intern_bytes
+extern def_accessor
 extern obj_new, arr_new, arr_push, obj_find, obj_get, obj_put, get_member, set_member
 extern get_index, set_index, to_string, to_number, to_bool, js_typeof, strict_eq, loose_eq
 extern js_cmp, js_add, num_to_str, key_from_value, obj_delete, native_new, arr_get, num_is_int
@@ -932,7 +933,42 @@ js_page_init:
     add rax, STACK_SIZE - 64
     mov [js_stack_top], rax
 .hasstack:
+    lea rdi, [s_parent]
+    call intern_c
+    mov [parent_kw], rax
+    lea rdi, [s_classk]
+    call intern_c
+    mov [class_kw], rax
+    lea rdi, [s_csk]
+    call intern_c
+    mov [cs_kw], rax
+    lea rdi, [s_selfk]
+    call intern_c
+    mov [self_kw], rax
+    lea rdi, [src_dbase]        ; costruttori predefiniti delle classi, scritti in JavaScript
+    mov esi, src_dbase_len
+    call js_parse_program
+    mov rax, [rax + JN_A]
+    mov rax, [rax + JN_A]
+    mov [def_ctor_base], rax
+    lea rdi, [src_dderiv]
+    mov esi, src_dderiv_len
+    call js_parse_program
+    mov rax, [rax + JN_A]
+    mov rax, [rax + JN_A]
+    mov [def_ctor_derived], rax
     ret
+
+section .rodata
+s_parent:   db "%parent", 0
+s_classk:   db "%class", 0
+s_csk:      db "%cs", 0
+s_selfk:    db "%self", 0
+src_dbase:  db "(function(){})"
+src_dbase_len equ $ - src_dbase
+src_dderiv: db "(function(...a){super(...a)})"
+src_dderiv_len equ $ - src_dderiv
+section .text
 
 STACK_SIZE equ 40*1024*1024
 section .bss
@@ -948,6 +984,12 @@ safe_result: resq 1
 script_src: resq 1
 script_len: resq 1
 arguments_kw: resq 1
+parent_kw:  resq 1
+class_kw:   resq 1
+cs_kw:      resq 1
+self_kw:    resq 1
+def_ctor_base:    resq 1
+def_ctor_derived: resq 1
 
 section .text
 ; ---- esecuzione sulla pila grande -----------------------------------------------
@@ -1778,10 +1820,13 @@ collect_keys:
     shl rax, 4
     add rax, [rbx + O_PROPS]
     mov rsi, [rax]
+    cmp byte [rsi + JS_DATA], 1     ; campo privato (#x): non si elenca
+    je .pskip
     mov rcx, STR_TAG
     or rsi, rcx
     mov rdi, r12
     call arr_push
+.pskip:
     inc r13
     jmp .pl
 .r:
@@ -1832,7 +1877,7 @@ eval:                           ; rdi = nodo, rsi = ambiente -> rax
     mov rbx, rdi
     mov r12, rsi
     mov eax, [rbx]
-    cmp eax, E_SPREAD
+    cmp eax, E_SUPER
     ja ev_bad
     lea rcx, [rel ev_tab]
     jmp [rcx + rax*8]
@@ -1941,6 +1986,13 @@ ev_object:
     mov rdx, rax
     mov rdi, r14
     mov rsi, r15
+    mov ecx, [r13 + JN_OP]
+    cmp ecx, 3                  ; get = 3, set = 4 (1 e 2 sono per le altre cose)
+    jb .plainput
+    sub ecx, 2
+    call def_accessor
+    jmp .n
+.plainput:
     call obj_put
     jmp .n
 .sp:
@@ -2519,13 +2571,46 @@ ev_call:
     je .mem
     cmp eax, E_INDEX
     je .idx
+    cmp eax, E_SUPER
+    je .supercall
     mov rdi, r13
     mov rsi, r12
     call eval
     mov r14, rax
     mov r15, V_UNDEF
     jmp .have
+.supercall:                     ; super(...): il costruttore del genitore, sullo stesso this
+    mov rdi, r12
+    mov rsi, [parent_kw]
+    call get_var
+    mov r14, rax
+    mov rdi, r12
+    call lookup_this
+    mov r15, rax
+    mov rax, r14                ; un genitore di tipo base inizializza i suoi campi prima del corpo
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .have
+    mov rdi, PTR_MASK
+    and rdi, r14
+    mov rsi, r15
+    call init_if_base
+    jmp .have
 .mem:
+    mov rax, [r13 + JN_A]
+    cmp dword [rax], E_SUPER
+    jne .mem2
+    mov rdi, r12                ; super.metodo(...): si cerca nel prototipo del genitore, this resta questo
+    call super_proto
+    mov rdi, rax
+    mov rsi, [r13 + JN_B]
+    call get_member
+    mov r14, rax
+    mov rdi, r12
+    call lookup_this
+    mov r15, rax
+    jmp .have
+.mem2:
     mov rdi, [r13 + JN_A]
     mov rsi, r12
     call eval
@@ -2589,6 +2674,33 @@ ev_call:
     mov rcx, [rsp]
     call call_function
     add rsp, [rsp + 8]
+    mov rcx, [rbx + JN_A]
+    cmp dword [rcx], E_SUPER
+    jne .out
+    mov rcx, rax                ; super(): se il genitore (nativo) ha restituito un altro oggetto
+    shr rcx, 48                 ; se ne copiano le proprieta' in this
+    cmp ecx, 0xFFFB
+    jne .sdone
+    mov rdi, PTR_MASK
+    and rdi, r15
+    mov rcx, PTR_MASK
+    and rcx, rax
+    cmp rdi, rcx
+    je .sdone
+    mov rsi, rax
+    call copy_props
+.sdone:
+    mov rdi, r12                ; finito super(): nascono i campi di questa classe
+    mov rsi, [self_kw]
+    call get_var
+    mov rdi, PTR_MASK
+    and rdi, rax
+    test dword [rdi + O_FLAGS], 2
+    jz .nf2
+    mov rsi, r15
+    call init_fields
+.nf2:
+    mov rax, r15
 .out:
     pop rbp
     pop r15
@@ -2641,6 +2753,10 @@ ev_new:
     call obj_new
     mov r15, OBJ_TAG
     or r15, rax
+    mov rdi, r13
+    mov rsi, r15
+    call init_if_base
+.nofi:
     mov dword [new_flag], 1
     mov rdi, r14
     mov rsi, r15
@@ -2664,6 +2780,248 @@ ev_new:
     lea rdi, [c_ctor]
     call throw_not_function_str
 c_ctor: db "constructor", 0
+
+
+; ============================================================================
+;  Classi
+; ============================================================================
+; super_proto: rdi = ambiente -> rax = prototipo della classe genitore (valore), o undefined
+super_proto:
+    mov rsi, [parent_kw]
+    call get_var
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .u
+    mov rdi, PTR_MASK
+    and rdi, rax
+    call fn_prototype
+    mov rcx, OBJ_TAG
+    or rax, rcx
+    ret
+.u:
+    mov rax, V_UNDEF
+    ret
+
+ev_super:
+    mov rdi, r12
+    call super_proto
+    jmp ev_ret
+
+ev_class:
+    push r13
+    push r14
+    push r15
+    push rbp
+    mov rdi, r12
+    call scope_new
+    mov r15, rax                ; l'ambiente della classe: ci vivono %parent e il nome
+    mov rbp, V_UNDEF
+    mov rdi, [rbx + JN_A]
+    test rdi, rdi
+    jz .np
+    mov rsi, r12
+    call eval
+    mov rbp, rax
+.np:
+    mov rdi, r15
+    mov rsi, [parent_kw]
+    mov rdx, rbp
+    call scope_define
+    mov rdi, [rbx + JN_C]
+    test rdi, rdi
+    jnz .mk
+    mov rax, rbp
+    shr rax, 48
+    mov rdi, [def_ctor_base]
+    cmp eax, 0xFFFB
+    jne .mk
+    mov rdi, [def_ctor_derived]
+.mk:
+    mov rsi, r15
+    call make_closure
+    mov r13, PTR_MASK
+    and r13, rax                ; costruttore
+    mov rdi, r13
+    call fn_prototype
+    mov r14, rax                ; prototype
+    mov rax, rbp
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .noinh
+    mov rdi, PTR_MASK
+    and rdi, rbp
+    mov eax, [rdi + O_CLASS]
+    cmp eax, C_FUNCTION
+    je .pf
+    cmp eax, C_NATIVE
+    jne .noinh
+.pf:
+    or dword [r13 + O_FLAGS], 4 ; classe derivata: i suoi campi nascono dopo super()
+    mov [r13 + O_PROTO], rdi    ; i metodi statici si ereditano
+    call fn_prototype
+    mov [r14 + O_PROTO], rax    ; e quelli d'istanza
+.noinh:
+    mov rdi, r15
+    mov rsi, [self_kw]
+    mov rdx, OBJ_TAG
+    or rdx, r13
+    call scope_define
+    mov rsi, [rbx + JN_NAME]
+    test rsi, rsi
+    jz .nn
+    mov rdi, r15
+    mov rdx, OBJ_TAG
+    or rdx, r13
+    call scope_define
+.nn:
+    mov rbp, [rbx + JN_B]
+.ml:
+    test rbp, rbp
+    jz .done
+    cmp dword [rbp + JN_OP], 3
+    je .field
+    mov rsi, [rbp + JN_A]
+    test dword [rbp + JN_FLAGS], 1
+    jz .k1
+    mov rdi, rsi
+    mov rsi, r15
+    call eval
+    mov rdi, rax
+    call key_from_value
+    mov rsi, rax
+.k1:
+    push rsi
+    mov rdi, [rbp + JN_B]
+    mov rsi, r15
+    call make_closure
+    pop rsi
+    mov rdx, rax
+    mov rdi, r14
+    test dword [rbp + JN_FLAGS], 2
+    jz .t1
+    mov rdi, r13
+.t1:
+    mov ecx, [rbp + JN_OP]
+    test ecx, ecx
+    jnz .acc
+    call obj_put
+    jmp .next
+.acc:
+    call def_accessor
+    jmp .next
+.field:
+    test dword [rbp + JN_FLAGS], 2
+    jnz .sfield
+    or dword [r13 + O_FLAGS], 2     ; la classe ha campi d'istanza: li inizializza init_fields
+    mov rdi, r13
+    mov rsi, [class_kw]
+    mov rdx, rbx
+    call obj_put
+    mov rdi, r13
+    mov rsi, [cs_kw]
+    mov rdx, r15
+    call obj_put
+    jmp .next
+.sfield:                        ; static x = ...
+    mov rsi, [rbp + JN_A]
+    push rsi
+    mov rdi, r15
+    call scope_new
+    mov qword [rax + SC_KIND], 1
+    mov rcx, OBJ_TAG
+    or rcx, r13
+    mov [rax + SC_THIS], rcx
+    mov rsi, rax
+    mov rdi, [rbp + JN_B]
+    mov rax, V_UNDEF
+    test rdi, rdi
+    jz .sv
+    call eval
+.sv:
+    mov rdx, rax
+    pop rsi
+    mov rdi, r13
+    call obj_put
+.next:
+    mov rbp, [rbp + JN_NEXT]
+    jmp .ml
+.done:
+    mov rax, OBJ_TAG
+    or rax, r13
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    jmp ev_ret
+
+; init_if_base: rdi = costruttore (puntatore), rsi = this: una classe base inizializza i campi subito
+init_if_base:
+    cmp dword [rdi + O_CLASS], C_FUNCTION
+    jne .r
+    mov eax, [rdi + O_FLAGS]
+    and eax, 6
+    cmp eax, 2
+    jne .r
+    jmp init_fields
+.r:
+    ret
+
+; init_fields: rdi = costruttore (puntatore), rsi = this (valore)
+; esegue gli inizializzatori dei campi d'istanza: prima quelli dei genitori
+init_fields:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    mov r12, rsi
+.own:
+    test dword [rbx + O_FLAGS], 2
+    jz .out
+    mov rdi, rbx
+    mov rsi, [class_kw]
+    call obj_find
+    mov r13, [rax + 8]
+    mov rdi, rbx
+    mov rsi, [cs_kw]
+    call obj_find
+    mov r14, [rax + 8]
+    mov r15, [r13 + JN_B]
+.l:
+    test r15, r15
+    jz .out
+    cmp dword [r15 + JN_OP], 3
+    jne .n
+    test dword [r15 + JN_FLAGS], 2
+    jnz .n
+    mov rdi, r14
+    call scope_new
+    mov qword [rax + SC_KIND], 1
+    mov [rax + SC_THIS], r12
+    mov rsi, rax
+    mov rdi, [r15 + JN_B]
+    mov rax, V_UNDEF
+    test rdi, rdi
+    jz .p
+    call eval
+.p:
+    mov rdx, rax
+    mov rsi, [r15 + JN_A]
+    mov rdi, PTR_MASK
+    and rdi, r12
+    call obj_put
+.n:
+    mov r15, [r15 + JN_NEXT]
+    jmp .l
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
 
 ; ============================================================================
 ;  Destrutturazione e assegnamento a un modello
@@ -3322,7 +3680,7 @@ ev_tab:
     dq ev_bad, ev_num, ev_str, ev_ident, ev_true, ev_false, ev_null, ev_undef, ev_this
     dq ev_array, ev_object, ev_func, ev_unary, ev_binary, ev_logical, ev_assign, ev_update
     dq ev_cond, ev_call, ev_new, ev_member, ev_index, ev_seq, ev_template, ev_bad
-    dq ev_typeof, ev_delete, ev_spread
+    dq ev_typeof, ev_delete, ev_spread, ev_class, ev_super
 ex_tab:
     dq ex_expr, ex_var, ex_if, ex_for, ex_forin, ex_while, ex_dowhile, ex_return
     dq ex_break, ex_continue, ex_block, ex_zero, ex_try, ex_throw, ex_switch, ex_zero

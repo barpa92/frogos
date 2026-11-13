@@ -339,6 +339,14 @@ next_token:
     cmp ecx, 9
     jbe .number
 .notdot:
+    cmp al, '#'
+    jne .nohash
+    mov rbx, rsi                ; nome privato #x: un identificatore come gli altri,
+    mov byte [rsi], 1           ; ma con un primo byte che nessuno scrive: resta invisibile a keys/for-in
+    inc rsi
+    mov rdx, [lx_end]
+    jmp .il
+.nohash:
     cmp al, '"'
     je .string
     cmp al, "'"

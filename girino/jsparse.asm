@@ -52,6 +52,12 @@ KW undefined
 KW this
 KW class
 KW arguments
+KW extends
+KW super
+KW static
+KW get
+KW set
+KW constructor
 KW_COUNT equ kwi
 
 section .rodata
@@ -60,7 +66,7 @@ kwnames:
     db "do", 0, "return", 0, "break", 0, "continue", 0, "throw", 0, "try", 0, "catch", 0
     db "finally", 0, "switch", 0, "case", 0, "default", 0, "new", 0, "typeof", 0, "delete", 0
     db "void", 0, "in", 0, "of", 0, "instanceof", 0, "true", 0, "false", 0, "null", 0
-    db "undefined", 0, "this", 0, "class", 0, "arguments", 0
+    db "undefined", 0, "this", 0, "class", 0, "arguments", 0, "extends", 0, "super", 0, "static", 0, "get", 0, "set", 0, "constructor", 0
 m_unexpected: db "token inatteso", 0
 m_expected:  db "manca un simbolo atteso", 0
 m_semi:      db "manca il punto e virgola", 0
@@ -279,7 +285,7 @@ parse_statement:
     cmp rax, [kw + KW_switch]
     je parse_switch
     cmp rax, [kw + KW_class]
-    je .class
+    je parse_class_stmt
     jmp parse_expr_stmt
 .var:
     xor edi, edi
@@ -319,9 +325,7 @@ parse_statement:
     call consume_semi
     pop rdi
     jmp node_new
-.class:
-    lea rdi, [m_class]
-    jmp throw_syntax
+
 
 parse_expr_stmt:
     push rbx
@@ -1725,6 +1729,9 @@ parse_primary:
     call parse_function
     jmp .out
 .id:
+    mov edi, E_SUPER
+    cmp rax, [kw + KW_super]
+    je .lit
     cmp rax, [kw + KW_class]
     je .cls
     cmp rax, [kw + KW_arguments]
@@ -1737,8 +1744,8 @@ parse_primary:
     mov [rax + JN_A], rcx
     jmp .adv
 .cls:
-    lea rdi, [m_class]
-    jmp throw_syntax
+    call parse_class
+    jmp .out
 .lit:
     call node_new
     jmp .adv
@@ -1803,6 +1810,203 @@ parse_primary:
     pop rbx
     ret
 
+
+; ============================================================================
+;  Classi
+; ============================================================================
+; parse_class_stmt: class Nome ... { }  ->  let Nome = <classe>
+parse_class_stmt:
+    push rbx
+    push r12
+    call parse_class
+    mov r12, rax
+    mov edi, S_DECL
+    call node_new
+    mov rbx, rax
+    mov edi, E_IDENT
+    call node_new
+    mov rcx, [r12 + JN_NAME]
+    mov [rax + JN_A], rcx
+    mov [rbx + JN_A], rax
+    mov [rbx + JN_B], r12
+    mov edi, S_VAR
+    call node_new
+    mov dword [rax + JN_OP], 1
+    mov [rax + JN_A], rbx
+    inc qword [decl_count]
+    pop r12
+    pop rbx
+    ret
+
+; parse_class: il token e' "class" -> rax = nodo E_CLASS
+;   NAME = nome, a = extends, b = membri (E_PROP: a chiave, b funzione o valore,
+;   OP = 0 metodo / 1 get / 2 set / 3 campo, FLAGS bit0 = chiave calcolata, bit1 = static),
+;   c = costruttore (E_FUNC)
+parse_class:
+    push rbx
+    push r12
+    push r13
+    push r14
+    call next_token
+    mov edi, E_CLASS
+    call node_new
+    mov rbx, rax
+    xor r12d, r12d
+    cmp dword [tok_type], TK_IDENT
+    jne .ext
+    mov rax, [tok_val]
+    cmp rax, [kw + KW_extends]
+    je .ext
+    mov [rbx + JN_NAME], rax
+    call next_token
+.ext:
+    IFNKW KW_extends, .body
+    call next_token
+    call parse_call
+    mov [rbx + JN_A], rax
+.body:
+    mov edi, '{'
+    call expect
+.ml:
+    IFNP '}', .m0
+    jmp .end
+.m0:
+    IFNP ';', .m1
+    call next_token
+    jmp .ml
+.m1:
+    mov edi, E_PROP
+    call node_new
+    mov r13, rax
+    xor r14d, r14d              ; bit1 = static
+    IFNKW KW_static, .acc
+    call next_token
+    IFNP '(', .st1
+    jmp .sname
+.st1:
+    IFNP '=', .st2
+    jmp .sname
+.st2:
+    or r14d, 2
+    jmp .acc
+.sname:                         ; un membro che si chiama proprio "static"
+    mov rcx, [kw + KW_static]
+    mov [r13 + JN_A], rcx
+    jmp .after
+.acc:
+    IFNKW KW_get, .noget
+    mov dword [r13 + JN_OP], 1
+    jmp .acc2
+.noget:
+    IFNKW KW_set, .key
+    mov dword [r13 + JN_OP], 2
+.acc2:
+    push qword [tok_val]
+    call next_token
+    IFNP '(', .a1
+    jmp .asname
+.a1:
+    IFNP '=', .a2
+    jmp .asname
+.a2:
+    IFNP ';', .a3
+    jmp .asname
+.a3:
+    IFNP '}', .a4
+    jmp .asname
+.a4:
+    add rsp, 8                  ; e' davvero un accessorio: la chiave segue
+    jmp .key
+.asname:                        ; get/set era il nome del membro
+    pop rcx
+    mov dword [r13 + JN_OP], 0
+    mov [r13 + JN_A], rcx
+    jmp .after
+.key:
+    mov eax, [tok_type]
+    cmp eax, TK_IDENT
+    je .kid
+    cmp eax, TK_STR
+    je .kid
+    cmp eax, TK_NUM
+    je .knum
+    IFNP '[', .bad
+    call next_token
+    call parse_assign
+    mov [r13 + JN_A], rax
+    or r14d, 1
+    mov edi, ']'
+    call expect
+    jmp .after
+.knum:
+    mov rdi, [tok_val]
+    call num_key
+    mov [r13 + JN_A], rax
+    call next_token
+    jmp .after
+.kid:
+    mov rcx, [tok_val]
+    mov [r13 + JN_A], rcx
+    call next_token
+.after:
+    mov [r13 + JN_FLAGS], r14d
+    IFNP '(', .field
+    mov edi, E_FUNC
+    call node_new
+    push rbx
+    mov rbx, rax
+    inc qword [func_count]
+    call parse_params
+    call parse_func_body
+    mov rax, rbx
+    pop rbx
+    test dword [r13 + JN_FLAGS], 1
+    jnz .nonm
+    mov rcx, [r13 + JN_A]
+    mov [rax + JN_NAME], rcx
+.nonm:
+    mov [r13 + JN_B], rax
+    ; il costruttore: non e' un membro, e' la classe stessa
+    test dword [r13 + JN_FLAGS], 3
+    jnz .link
+    cmp dword [r13 + JN_OP], 0
+    jne .link
+    mov rcx, [r13 + JN_A]
+    cmp rcx, [kw + KW_constructor]
+    jne .link
+    mov [rbx + JN_C], rax
+    jmp .ml
+.field:
+    mov dword [r13 + JN_OP], 3
+    IFNP '=', .nofi
+    call next_token
+    call parse_assign
+    mov [r13 + JN_B], rax
+.nofi:
+    call consume_semi
+.link:
+    test r12, r12
+    jnz .app
+    mov [rbx + JN_B], r13
+    mov r12, r13
+    jmp .ml
+.app:
+    mov [r12 + JN_NEXT], r13
+    mov r12, r13
+    jmp .ml
+.end:
+    mov edi, '}'
+    call expect
+    mov rax, rbx
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.bad:
+    lea rdi, [m_unexpected]
+    jmp throw_syntax
+
 parse_object:                   ; il token e' '{'
     push rbx
     push r12
@@ -1854,6 +2058,34 @@ parse_object:                   ; il token e' '{'
     jmp .after
 .kid:
     mov rcx, [tok_val]
+    cmp rcx, [kw + KW_get]
+    je .acc
+    cmp rcx, [kw + KW_set]
+    jne .kid0
+.acc:
+    mov [r13 + JN_A], rcx
+    call next_token             ; get/set seguiti da un nome: e' un accessorio
+    IFNP ':', .ac1
+    jmp .after
+.ac1:
+    IFNP ',', .ac2
+    jmp .short
+.ac2:
+    IFNP '}', .ac3
+    jmp .short
+.ac3:
+    IFNP '(', .ac4
+    jmp .after
+.ac4:
+    mov rax, [r13 + JN_A]       ; il nome vero e' il token attuale
+    mov edx, 3
+    cmp rax, [kw + KW_set]
+    jne .ac5
+    mov edx, 4
+.ac5:
+    mov [r13 + JN_OP], edx
+    jmp .key
+.kid0:
     mov [r13 + JN_A], rcx
     call next_token
     IFNP ',', .kid2                 ; scorciatoia: { a, b }
