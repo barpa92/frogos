@@ -59,6 +59,8 @@ KW get
 KW set
 KW constructor
 KW yield
+KW async
+KW await
 KW_COUNT equ kwi
 
 section .rodata
@@ -67,7 +69,7 @@ kwnames:
     db "do", 0, "return", 0, "break", 0, "continue", 0, "throw", 0, "try", 0, "catch", 0
     db "finally", 0, "switch", 0, "case", 0, "default", 0, "new", 0, "typeof", 0, "delete", 0
     db "void", 0, "in", 0, "of", 0, "instanceof", 0, "true", 0, "false", 0, "null", 0
-    db "undefined", 0, "this", 0, "class", 0, "arguments", 0, "extends", 0, "super", 0, "static", 0, "get", 0, "set", 0, "constructor", 0, "yield", 0
+    db "undefined", 0, "this", 0, "class", 0, "arguments", 0, "extends", 0, "super", 0, "static", 0, "get", 0, "set", 0, "constructor", 0, "yield", 0, "async", 0, "await", 0
 m_unexpected: db "token inatteso", 0
 m_expected:  db "manca un simbolo atteso", 0
 m_semi:      db "manca il punto e virgola", 0
@@ -83,6 +85,8 @@ decl_count:     resq 1
 func_count:     resq 1
 uses_args:      resq 1
 in_gen:         resq 1
+in_async:       resq 1
+pending_async:  resq 1
 pending_gen:    resq 1
 
 section .text
@@ -289,6 +293,24 @@ parse_statement:
     je parse_switch
     cmp rax, [kw + KW_class]
     je parse_class_stmt
+    cmp rax, [kw + KW_async]
+    je .asyncstmt
+    jmp parse_expr_stmt
+.asyncstmt:
+    sub rsp, 48
+    mov rdi, rsp
+    call save_lex
+    call next_token
+    cmp dword [tok_nl], 0
+    jne .asr
+    IFNKW KW_function, .asr
+    mov qword [pending_async], 1
+    add rsp, 48
+    jmp .func
+.asr:
+    mov rdi, rsp
+    call restore_lex
+    add rsp, 48
     jmp parse_expr_stmt
 .var:
     xor edi, edi
@@ -1022,6 +1044,14 @@ parse_func_body:
     push r12
     push r13
     push qword [in_gen]
+    push qword [in_async]
+    mov rax, [pending_async]
+    mov [in_async], rax
+    mov qword [pending_async], 0
+    test rax, rax
+    jz .nasy
+    or dword [rbx + JN_FLAGS], JF_GEN | JF_ASYNC
+.nasy:
     mov rax, [pending_gen]
     mov [in_gen], rax
     mov qword [pending_gen], 0
@@ -1048,6 +1078,7 @@ parse_func_body:
 .na:
     mov [var_list], r12
     mov [uses_args], r13
+    pop qword [in_async]
     pop qword [in_gen]
     pop r13
     pop r12
@@ -1063,6 +1094,11 @@ parse_arrow:
     mov rbx, rax
     inc qword [func_count]
     or dword [rbx + JN_FLAGS], JF_ARROW
+    cmp qword [pending_async], 0
+    je .noasync
+    or dword [rbx + JN_FLAGS], JF_GEN | JF_ASYNC
+    mov qword [pending_async], 0
+.noasync:
     cmp dword [tok_type], TK_IDENT
     jne .paren
     mov edi, E_IDENT
@@ -1078,13 +1114,23 @@ parse_arrow:
     mov edi, P_ARROW
     call expect
     IFNP '{', .expr
+    test dword [rbx + JN_FLAGS], JF_ASYNC
+    jz .nb
+    mov qword [pending_async], 1
+.nb:
     call parse_func_body
     jmp .done
 .expr:                          ; corpo a espressione: return <espressione>
     mov r12, [var_list]
     mov r13, [uses_args]
     mov qword [var_list], 0
+    push qword [in_async]
+    xor eax, eax
+    test dword [rbx + JN_FLAGS], JF_ASYNC
+    setnz al
+    mov [in_async], rax
     call parse_assign
+    pop qword [in_async]
     mov r8, rax
     mov edi, S_RETURN
     call node_new
@@ -1469,6 +1515,19 @@ parse_unary:
     push r12
     cmp dword [tok_type], TK_PUNCT
     jne .kw
+    jmp .punct
+.await:                         ; await x  =  yield x (lo pilota la Promise di __asyncRun)
+    call next_token
+    call parse_unary
+    mov rbx, rax
+    mov edi, E_YIELD
+    call node_new
+    mov [rax + JN_A], rbx
+    mov dword [rax + JN_FLAGS], 2
+    pop r12
+    pop rbx
+    ret
+.punct:
     mov rax, [tok_val]
     cmp eax, '!'
     je .un
@@ -1511,6 +1570,11 @@ parse_unary:
     cmp dword [tok_type], TK_IDENT
     jne .post
     mov rax, [tok_val]
+    cmp rax, [kw + KW_await]
+    jne .nawait
+    cmp qword [in_async], 0
+    jne .await
+.nawait:
     cmp rax, [kw + KW_typeof]
     jne .k1
     mov r12d, E_TYPEOF
@@ -1842,6 +1906,8 @@ parse_primary:
     call parse_function
     jmp .out
 .id:
+    cmp rax, [kw + KW_async]
+    je .async
     mov edi, E_SUPER
     cmp rax, [kw + KW_super]
     je .lit
@@ -1859,6 +1925,47 @@ parse_primary:
 .cls:
     call parse_class
     jmp .out
+.async:                         ; async function / async (x) => / async x =>  (altrimenti e' un nome)
+    sub rsp, 48
+    mov rdi, rsp
+    call save_lex
+    call next_token
+    cmp dword [tok_nl], 0
+    jne .arest
+    cmp dword [tok_type], TK_IDENT
+    jne .ay1
+    mov rax, [tok_val]
+    cmp rax, [kw + KW_function]
+    jne .ay2
+    mov qword [pending_async], 1
+    add rsp, 48
+    xor edi, edi
+    call parse_function
+    jmp .out
+.ay2:
+    call is_arrow_ahead
+    test eax, eax
+    jz .arest
+    jmp .aarrow
+.ay1:
+    IFNP '(', .arest
+    call is_arrow_ahead
+    test eax, eax
+    jz .arest
+.aarrow:
+    mov qword [pending_async], 1
+    add rsp, 48
+    call parse_arrow
+    jmp .out
+.arest:
+    mov rdi, rsp
+    call restore_lex
+    add rsp, 48
+    mov edi, E_IDENT
+    call node_new
+    mov rcx, [tok_val]
+    mov [rax + JN_A], rcx
+    jmp .adv
 .lit:
     call node_new
     jmp .adv
@@ -2012,6 +2119,32 @@ parse_class:
     mov qword [pending_gen], 1
     jmp .key
 .nostar:
+    IFNKW KW_async, .noasync2
+    push qword [tok_val]
+    call next_token
+    IFNP '(', .as1
+    jmp .asyname
+.as1:
+    IFNP '=', .as2
+    jmp .asyname
+.as2:
+    IFNP ';', .as3
+    jmp .asyname
+.as3:
+    IFNP '}', .as4
+    jmp .asyname
+.as4:
+    add rsp, 8
+    mov qword [pending_async], 1
+    IFNP '*', .key
+    call next_token
+    mov qword [pending_gen], 1
+    jmp .key
+.asyname:
+    pop rcx
+    mov [r13 + JN_A], rcx
+    jmp .after
+.noasync2:
     IFNKW KW_get, .noget
     mov dword [r13 + JN_OP], 1
     jmp .acc2
@@ -2180,6 +2313,8 @@ parse_object:                   ; il token e' '{'
     jmp .after
 .kid:
     mov rcx, [tok_val]
+    cmp rcx, [kw + KW_async]
+    je .asy
     cmp rcx, [kw + KW_get]
     je .acc
     cmp rcx, [kw + KW_set]
@@ -2206,6 +2341,26 @@ parse_object:                   ; il token e' '{'
     mov edx, 4
 .ac5:
     mov [r13 + JN_OP], edx
+    jmp .key
+.asy:
+    mov [r13 + JN_A], rcx
+    call next_token
+    IFNP ':', .asy1
+    jmp .after
+.asy1:
+    IFNP ',', .asy2
+    jmp .short
+.asy2:
+    IFNP '}', .asy3
+    jmp .short
+.asy3:
+    IFNP '(', .asy4
+    jmp .after
+.asy4:
+    mov qword [pending_async], 1
+    IFNP '*', .key
+    call next_token
+    mov qword [pending_gen], 1
     jmp .key
 .kid0:
     mov [r13 + JN_A], rcx

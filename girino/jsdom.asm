@@ -1749,6 +1749,33 @@ c_fn_pre: db "(function(event){", 0
 c_fn_post: db 10, "})", 0
 section .text
 
+nat_fetchtext:                  ; __fetch(url) -> testo della risposta, oppure null (net_msg dice perche')
+    push rbx
+    sub rsp, 2064
+    mov rdi, [rsi]
+    call cs_of
+    mov rcx, rdx
+    mov rdx, rax
+    mov rdi, rsp
+    lea rsi, [cur_url]
+    call url_resolve
+    mov rdi, rsp
+    call fetch
+    test rax, rax
+    jz .fail
+    mov rdi, rax
+    mov rsi, rdx
+    call str_new
+    mov rcx, STR_TAG
+    or rax, rcx
+    jmp .out
+.fail:
+    mov rax, V_NULL
+.out:
+    add rsp, 2064
+    pop rbx
+    ret
+
 nat_navigate:
     mov rdi, [rsi]
     call cs_of
@@ -2213,6 +2240,7 @@ js_dom_init:
     DEFN [global_obj], "clearInterval", nat_cleartimer
     DEFN [global_obj], "__mkfn", nat_mkfn
     DEFN [global_obj], "__navigate", nat_navigate
+    DEFN [global_obj], "__fetch", nat_fetchtext
     DEFN [global_obj], "__reload", nat_reload
     DEFN [global_obj], "__back", nat_back
     ; document

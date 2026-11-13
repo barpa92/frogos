@@ -356,7 +356,6 @@ function open() { return null; }
 function close() {}
 function focus() {}
 function matchMedia() { return { matches: false, addListener: function () {}, addEventListener: function () {} }; }
-function queueMicrotask(f) { setTimeout(f, 0); }
 var performance = { now: function () { return Date.now() - __t0; } };
 var navigator = { userAgent: 'Mozilla/5.0 (Frog OS; x86_64) Girino/0.1', language: 'it', languages: ['it'], platform: 'Frog', onLine: true, cookieEnabled: false };
 var screen = { width: innerWidth, height: innerHeight, availWidth: innerWidth, availHeight: innerHeight, colorDepth: 24 };
@@ -395,3 +394,51 @@ var sessionStorage = __makeStorage();
   location.reload = function () { __reload(); };
   location.toString = function () { return location.href; };
 })();
+
+// ---- fetch / XMLHttpRequest (sincroni sotto: la rete blocca finche' la risposta e' arrivata) ----
+function Headers(init) { this._h = {}; if (init) { var k = Object.keys(init); for (var i = 0; i < k.length; i++) this._h[k[i].toLowerCase()] = String(init[k[i]]); } }
+Headers.prototype.get = function (k) { var v = this._h[String(k).toLowerCase()]; return v === undefined ? null : v; };
+Headers.prototype.has = function (k) { return String(k).toLowerCase() in this._h; };
+Headers.prototype.set = function (k, v) { this._h[String(k).toLowerCase()] = String(v); };
+Headers.prototype.forEach = function (f) { for (var k in this._h) f(this._h[k], k, this); };
+function Response(body, init) {
+  init = init || {};
+  this._b = body === undefined || body === null ? "" : String(body);
+  this.status = init.status === undefined ? 200 : init.status;
+  this.ok = this.status >= 200 && this.status < 300;
+  this.statusText = init.statusText || (this.ok ? "OK" : "");
+  this.headers = new Headers(init.headers);
+  this.url = init.url || "";
+  this.bodyUsed = false;
+}
+Response.prototype.text = function () { this.bodyUsed = true; return Promise.resolve(this._b); };
+Response.prototype.json = function () { var b = this._b; return new Promise(function (r) { r(JSON.parse(b)); }); };
+Response.prototype.clone = function () { return new Response(this._b, { status: this.status, url: this.url }); };
+function fetch(url, opts) {
+  return new Promise(function (resolve, reject) {
+    var u = typeof url === "string" ? url : (url && url.url) || String(url);
+    var body = __fetch(u);
+    if (body === null) reject(new TypeError("Failed to fetch " + u));
+    else resolve(new Response(body, { status: 200, url: u }));
+  });
+}
+function XMLHttpRequest() { this.readyState = 0; this.status = 0; this.responseText = ""; this.response = ""; this._h = {}; }
+XMLHttpRequest.prototype.open = function (m, u) { this._m = m; this._u = u; this.readyState = 1; };
+XMLHttpRequest.prototype.setRequestHeader = function (k, v) { this._h[k] = v; };
+XMLHttpRequest.prototype.getResponseHeader = function () { return null; };
+XMLHttpRequest.prototype.abort = function () { this._abort = true; };
+XMLHttpRequest.prototype.send = function () {
+  var x = this;
+  setTimeout(function () {
+    if (x._abort) return;
+    var body = __fetch(x._u);
+    x.readyState = 4;
+    if (body === null) { x.status = 0; if (x.onerror) x.onerror({ type: "error" }); }
+    else {
+      x.status = 200; x.statusText = "OK"; x.responseText = body; x.response = x.responseType === "json" ? JSON.parse(body) : body;
+      if (x.onreadystatechange) x.onreadystatechange({ type: "readystatechange" });
+      if (x.onload) x.onload({ type: "load" });
+    }
+    if (x.onloadend) x.onloadend({ type: "loadend" });
+  }, 0);
+};

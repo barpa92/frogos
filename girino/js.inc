@@ -68,7 +68,8 @@ JF_CLOSURE  equ 4               ; il ciclo contiene funzioni
 JF_ARGS     equ 8               ; la funzione usa "arguments"
 JF_CONST    equ 16
 JF_LET      equ 32
-JF_GEN      equ 64              ; function*
+JF_GEN      equ 64              ; function* (anche async: e' un generatore pilotato da una Promise)
+JF_ASYNC    equ 128
 
 ; tipi di nodo: espressioni
 E_NUM       equ 1

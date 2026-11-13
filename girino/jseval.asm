@@ -597,9 +597,25 @@ call_function:
     jne .gstart
     mov rdi, r12                ; function*: si crea il generatore, il corpo parte al primo next()
     mov rsi, rbp
+    test dword [rbx + JN_FLAGS], JF_ARROW
+    jz .gt
+    mov rsi, [r12 + O_Y]
+.gt:
     mov rdx, r13
     mov rcx, r14
     call gen_create
+    test dword [rbx + JN_FLAGS], JF_ASYNC
+    jz .out
+    push rax                    ; async: il generatore lo pilota __asyncRun, che restituisce una Promise
+    mov rdi, [global_scope]
+    mov rsi, [asyncrun_kw]
+    call scope_find
+    mov rdi, [rax + 8]
+    mov rsi, V_UNDEF
+    mov rdx, rsp
+    mov ecx, 1
+    call call_function
+    add rsp, 8
     jmp .out
 .gstart:
     mov dword [gen_starting], 0
@@ -959,6 +975,12 @@ js_page_init:
     lea rdi, [s_selfk]
     call intern_c
     mov [self_kw], rax
+    lea rdi, [s_drain]
+    call intern_c
+    mov [drain_kw], rax
+    lea rdi, [s_asyncrun]
+    call intern_c
+    mov [asyncrun_kw], rax
     lea rdi, [src_dbase]        ; costruttori predefiniti delle classi, scritti in JavaScript
     mov esi, src_dbase_len
     call js_parse_program
@@ -978,6 +1000,8 @@ s_parent:   db "%parent", 0
 s_classk:   db "%class", 0
 s_csk:      db "%cs", 0
 s_selfk:    db "%self", 0
+s_drain:    db "__drain", 0
+s_asyncrun: db "__asyncRun", 0
 m_genrun:   db "il generatore e' gia' in esecuzione", 0
 m_genout:   db "yield fuori da un generatore", 0
 m_notgen:   db "non e' un generatore", 0
@@ -1002,6 +1026,9 @@ script_src: resq 1
 script_len: resq 1
 arguments_kw: resq 1
 jump_label: resq 1
+draining:   resq 1
+drain_kw:   resq 1
+asyncrun_kw: resq 1
 cur_gen:    resq 1
 gen_proto:  resq 1
 gen_starting: resd 2
@@ -1031,7 +1058,8 @@ js_run_script:
     mov [script_src], rdi
     mov [script_len], rsi
     lea rdi, [_js_run_script_b]
-    jmp on_stack
+    call on_stack
+    jmp drain_microtasks
 _js_run_script_b:
     mov rdi, [script_src]
     mov rsi, [script_len]
@@ -1044,7 +1072,33 @@ js_call_safe:
     mov [safe_argc], rcx
     lea rdi, [_js_call_safe_b]
     call on_stack
-    mov rax, [safe_result]
+    push qword [safe_result]
+    call drain_microtasks
+    pop rax
+    ret
+
+; drain_microtasks: dopo ogni script, timer o evento si eseguono le micro-attivita' (Promise)
+drain_microtasks:
+    cmp byte [draining], 0
+    jne .r
+    mov rdi, [global_scope]
+    test rdi, rdi
+    jz .r
+    mov rsi, [drain_kw]
+    call scope_find
+    test rax, rax
+    jz .r
+    mov rax, [rax + 8]
+    mov byte [draining], 1
+    mov [safe_fn], rax
+    mov rax, V_UNDEF
+    mov [safe_this], rax
+    mov qword [safe_args], 0
+    mov qword [safe_argc], 0
+    lea rdi, [_js_call_safe_b]
+    call on_stack
+    mov byte [draining], 0
+.r:
     ret
 _js_call_safe_b:
     mov rdi, [safe_fn]

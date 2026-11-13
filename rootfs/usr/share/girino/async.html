@@ -1,0 +1,5 @@
+<html><body><script>
+fetch("/usr/share/girino/data.json").then(function (r) { return r.json(); }).then(function (d) { console.log("json", d.a.length); });
+(async function () { var r = await fetch("/usr/share/girino/data.json"); console.log(r.ok, (await r.text()).trim()); try { await fetch("/usr/share/girino/no.json"); } catch (e) { console.log("errore", e.message); } })();
+var x = new XMLHttpRequest(); x.open("GET", "/usr/share/girino/data.json"); x.onload = function () { console.log("xhr", x.status, x.responseText.length); }; x.send();
+</script></body></html>

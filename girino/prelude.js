@@ -853,3 +853,115 @@ class WeakSet {
   has(k) { return this._s.has(k); }
   delete(k) { return this._s.delete(k); }
 }
+
+// ---- Promise, micro-attivita', async/await ------------------------------------------------------
+var __mq = [], __mqi = 0;
+function __enqueue(f) { __mq.push(f); }
+function __drain() {
+  while (__mqi < __mq.length) {
+    var f = __mq[__mqi++];
+    try { f(); } catch (e) { console.error("Uncaught (in promise) " + (e && e.message !== undefined ? e.message : e)); }
+  }
+  __mq = []; __mqi = 0;
+}
+function queueMicrotask(f) { __enqueue(f); }
+class Promise {
+  constructor(executor) {
+    if (typeof executor !== "function") throw new TypeError("Promise resolver is not a function");
+    this._s = 0; this._v = undefined; this._h = []; this._handled = false;
+    var self = this, done = false;
+    function resolve(v) { if (done) return; done = true; __resolvePromise(self, v); }
+    function reject(e) { if (done) return; done = true; __settle(self, 2, e); }
+    try { executor(resolve, reject); } catch (e) { reject(e); }
+  }
+  then(onOk, onErr) {
+    var self = this;
+    return new Promise(function (resolve, reject) {
+      function run(fn, v, isErr) {
+        if (typeof fn !== "function") { if (isErr) reject(v); else resolve(v); return; }
+        try { resolve(fn(v)); } catch (e) { reject(e); }
+      }
+      var h = function () { if (self._s === 1) run(onOk, self._v, false); else run(onErr, self._v, true); };
+      self._handled = true;
+      if (self._s === 0) self._h.push(h); else __enqueue(h);
+    });
+  }
+  catch(onErr) { return this.then(undefined, onErr); }
+  finally(f) {
+    return this.then(function (v) { return Promise.resolve(f()).then(function () { return v; }); },
+                     function (e) { return Promise.resolve(f()).then(function () { throw e; }); });
+  }
+  static resolve(v) { if (v instanceof Promise) return v; return new Promise(function (r) { r(v); }); }
+  static reject(e) { return new Promise(function (_, r) { r(e); }); }
+  static all(it) {
+    var items = Array.from(it);
+    return new Promise(function (resolve, reject) {
+      var out = new Array(items.length), left = items.length, i;
+      if (left === 0) { resolve(out); return; }
+      items.forEach(function (p, i) {
+        Promise.resolve(p).then(function (v) { out[i] = v; if (--left === 0) resolve(out); }, reject);
+      });
+    });
+  }
+  static allSettled(it) {
+    return Promise.all(Array.from(it).map(function (p) {
+      return Promise.resolve(p).then(function (v) { return { status: "fulfilled", value: v }; },
+                                     function (e) { return { status: "rejected", reason: e }; });
+    }));
+  }
+  static race(it) {
+    return new Promise(function (resolve, reject) {
+      Array.from(it).forEach(function (p) { Promise.resolve(p).then(resolve, reject); });
+    });
+  }
+  static any(it) {
+    var items = Array.from(it);
+    return new Promise(function (resolve, reject) {
+      var left = items.length, errs = [];
+      if (left === 0) { reject(new Error("All promises were rejected")); return; }
+      items.forEach(function (p, i) {
+        Promise.resolve(p).then(resolve, function (e) { errs[i] = e; if (--left === 0) reject(new Error("All promises were rejected")); });
+      });
+    });
+  }
+}
+function __settle(p, state, v) {
+  if (p._s !== 0) return;
+  p._s = state; p._v = v;
+  var hs = p._h; p._h = [];
+  for (var i = 0; i < hs.length; i++) __enqueue(hs[i]);
+  if (state === 2 && hs.length === 0) {
+    __enqueue(function () {
+      if (!p._handled) console.error("Uncaught (in promise) " + (v && v.message !== undefined ? v.message : v));
+    });
+  }
+}
+function __resolvePromise(p, v) {
+  if (v === p) { __settle(p, 2, new TypeError("Chaining cycle detected for promise")); return; }
+  if (v !== null && (typeof v === "object" || typeof v === "function")) {
+    var then;
+    try { then = v.then; } catch (e) { __settle(p, 2, e); return; }
+    if (typeof then === "function") {
+      var used = false;
+      __enqueue(function () {
+        try {
+          then.call(v, function (x) { if (!used) { used = true; __resolvePromise(p, x); } },
+                       function (e) { if (!used) { used = true; __settle(p, 2, e); } });
+        } catch (e) { if (!used) { used = true; __settle(p, 2, e); } }
+      });
+      return;
+    }
+  }
+  __settle(p, 1, v);
+}
+function __asyncRun(g) {
+  return new Promise(function (resolve, reject) {
+    function step(method, arg) {
+      var r;
+      try { r = g[method](arg); } catch (e) { reject(e); return; }
+      if (r.done) resolve(r.value);
+      else Promise.resolve(r.value).then(function (v) { step("next", v); }, function (e) { step("throw", e); });
+    }
+    step("next", undefined);
+  });
+}

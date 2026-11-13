@@ -221,6 +221,9 @@ def girino_tests():
     vm.send("girino --run /usr/share/girino/css1.html 400; echo FAT''TO")
     out, _ = vm.read_until("FATTO", 30)
     check("Girino: <link rel=stylesheet> caricato e applicato", '#ff0000 256 "rosso"' in out and '#0000ff 256 "blu"' in out)
+    vm.send("girino --run /usr/share/girino/async.html 400; echo FAT''TO")
+    out, _ = vm.read_until("FATTO", 30)
+    check("Girino: Promise, async/await, fetch ed XMLHttpRequest", "json 2" in out and "errore Failed to fetch" in out and "xhr 200 12" in out and "true {" in out)
     vm.kill()
 
 
