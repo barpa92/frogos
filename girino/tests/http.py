@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Prove HTTP di Girino contro un server locale con i casi limite visti su Internet.
+uso: python3 girino/tests/http.py [percorso-di-girino]"""
+import os, socket, subprocess, sys, threading, time, zlib, gzip
+
+G = sys.argv[1] if len(sys.argv) > 1 else "build/girino/girino"
+BODY = ("<html><body><p>rana " + "verde " * 3000 + "fine</p></body></html>").encode()
+
+
+def risposta(path):
+    """-> (intestazioni, corpo, chiudi): chiudi=False tiene aperta la connessione (keep-alive ostinato)"""
+    h = ["HTTP/1.1 200 OK", "Content-Type: text/html"]
+    if path == "/lungo-aperto":            # Content-Length, ma la connessione resta aperta
+        return h + ["Content-Length: %d" % len(BODY)], BODY, False
+    if path == "/chunked-aperto":          # chunked a pezzi, connessione aperta
+        b, i = b"", 0
+        while i < len(BODY):
+            p = BODY[i:i + 777]; b += b"%x\r\n" % len(p) + p + b"\r\n"; i += 777
+        return h + ["Transfer-Encoding: chunked"], b + b"0\r\n\r\n", False
+    if path == "/gzip":
+        return h + ["Content-Encoding: gzip", "Content-Length: %d" % len(gzip.compress(BODY))], gzip.compress(BODY), True
+    if path == "/zlib":
+        z = zlib.compress(BODY)
+        return h + ["Content-Encoding: deflate", "Content-Length: %d" % len(z)], z, True
+    if path == "/deflate-puro":
+        c = zlib.compressobj(9, zlib.DEFLATED, -15); z = c.compress(BODY) + c.flush()
+        return h + ["Content-Encoding: deflate"], z, True
+    if path == "/gzip-chunked":
+        z = gzip.compress(BODY); b = b"%x\r\n" % len(z) + z + b"\r\n0\r\n\r\n"
+        return h + ["Content-Encoding: gzip", "Transfer-Encoding: chunked"], b, False
+    if path == "/rotto":
+        return h + ["Content-Encoding: gzip"], b"\x1f\x8b\x08\x00" + b"spazzatura" * 5, True
+    if path.startswith("/rimanda/"):
+        n = int(path.split("/")[2])
+        loc = "/rimanda/%d" % (n - 1) if n > 1 else "/lungo-aperto"
+        return ["HTTP/1.1 302 Found", "Location: " + loc, "Content-Length: 0"], b"", False
+    if path == "/vuoto":
+        return ["HTTP/1.1 204 No Content"], b"", False
+    if path == "/lento":                   # a gocce: 10 pezzi, uno ogni 0,3 s, poi chiude
+        return h, None, True
+    return ["HTTP/1.1 404 Not Found", "Content-Length: 9"], b"non c'e'\n", True
+
+
+def servi(c):
+    try:
+        req = b""
+        while b"\r\n\r\n" not in req:
+            d = c.recv(4096)
+            if not d: return
+            req += d
+        path = req.split(b" ")[1].decode()
+        h, body, chiudi = risposta(path)
+        c.sendall(("\r\n".join(h) + "\r\n\r\n").encode())
+        if body is None:
+            for i in range(10):
+                c.sendall(b"goccia %d\n" % i); time.sleep(0.3)
+        else:
+            for i in range(0, len(body), 1000):     # a pezzi, come una rete vera
+                c.sendall(body[i:i + 1000])
+        if not chiudi:
+            time.sleep(30)                          # il server "dimentica" di chiudere
+        c.close()
+    except OSError:
+        pass
+
+
+s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+s.bind(("127.0.0.1", 0)); s.listen(16); port = s.getsockname()[1]
+threading.Thread(target=lambda: [threading.Thread(target=servi, args=(s.accept()[0],), daemon=True).start() for _ in iter(int, 1)], daemon=True).start()
+
+env = dict(os.environ, GIRINO_FONT="girino/tests/font.bin")
+casi = [("/lungo-aperto", BODY), ("/chunked-aperto", BODY), ("/gzip", BODY), ("/zlib", BODY), ("/deflate-puro", BODY),
+        ("/gzip-chunked", BODY), ("/rimanda/5", BODY), ("/vuoto", b""), ("/lento", b"".join(b"goccia %d\n" % i for i in range(10))),
+        ("/rotto", None), ("/rimanda/11", None)]
+male = 0
+for path, atteso in casi:
+    t = time.time()
+    r = subprocess.run([G, "--get", "http://127.0.0.1:%d%s" % (port, path)], capture_output=True, env=env, timeout=60)
+    dt = time.time() - t
+    ok = (r.stdout == atteso) if atteso is not None else (r.returncode != 0 and r.stdout == b"")
+    ok = ok and dt < 6
+    male += not ok
+    print("%s %-16s %5.1f s  %7d byte  %s" % ("ok  " if ok else "MALE", path, dt, len(r.stdout), r.stderr.decode(errors="replace").strip()[:70]))
+sys.exit(1 if male else 0)

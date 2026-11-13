@@ -9,6 +9,7 @@ bits 64
 %include "g.inc"
 
 extern page_ptr
+extern inflate
 extern palloc, read_file, url_resolve, copy_cstr, cstr_len, mem_eq
 
 RMAX        equ 8 << 20         ; massimo di una risposta (spazio di indirizzi: le pagine arrivano all'uso)
@@ -51,12 +52,15 @@ r_get:      db "GET ", 0
 r_mid:      db " HTTP/1.1", 13, 10, "Host: ", 0
 r_tail:     db 13, 10, "User-Agent: Girino/0.1 (Frog)", 13, 10
             db "Accept: text/html,text/plain;q=0.9,*/*;q=0.5", 13, 10
-            db "Accept-Encoding: identity", 13, 10
+            db "Accept-Encoding: gzip, deflate", 13, 10
             db "Connection: close", 13, 10, 13, 10, 0
 s_resolv:   db "/etc/resolv.conf", 0
 k_nameserver: db "nameserver", 0
 h_location: db "location:", 0
 h_te:       db "transfer-encoding:", 0
+h_clen:     db "content-length:", 0
+h_cenc:     db "content-encoding:", 0
+m_enc:      db "Risposta compressa non valida o in una codifica non supportata.", 0
 k_chunked:  db "chunked", 0
 
 section .text
@@ -392,6 +396,272 @@ dns_answer:
 ; ============================================================================
 ;  HTTP
 ; ============================================================================
+; decode_body: rdi = inizio della risposta (intestazioni), rsi = corpo, rdx = lunghezza
+; -> rax = corpo decodificato, rdx = lunghezza; CF se la codifica non va
+decode_body:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rsi
+    mov r13, rdx
+    mov rbx, rdi
+    mov rsi, rdi                ; intestazioni: fino al corpo
+    mov rdx, r12
+    mov rdi, h_cenc
+    call hdr_find
+    test rax, rax
+    jz .same
+    mov edx, [rax]
+    or edx, 0x20202020
+    cmp rcx, 8
+    jb .ng
+    cmp edx, 'iden'             ; identity
+    je .same
+.ng:
+    cmp rcx, 4
+    jb .bad
+    cmp edx, 'gzip'
+    je .gzip
+    cmp edx, 'x-gz'
+    je .gzip
+    cmp rcx, 7
+    jb .bad
+    cmp edx, 'defl'
+    je .defl
+    jmp .bad
+.gzip:                          ; 1f 8b 08 flag mtime(4) xfl os [extra] [nome] [commento] [crc16]
+    cmp r13, 18
+    jb .bad
+    cmp word [r12], 0x8B1F
+    jne .bad
+    cmp byte [r12 + 2], 8
+    jne .bad
+    movzx ecx, byte [r12 + 3]
+    lea rsi, [r12 + 10]
+    lea r8, [r12 + r13]
+    test cl, 4                  ; FEXTRA
+    jz .g1
+    movzx eax, word [rsi]
+    lea rsi, [rsi + rax + 2]
+.g1:
+    test cl, 8                  ; FNAME
+    jz .g2
+    call .skipz
+.g2:
+    test cl, 16                 ; FCOMMENT
+    jz .g3
+    call .skipz
+.g3:
+    test cl, 2                  ; FHCRC
+    jz .g4
+    add rsi, 2
+.g4:
+    lea rax, [r8 - 8]
+    cmp rsi, rax
+    ja .bad
+    mov r14d, [r8 - 4]          ; ISIZE: la lunghezza originale (mod 2^32)
+    mov rdx, rax
+    sub rdx, rsi
+    cmp r14, 256 << 20
+    ja .bad
+    jmp .inf
+.defl:                          ; zlib (78 xx) o deflate puro
+    mov rsi, r12
+    mov rdx, r13
+    cmp r13, 2
+    jb .bad
+    movzx eax, byte [r12]
+    and eax, 0x0F
+    cmp eax, 8
+    jne .raw
+    movzx eax, byte [r12]
+    shl eax, 8
+    mov al, [r12 + 1]
+    xor edx, edx
+    mov ecx, 31
+    div ecx
+    test edx, edx               ; (CMF*256 + FLG) multiplo di 31: intestazione zlib
+    mov rsi, r12
+    mov rdx, r13
+    jnz .raw
+    add rsi, 2
+    sub rdx, 2
+.raw:
+    mov r14, r13                ; capienza: 30 volte, tra 64 KiB e 64 MiB
+    imul r14, r14, 30
+    cmp r14, 64 << 10
+    jae .r1
+    mov r14d, 64 << 10
+.r1:
+    cmp r14, 64 << 20
+    jbe .inf
+    mov r14d, 64 << 20
+.inf:                           ; rsi = dati deflate, rdx = lunghezza, r14 = capienza
+    push rsi
+    push rdx
+    lea rdi, [r14 + 16]
+    call palloc
+    mov rbx, rax
+    pop rdx
+    pop rsi
+    mov rdi, rbx
+    mov rcx, r14
+    call inflate
+    test rax, rax
+    js .bad
+    lea rcx, [rbx + rax + 16]   ; dell'arena si tiene solo cio' che e' scritto
+    and rcx, -16
+    mov [page_ptr], rcx
+    mov rdx, rax
+    mov rax, rbx
+    clc
+    jmp .out
+.same:
+    mov rax, r12
+    mov rdx, r13
+    clc
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.bad:
+    stc
+    jmp .out
+.skipz:                         ; rsi su una stringa terminata da 0 -> dopo lo 0
+    cmp rsi, r8
+    jae .sz
+    lodsb
+    test al, al
+    jnz .skipz
+.sz:
+    ret
+
+; resp_complete: rdi = risposta, rsi = byte arrivati -> eax = 1 se e' gia' tutta
+; (Content-Length raggiunto, ultimo pezzo "chunked", 204/304 senza corpo). Serve con i
+; server che tengono aperta la connessione nonostante "Connection: close".
+resp_complete:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov rbx, rdi
+    lea r12, [rdi + rsi]        ; fine dei dati
+    cmp rsi, 16
+    jb .no
+.h:                             ; fine delle intestazioni
+    lea rax, [rdi + 3]
+    cmp rax, r12
+    jae .no
+    cmp dword [rdi], 0x0A0D0A0D
+    je .hend
+    inc rdi
+    jmp .h
+.hend:
+    lea r13, [rdi + 4]          ; inizio del corpo
+    cmp word [rbx + 9], '20'    ; 204 e 304: niente corpo
+    jne .s3
+    cmp byte [rbx + 11], '4'
+    je .yes
+.s3:
+    cmp word [rbx + 9], '30'
+    jne .cl
+    cmp byte [rbx + 11], '4'
+    je .yes
+.cl:
+    mov rsi, rbx
+    mov rdx, r13
+    mov rdi, h_te               ; chunked prima di Content-Length (come HTTP/1.1)
+    call hdr_find
+    test rax, rax
+    jnz .chunked
+    mov rsi, rbx
+    mov rdx, r13
+    mov rdi, h_clen
+    call hdr_find
+    test rax, rax
+    jz .no                      ; ne' l'uno ne' l'altro: si legge fino alla chiusura
+    xor r14d, r14d
+.dg:
+    test rcx, rcx
+    jz .cmpl
+    movzx edx, byte [rax]
+    sub edx, '0'
+    cmp edx, 9
+    ja .cmpl
+    imul r14, r14, 10
+    add r14, rdx
+    inc rax
+    dec rcx
+    jmp .dg
+.cmpl:
+    mov rax, r12
+    sub rax, r13
+    cmp rax, r14
+    jae .yes
+    jmp .no
+.chunked:                       ; si percorrono i pezzi: dimensione esadecimale, dati, CRLF
+    mov rdi, r13
+.ck:
+    xor r14d, r14d
+    xor ecx, ecx                ; cifre lette
+.hx:
+    cmp rdi, r12
+    jae .no
+    movzx eax, byte [rdi]
+    mov edx, eax
+    sub edx, '0'
+    cmp edx, 9
+    jbe .dig
+    or eax, 0x20
+    sub eax, 'a'
+    cmp eax, 5
+    ja .hxe
+    lea edx, [rax + 10]
+.dig:
+    cmp ecx, 15                 ; dimensioni assurde: si legge fino alla chiusura
+    jae .no
+    shl r14, 4
+    add r14, rdx
+    inc ecx
+    inc rdi
+    jmp .hx
+.hxe:
+    test ecx, ecx
+    jz .no
+.tl:                            ; fino a fine riga (estensioni comprese)
+    cmp rdi, r12
+    jae .no
+    cmp byte [rdi], 10
+    je .lf
+    inc rdi
+    jmp .tl
+.lf:
+    inc rdi
+    test r14, r14
+    jz .last
+    lea rdi, [rdi + r14 + 2]
+    cmp rdi, r12
+    ja .no
+    jmp .ck
+.last:                          ; dopo il pezzo vuoto: una riga vuota (senza trailer)
+    lea rax, [rdi + 2]
+    cmp rax, r12
+    jbe .yes
+.no:
+    xor eax, eax
+    jmp .out
+.yes:
+    mov eax, 1
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 ; hdr_find: rsi = inizio intestazioni, rdx = fine, rdi = nome minuscolo con ':'
 ; -> rax = valore (senza spazi iniziali), rcx = lunghezza; rax = 0 se non c'e'
 hdr_find:
@@ -771,6 +1041,11 @@ http_fetch:
     jmp .closefail
 .tgot:
     add r13, rax
+    mov rdi, r12
+    mov rsi, r13
+    call resp_complete
+    test eax, eax
+    jnz .done
     jmp .trecv
 .recv:
     mov edi, ebx
@@ -790,6 +1065,11 @@ http_fetch:
     test rax, rax
     jle .done
     add r13, rax
+    mov rdi, r12
+    mov rsi, r13
+    call resp_complete
+    test eax, eax
+    jnz .done
     jmp .recv
 .timeout:
     test r13, r13
@@ -898,10 +1178,18 @@ http_fetch:
     mov rdx, rdx
     sub rdx, rsi
 .ret:
+    mov rdi, r12                ; Content-Encoding: gzip/deflate
+    mov rsi, r14
+    call decode_body
+    jc .badenc
+    mov r14, rax
     mov rax, r14
     lea rcx, [http_url]
     mov [final_url], rcx
     jmp .out
+.badenc:
+    mov qword [net_msg], m_enc
+    jmp .fail
 .badresp:
     mov qword [net_msg], m_bad
     jmp .fail
