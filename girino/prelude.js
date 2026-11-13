@@ -1516,3 +1516,185 @@ function decodeURIComponent(s) { return __uriDec(s, ''); }
 function decodeURI(s) { return __uriDec(s, ';/?:@&=+$,#'); }
 function escape(s) { return encodeURIComponent(s); }
 function unescape(s) { return decodeURIComponent(s); }
+
+// ---- moduli ES -------------------------------------------------------------------------------------------------
+// Il sorgente di un modulo viene riscritto in una funzione (__exports, __import, __meta): gli import diventano
+// letture dall'oggetto esportato dal modulo (copiate all'import), gli export diventano accessori (binding vivi).
+var __modules = {}, __modCount = 0;
+function __urlJoin(base, spec) {
+  var i = spec.indexOf(":"), j = spec.indexOf("/"), s, e, origin, path, k, parts, out = [];
+  if (i > 0 && (j < 0 || i < j)) return spec;
+  s = base.indexOf("://");
+  if (s < 0) { origin = ""; path = base; }
+  else { e = base.indexOf("/", s + 3); if (e < 0) { origin = base; path = "/"; } else { origin = base.slice(0, e); path = base.slice(e); } }
+  k = path.indexOf("?"); if (k >= 0) path = path.slice(0, k);
+  k = path.indexOf("#"); if (k >= 0) path = path.slice(0, k);
+  if (spec.slice(0, 2) === "//") return base.slice(0, s + 1) + spec;
+  if (spec[0] === "/") path = spec; else path = path.slice(0, path.lastIndexOf("/") + 1) + spec;
+  parts = path.split("/");
+  for (k = 0; k < parts.length; k++) {
+    if (parts[k] === ".") continue;
+    if (parts[k] === "..") { if (out.length > 1) out.pop(); continue; }
+    out.push(parts[k]);
+  }
+  return origin + out.join("/");
+}
+function __isIdc(c) { return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c === 95 || c === 36 || c > 127; }
+function __skipWs(S, i) { var c; while (i < S.length) { c = S.charCodeAt(i); if (c === 32 || c === 9 || c === 10 || c === 13) i++; else break; } return i; }
+function __ident(S, i) { var j = i; while (j < S.length && __isIdc(S.charCodeAt(j))) j++; return S.slice(i, j); }
+function __atStmtStart(S, k) {
+  var i = k - 1, c, ls;
+  while (i >= 0) { c = S.charCodeAt(i); if (c === 32 || c === 9) i--; else break; }
+  if (i < 0) return true;
+  c = S.charCodeAt(i);
+  if (c === 10 || c === 13 || c === 59 || c === 125) {
+    ls = S.lastIndexOf("\n", k - 1) + 1;                  // dentro un commento di riga?
+    var cm = S.indexOf("//", ls);
+    return !(cm >= 0 && cm < k);
+  }
+  return false;
+}
+function __splitList(t) {
+  var r = t.split(","), o = [], i, a, p;
+  for (i = 0; i < r.length; i++) {
+    a = r[i].trim(); if (a === "") continue;
+    p = a.split(/\s+as\s+/);
+    o.push(p.length > 1 ? [p[0].trim(), p[1].trim()] : [a, a]);
+  }
+  return o;
+}
+function __nl(t) { var n = 0, i = -1; while ((i = t.indexOf("\n", i + 1)) >= 0) n++; return "\n".repeat(n); }
+function __modTransform(S) {
+  var out = '', pos = 0, imports = '', exps = [], mn = 0, ia, ib, k, w, wl, j, q, spec, clause, end, e, nm, inner, d, r, tail;
+  while (true) {
+    ia = S.indexOf("import", pos); ib = S.indexOf("export", pos);
+    if (ia < 0 && ib < 0) break;
+    if (ib < 0 || (ia >= 0 && ia < ib)) { k = ia; w = "import"; } else { k = ib; w = "export"; }
+    wl = k + 6;
+    if (__isIdc(S.charCodeAt(wl)) || (k > 0 && __isIdc(S.charCodeAt(k - 1))) || !__atStmtStart(S, k)) { out += S.slice(pos, wl); pos = wl; continue; }
+    j = __skipWs(S, wl);
+    if (w === "import") {
+      if (S[j] === "(" || S[j] === ".") { out += S.slice(pos, wl); pos = wl; continue; }
+      q = j; while (q < S.length && S[q] !== '"' && S[q] !== "'") q++;
+      e = S.indexOf(S[q], q + 1); spec = S.slice(q + 1, e);
+      end = __skipWs(S, e + 1); if (S[end] === ";") end++;
+      clause = S.slice(j, q).trim();
+      if (clause.slice(-4) === "from") clause = clause.slice(0, -4).trim();
+      imports += "var __m" + mn + " = __import(" + JSON.stringify(spec) + ");";
+      if (clause !== "") {
+        var br = clause.indexOf("{"), dflt = clause, lst = null;
+        if (br >= 0) { dflt = clause.slice(0, br); lst = clause.slice(br + 1, clause.indexOf("}")); }
+        dflt = dflt.trim(); if (dflt.slice(-1) === ",") dflt = dflt.slice(0, -1).trim();
+        if (dflt.charAt(0) === "*") imports += "var " + dflt.slice(dflt.indexOf("as") + 2).trim() + " = __m" + mn + ";";
+        else if (dflt !== "") imports += "var " + dflt + " = __m" + mn + ".default;";
+        if (lst !== null) { d = __splitList(lst); for (r = 0; r < d.length; r++) imports += "var " + d[r][1] + " = __m" + mn + "." + d[r][0] + ";"; }
+        else if (dflt.indexOf(",") > 0) { /* "d, * as ns" */
+          var parts2 = dflt.split(","); imports = imports.slice(0, imports.lastIndexOf("var "));
+          imports += "var " + parts2[0].trim() + " = __m" + mn + ".default;var " + parts2[1].slice(parts2[1].indexOf("as") + 2).trim() + " = __m" + mn + ";";
+        }
+      }
+      mn++;
+      out += S.slice(pos, k) + __nl(S.slice(k, end)); pos = end; continue;
+    }
+    // export
+    if (S.substr(j, 7) === "default" && !__isIdc(S.charCodeAt(j + 7))) {
+      e = __skipWs(S, j + 7); tail = S.slice(e, e + 20);
+      var m2 = tail.indexOf("function") === 0 ? e + 8 : tail.indexOf("async function") === 0 ? e + 14 : tail.indexOf("class") === 0 ? e + 5 : -1;
+      if (m2 > 0) {
+        m2 = __skipWs(S, m2); if (S[m2] === "*") m2 = __skipWs(S, m2 + 1);
+        nm = __ident(S, m2);
+        if (nm !== "" && nm !== "extends") { exps.push(["default", nm]); out += S.slice(pos, k) + S.slice(e, e); pos = e; continue; }
+      }
+      out += S.slice(pos, k) + "__exports.default = "; pos = e; continue;
+    }
+    if (S[j] === "{") {
+      e = S.indexOf("}", j); inner = S.slice(j + 1, e); end = __skipWs(S, e + 1); d = __splitList(inner);
+      if (S.substr(end, 4) === "from") {
+        q = end + 4; while (q < S.length && S[q] !== '"' && S[q] !== "'") q++;
+        var e2 = S.indexOf(S[q], q + 1); spec = S.slice(q + 1, e2); end = __skipWs(S, e2 + 1);
+        imports += "__reexp(__exports, __import(" + JSON.stringify(spec) + "), " + JSON.stringify(d) + ");";
+      } else for (r = 0; r < d.length; r++) exps.push([d[r][1], d[r][0]]);
+      if (S[end] === ";") end++;
+      out += S.slice(pos, k) + __nl(S.slice(k, end)); pos = end; continue;
+    }
+    if (S[j] === "*") {
+      e = __skipWs(S, j + 1); var asn = null;
+      if (S.substr(e, 2) === "as") { e = __skipWs(S, e + 2); asn = __ident(S, e); e = __skipWs(S, e + asn.length); }
+      e += 4; q = e; while (q < S.length && S[q] !== '"' && S[q] !== "'") q++;
+      var e3 = S.indexOf(S[q], q + 1); spec = S.slice(q + 1, e3); end = __skipWs(S, e3 + 1); if (S[end] === ";") end++;
+      imports += asn ? "__exports." + asn + " = __import(" + JSON.stringify(spec) + ");" : "__expstar(__exports, __import(" + JSON.stringify(spec) + "));";
+      out += S.slice(pos, k) + __nl(S.slice(k, end)); pos = end; continue;
+    }
+    // export const|let|var|function|async function|class ...
+    w = __ident(S, j); d = j + w.length;
+    if (w === "async") { d = __skipWs(S, d); d += 8; w = "function"; }
+    if (w === "const" || w === "let" || w === "var") {
+      e = __skipWs(S, d);
+      if (S[e] === "{" || S[e] === "[") { inner = S.slice(e + 1, Math.max(S.indexOf("}", e), S.indexOf("]", e))); d = __splitList(inner); for (r = 0; r < d.length; r++) exps.push([d[r][1], d[r][1]]); }
+      else { nm = __ident(S, e); exps.push([nm, nm]); }
+    } else if (w === "function" || w === "class") {
+      e = __skipWs(S, d); if (S[e] === "*") e = __skipWs(S, e + 1);
+      nm = __ident(S, e); exps.push([nm, nm]);
+    }
+    out += S.slice(pos, k); pos = j;
+  }
+  out += S.slice(pos);
+  // import.meta e import() dinamico
+  out = out.split("import.meta").join("__meta");
+  pos = 0; k = '';
+  while (true) {
+    j = out.indexOf("import(", pos);
+    if (j < 0) break;
+    if (j > 0 && (__isIdc(out.charCodeAt(j - 1)) || out.charCodeAt(j - 1) === 46)) { k += out.slice(pos, j + 7); pos = j + 7; continue; }
+    k += out.slice(pos, j) + "__dynimport(__meta.url, "; pos = j + 7;
+  }
+  out = k + out.slice(pos);
+  k = '';
+  for (r = 0; r < exps.length; r++) k += (r ? "," : "") + JSON.stringify(exps[r][0]) + ": function () { return " + exps[r][1] + "; }";
+  return imports + (exps.length ? "__expo(__exports, {" + k + "});" : "") + out;
+}
+function __expo(ex, getters) {
+  var k;
+  for (k in getters) Object.defineProperty(ex, k, { get: getters[k], enumerable: true });
+}
+function __expstar(ex, src) {
+  var ks = Object.keys(src), i;
+  for (i = 0; i < ks.length; i++) if (ks[i] !== "default" && !(ks[i] in ex)) ex[ks[i]] = src[ks[i]];
+}
+function __reexp(ex, src, list) {
+  var i;
+  for (i = 0; i < list.length; i++) ex[list[i][1]] = src[list[i][0]];
+}
+function __loadModule(url) {
+  var m = __modules[url], text;
+  if (m) return m.exports;
+  text = __fetch(url);
+  if (text === null) throw new TypeError("Failed to fetch module " + url);
+  return __evalModule(text, url);
+}
+function __evalModule(text, url) {
+  var exports = {}, code = __modTransform(text), a = text.indexOf("await ") >= 0 ? "async " : "", fn, res;
+  __modules[url] = { exports: exports };
+  __runScript("var __modfn = " + a + "function (__exports, __import, __meta) {" + code + "\n};");
+  fn = __modfn;
+  res = fn(exports, function (spec) { return __loadModule(__urlJoin(url, spec)); }, { url: url });
+  return exports;
+}
+function __runModule(src, url) {
+  if (typeof url !== "string" || url === "") url = location.href;
+  __evalModule(src, __modules[url] ? url + "#inline" + (++__modCount) : url);
+}
+function __dynimport(base, spec) {
+  return new Promise(function (resolve, reject) {
+    try { resolve(__loadModule(__urlJoin(base, String(spec)))); } catch (e) { reject(e); }
+  });
+}
+// Function(...) costruisce una funzione da testo
+var __F0 = Function;
+Function = function Function() {
+  var n = arguments.length, params = [], i, body = n ? String(arguments[n - 1]) : '';
+  for (i = 0; i < n - 1; i++) params.push(String(arguments[i]));
+  __runScript("var __fnctor = function anonymous(" + params.join(",") + "\n) {\n" + body + "\n};");
+  return __fnctor;
+};
+Function.prototype = __F0.prototype;

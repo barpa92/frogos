@@ -41,6 +41,10 @@ c_innerHeight: db "innerHeight", 0
 c_location: db "location", 0
 c_click: db "click", 0
 c_src: db "src", 0
+c_modsrc: db "__modsrc", 0
+c_modurl: db "__modurl", 0
+modcall: db "__runModule(__modsrc, __modurl);"
+modcall_len equ $ - modcall
 c_type: db "type", 0
 c_style: db "style", 0
 c_id: db "id", 0
@@ -2120,6 +2124,8 @@ has_js:
 
 run_script_node:
     push rbx
+    push r12
+    xor r12d, r12d
     mov rbx, rdi
     lea rsi, [c_type]
     call get_attr
@@ -2127,6 +2133,15 @@ run_script_node:
     jz .typeok
     cmp rdx, 0
     je .typeok
+    cmp rdx, 6
+    jne .notmod
+    cmp dword [rax], 'modu'
+    jne .notmod
+    cmp word [rax + 4], 'le'
+    jne .notmod
+    mov r12d, 1
+    jmp .typeok
+.notmod:
     mov rdi, rax
     call has_js
     test eax, eax
@@ -2148,7 +2163,9 @@ run_script_node:
     jz .out
     mov rdi, rax
     mov rsi, rdx
-    call js_run_script
+    lea rdx, [url_buf]
+    mov ecx, r12d
+    call run_text
     jmp .out
 .inline:
     mov rax, [rbx + N_FIRST]
@@ -2158,10 +2175,40 @@ run_script_node:
     jne .out
     mov rdi, [rax + N_TEXT]
     mov rsi, [rax + N_TLEN]
-    call js_run_script
+    lea rdx, [cur_url]
+    mov ecx, r12d
+    call run_text
 .out:
+    pop r12
     pop rbx
     ret
+
+; run_text: rdi = testo, rsi = lunghezza, rdx = URL (C), ecx = 1 se e' un modulo
+run_text:
+    test ecx, ecx
+    jnz .mod
+    jmp js_run_script
+.mod:
+    push rbx
+    mov rbx, rdx
+    call str_new
+    mov rcx, STR_TAG
+    or rax, rcx
+    mov rsi, rax
+    lea rdi, [c_modsrc]
+    call global_def
+    mov rdi, rbx
+    call str_from_c
+    mov rcx, STR_TAG
+    or rax, rcx
+    mov rsi, rax
+    lea rdi, [c_modurl]
+    call global_def
+    lea rdi, [modcall]
+    mov esi, modcall_len
+    pop rbx
+    jmp js_run_script
+
 
 ; ---- avvio del mondo dei documenti ----
 js_dom_init:

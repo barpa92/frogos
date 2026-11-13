@@ -704,7 +704,7 @@ jp_cur: resq 1
 jp_end: resq 1
 jp_err: resq 1
 section .text
-extern uc_ascii, intern_bytes, galloc_str, u16_len, u16_to_byte, u16_from_byte, str_slice_u, decode_at
+extern js_run_script, uc_ascii, intern_bytes, galloc_str, u16_len, u16_to_byte, u16_from_byte, str_slice_u, decode_at
 jp_peek:                        ; -> eax = byte corrente o -1
     mov rax, [jp_cur]
     cmp rax, [jp_end]
@@ -1455,6 +1455,18 @@ nat_create:
     and %1, r10
 %endmacro
 
+; __runScript(testo): esegue codice come uno script (usato dal caricatore dei moduli e da Function)
+nat_runscript:
+    mov rdi, [rsi]
+    call to_string
+    push rax
+    lea rdi, [rax + JS_DATA]
+    mov esi, [rax + JS_LEN]
+    call js_run_script
+    pop rax
+    mov rax, V_UNDEF
+    ret
+
 nat_isascii:                    ; __isAscii(s)
     mov r10, PTR_MASK
     STRARG rdi, 0
@@ -1823,6 +1835,7 @@ js_lib_init:
     DEF [global_obj], "__charCodeAt", nat_charcodeat
     DEF [global_obj], "__codePointAt", nat_codepointat
     DEF [global_obj], "__isAscii", nat_isascii
+    DEF [global_obj], "__runScript", nat_runscript
     DEF [global_obj], "__fromCharCode", nat_fromcharcode
     DEF [global_obj], "__slice", nat_slice
     DEF [global_obj], "__indexOf", nat_indexof

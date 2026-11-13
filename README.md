@@ -275,7 +275,8 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
 - **JSON** nativo (`JSON.parse`, citazione di `stringify`), template taggati, `String.raw`.
 
 Limiti: niente verifica dei certificati (i CSS esterni invece si caricano), solo ChaCha20-Poly1305 (niente AES-GCM, quindi qualche server potrebbe rifiutare), font monospazio, niente immagini, regex (con i letterali /../flags), classi, getter/setter, etichette, Symbol, iteratori, generatori, Map/Set, Promise e async/await ci sono; fetch e XMLHttpRequest bloccano la pagina finche arriva la risposta.
-Mancano ancora: moduli ES (`import`/`export`), Proxy con trap, BigInt, niente eventi da tastiera nelle pagine.
+**Moduli ES**: `<script type=module>` (inline o `src`), `import`/`export` (default, nominati, `* as`, `export … from`, `export *`), `import()` dinamico, `import.meta.url`, top-level `await`; `new Function(...)`. Il sorgente e' riscritto in una funzione: gli export sono accessori (binding vivi) ma gli import nominati sono copiati al momento dell'import, e in `export const a = 1, b = 2` si esporta solo il primo nome.
+Mancano ancora: Proxy con trap, BigInt, `eval`, niente eventi da tastiera nelle pagine.
 Le stringhe sono UTF-8 in memoria ma per JavaScript contano unita' UTF-16 (`length`, `charCodeAt`, `slice`, `indexOf`, `s[i]`, `codePointAt`, regex), con surrogati isolati in forma WTF-8; `toUpperCase`/`toLowerCase` coprono Latin-1, Latino esteso-A, greco e cirillico; ci sono `encodeURIComponent`/`decodeURIComponent` e simili. Limite: `indexOf` con un ago che comincia o finisce a meta' di una coppia surrogata non trova nulla.
 Costruire stringhe con `s += ...` copia ogni volta (costo quadratico): 3000 aggiunte a 110 KB ≈ 40 ms. Chiamate di funzione ~40% piu' lente di prima (fib(27) ≈ 90 ms) per il costo dell'allocatore.
 Pagina di prova: `girino /usr/share/girino/js.html`. Test: `python3 tools/test.py girino`.

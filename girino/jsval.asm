@@ -287,6 +287,8 @@ str_eq_js:
     cmp eax, [rsi + JS_LEN]
     jne .n
     mov ecx, eax
+    test ecx, ecx
+    jz .y
     add rdi, JS_DATA
     add rsi, JS_DATA
     repe cmpsb

@@ -224,6 +224,9 @@ def girino_tests():
     vm.send("girino --run /usr/share/girino/async.html 400; echo FAT''TO")
     out, _ = vm.read_until("FATTO", 30)
     check("Girino: Promise, async/await, fetch ed XMLHttpRequest", "json 2" in out and "errore Failed to fetch" in out and "xhr 200 12" in out and "true {" in out)
+    vm.send("girino --run /usr/share/girino/mod/main.html 400; echo FAT''TO")
+    out, _ = vm.read_until("FATTO", 30)
+    check("Girino: moduli ES (import/export, import(), import.meta, Function)", "math loaded 3.14 function 5" in out and "12.56 8 1 2" in out and "dyn 3.14 6" in out and "\n42" in out)
     vm.kill()
 
 

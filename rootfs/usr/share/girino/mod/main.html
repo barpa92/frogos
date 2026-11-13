@@ -1,0 +1,7 @@
+<html><body><p id="o">x</p><script type="module">
+import Calc, { area, bump, counter } from "./math.js";
+import * as util from "./util.js";
+console.log(area(2), Calc.twice(4), bump(), bump(), util.counter, counter, util.shown, util.default("a"));
+import("./util.js").then(function (m) { console.log("dyn", m.PI, Object.keys(m).length); });
+var f = new Function("a", "b", "return a * b"); console.log(f(6, 7));
+</script></body></html>
