@@ -695,6 +695,13 @@ nat_defacc:                     ; __defacc(o, k, fn, tipo): tipo 1 = getter, 2 =
     mov rax, V_UNDEF
     pop rbx
     ret
+nat_id:                         ; __id(o): un numero che identifica l'oggetto (il suo indirizzo)
+    mov rax, [rsi]
+    mov rcx, PTR_MASK
+    and rax, rcx
+    cvtsi2sd xmm0, rax
+    movq rax, xmm0
+    ret
 nat_hasown:                     ; __hasOwn(o, k)
     push rbx
     push r12
@@ -1130,6 +1137,7 @@ js_lib_init:
     DEF [global_obj], "__lower", nat_lower
     DEF [global_obj], "__keys", nat_keys
     DEF [global_obj], "__hasOwn", nat_hasown
+    DEF [global_obj], "__id", nat_id
     DEF [global_obj], "__defacc", nat_defacc
     DEF [global_obj], "__getProto", nat_getproto
     DEF [global_obj], "__setProto", nat_setproto

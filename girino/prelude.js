@@ -1,3 +1,17 @@
+// ---- Symbol (un simbolo e' una stringa unica che comincia col byte 2) -------------------------
+var __symn = 0;
+function Symbol(d) { return "\x02" + (d === undefined ? "" : String(d)) + "\x03" + (++__symn); }
+Symbol.iterator = "\x02Symbol.iterator\x03w";
+Symbol.asyncIterator = "\x02Symbol.asyncIterator\x03w";
+Symbol.hasInstance = "\x02Symbol.hasInstance\x03w";
+Symbol.toPrimitive = "\x02Symbol.toPrimitive\x03w";
+Symbol.toStringTag = "\x02Symbol.toStringTag\x03w";
+Symbol.species = "\x02Symbol.species\x03w";
+var __symreg = {};
+Symbol.for = function (k) { return __symreg[k] || (__symreg[k] = Symbol(k)); };
+Symbol.keyFor = function (s) { var k = __keys(__symreg), i; for (i = 0; i < k.length; i++) if (__symreg[k[i]] === s) return k[i]; return undefined; };
+function __symDesc(s) { var i = s.lastIndexOf("\x03"); return s.slice(1, i); }
+
 // Girino - prelude.js: la libreria standard in JavaScript, sopra le poche funzioni native.
 // Strutture dati a byte (UTF-8): length di una stringa conta i byte.
 function __def(o, name, f) { o[name] = f; }
@@ -55,7 +69,8 @@ Array.of = function () { var r = [], i; for (i = 0; i < arguments.length; i++) r
 Array.from = function (src, fn) {
   var r = [], i, k;
   if (src === null || src === undefined) return r;
-  if (typeof src === 'string' || __isArray(src)) { for (i = 0; i < src.length; i++) r.push(src[i]); }
+  if (__isArray(src)) { for (i = 0; i < src.length; i++) r.push(src[i]); }
+  else if (typeof src === 'string' || typeof src[Symbol.iterator] === 'function') { for (var x of src) r.push(x); }
   else if (typeof src.length === 'number') { for (i = 0; i < src.length; i++) r.push(src[i]); }
   else { k = __keys(src); for (i = 0; i < k.length; i++) r.push(src[k[i]]); }
   if (fn) for (i = 0; i < r.length; i++) r[i] = fn(r[i], i);
@@ -734,3 +749,107 @@ var console = {
   error: function () { __print(__format.apply(undefined, arguments), 2); }
 };
 function alert(m) { __print('[alert] ' + m, 1); }
+
+// ---- iteratori per array e stringhe, Map, Set ------------------------------------------------
+function __arrIter(a, kind) {
+  var i = 0;
+  var it = {
+    next: function () {
+      if (i >= a.length) return { value: undefined, done: true };
+      var k = i++;
+      return { value: kind === 0 ? a[k] : kind === 1 ? k : [k, a[k]], done: false };
+    }
+  };
+  it[Symbol.iterator] = function () { return this; };
+  return it;
+}
+Array.prototype[Symbol.iterator] = function () { return __arrIter(this, 0); };
+Array.prototype.values = function () { return __arrIter(this, 0); };
+Array.prototype.keys = function () { return __arrIter(this, 1); };
+Array.prototype.entries = function () { return __arrIter(this, 2); };
+String.prototype[Symbol.iterator] = function () { return __arrIter(Array.from(String(this)), 0); };
+
+function __mkey(k) {
+  var t = typeof k;
+  if (t === "object" || t === "function") return k === null ? "n" : "o" + __id(k);
+  if (t === "number") return k !== k ? "nan" : "d" + k;
+  return t.charAt(0) + k;
+}
+function __listIter(m, kind) {
+  var i = 0;
+  var it = {
+    next: function () {
+      while (i < m._k.length && m._d[i]) i++;
+      if (i >= m._k.length) return { value: undefined, done: true };
+      var k = i++;
+      return { value: kind === 0 ? m._k[k] : kind === 1 ? m._v[k] : [m._k[k], m._v[k]], done: false };
+    }
+  };
+  it[Symbol.iterator] = function () { return this; };
+  return it;
+}
+class Map {
+  constructor(init) {
+    this._k = []; this._v = []; this._d = []; this._ix = {}; this._n = 0;
+    if (init !== undefined && init !== null) for (var e of init) this.set(e[0], e[1]);
+  }
+  get size() { return this._n; }
+  has(k) { return __mkey(k) in this._ix; }
+  get(k) { var i = this._ix[__mkey(k)]; return i === undefined ? undefined : this._v[i]; }
+  set(k, v) {
+    var h = __mkey(k), i = this._ix[h];
+    if (i === undefined) { this._ix[h] = this._k.length; this._k.push(k === 0 ? 0 : k); this._v.push(v); this._d.push(false); this._n++; }
+    else this._v[i] = v;
+    return this;
+  }
+  delete(k) {
+    var h = __mkey(k), i = this._ix[h];
+    if (i === undefined) return false;
+    delete this._ix[h]; this._d[i] = true; this._k[i] = undefined; this._v[i] = undefined; this._n--;
+    return true;
+  }
+  clear() { this._k = []; this._v = []; this._d = []; this._ix = {}; this._n = 0; }
+  forEach(f, t) { for (var i = 0; i < this._k.length; i++) if (!this._d[i]) f.call(t, this._v[i], this._k[i], this); }
+  keys() { return __listIter(this, 0); }
+  values() { return __listIter(this, 1); }
+  entries() { return __listIter(this, 2); }
+  [Symbol.iterator]() { return __listIter(this, 2); }
+}
+class Set {
+  constructor(init) {
+    this._k = []; this._v = this._k; this._d = []; this._ix = {}; this._n = 0;
+    if (init !== undefined && init !== null) for (var e of init) this.add(e);
+  }
+  get size() { return this._n; }
+  has(k) { return __mkey(k) in this._ix; }
+  add(k) {
+    var h = __mkey(k);
+    if (!(h in this._ix)) { this._ix[h] = this._k.length; this._k.push(k === 0 ? 0 : k); this._d.push(false); this._n++; }
+    return this;
+  }
+  delete(k) {
+    var h = __mkey(k), i = this._ix[h];
+    if (i === undefined) return false;
+    delete this._ix[h]; this._d[i] = true; this._k[i] = undefined; this._n--;
+    return true;
+  }
+  clear() { this._k = []; this._v = this._k; this._d = []; this._ix = {}; this._n = 0; }
+  forEach(f, t) { for (var i = 0; i < this._k.length; i++) if (!this._d[i]) f.call(t, this._k[i], this._k[i], this); }
+  values() { return __listIter(this, 0); }
+  keys() { return __listIter(this, 0); }
+  entries() { var it = __listIter(this, 0), n = it.next; it.next = function () { var r = n(); if (!r.done) r.value = [r.value, r.value]; return r; }; return it; }
+  [Symbol.iterator]() { return __listIter(this, 0); }
+}
+class WeakMap {
+  constructor() { this._m = new Map(); }
+  get(k) { return this._m.get(k); }
+  set(k, v) { this._m.set(k, v); return this; }
+  has(k) { return this._m.has(k); }
+  delete(k) { return this._m.delete(k); }
+}
+class WeakSet {
+  constructor() { this._s = new Set(); }
+  add(k) { this._s.add(k); return this; }
+  has(k) { return this._s.has(k); }
+  delete(k) { return this._s.delete(k); }
+}

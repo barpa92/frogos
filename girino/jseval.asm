@@ -16,7 +16,7 @@ extern obj_new, arr_new, arr_push, obj_find, obj_get, obj_put, get_member, set_m
 extern get_index, set_index, to_string, to_number, to_bool, js_typeof, strict_eq, loose_eq
 extern js_cmp, js_add, num_to_str, key_from_value, obj_delete, native_new, arr_get, num_is_int
 extern global_obj, proto_object, proto_function, proto_array, proto_string, proto_error
-extern k_length, k_prototype, k_constructor, k_name, k_message, str_undefined, str_empty
+extern k_length, k_prototype, k_constructor, k_name, k_message, str_undefined, str_empty, k_next, k_done, k_value, sym_iterator
 extern js_parse_program, js_parse_init, kw, lx_line, js_val_init, str_eq_js
 extern console_write, hook_get, page_ptr
 
@@ -1710,7 +1710,7 @@ iterate_to_array:
     mov rbx, PTR_MASK
     and rbx, rdi
     cmp dword [rbx + O_CLASS], C_ARRAY
-    jne .bad
+    jne .gen
     xor r13d, r13d
 .ol:
     cmp r13d, [rbx + O_LENGTH]
@@ -1763,9 +1763,80 @@ iterate_to_array:
     pop r12
     pop rbx
     ret
+.gen:                           ; un oggetto qualunque con [Symbol.iterator]
+    call get_iterator
+    mov rbx, rax
+.gl:
+    mov rdi, rbx
+    call iter_step
+    test edx, edx
+    jz .r
+    mov rsi, rax
+    mov rdi, r12
+    call arr_push
+    jmp .gl
 .bad:
     lea rdi, [m_notiter]
     call throw_type
+
+; get_iterator: rdi = oggetto -> rax = iteratore (chiama obj[Symbol.iterator]())
+get_iterator:
+    push rbx
+    mov rbx, rdi
+    mov rsi, [sym_iterator]
+    call get_member
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .bad
+    mov rdi, rax
+    mov rsi, rbx
+    sub rsp, 8
+    mov rdx, rsp
+    xor ecx, ecx
+    call call_function
+    add rsp, 8
+    pop rbx
+    ret
+.bad:
+    lea rdi, [m_notiter]
+    call throw_type
+
+; iter_step: rdi = iteratore -> edx = 1 e rax = valore, oppure edx = 0 se ha finito
+iter_step:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov rsi, [k_next]
+    call get_member
+    mov rdi, rax
+    mov rsi, rbx
+    sub rsp, 8
+    mov rdx, rsp
+    xor ecx, ecx
+    call call_function
+    add rsp, 8
+    mov r12, rax
+    mov rdi, rax
+    mov rsi, [k_done]
+    call get_member
+    mov rdi, rax
+    call to_bool
+    test eax, eax
+    jnz .end
+    mov rdi, r12
+    mov rsi, [k_value]
+    call get_member
+    mov edx, 1
+    pop r12
+    pop rbx
+    ret
+.end:
+    mov rax, V_UNDEF
+    xor edx, edx
+    pop r12
+    pop rbx
+    ret
 
 ; collect_keys: rdi = valore, rsi = array di destinazione: i nomi delle proprieta' (per for-in)
 collect_keys:
@@ -1821,8 +1892,8 @@ collect_keys:
     shl rax, 4
     add rax, [rbx + O_PROPS]
     mov rsi, [rax]
-    cmp byte [rsi + JS_DATA], 1     ; campo privato (#x): non si elenca
-    je .pskip
+    cmp byte [rsi + JS_DATA], 2     ; campo privato (1) o simbolo (2): non si elenca
+    jbe .pskip
     mov rcx, STR_TAG
     or rsi, rcx
     mov rdi, r12
@@ -3429,6 +3500,22 @@ ex_forin:
     mov rsi, r12
     call eval
     mov r15, rax
+    cmp dword [rbx + JN_OP], 1
+    jne .arr0
+    mov rax, r15
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .arr0
+    mov rcx, PTR_MASK
+    and rcx, r15
+    cmp dword [rcx + O_CLASS], C_ARRAY
+    je .arr0
+    mov rdi, r15                ; for-of su un oggetto iterabile: un valore alla volta
+    call get_iterator
+    mov r13, rax
+    mov rbp, -1
+    jmp .l
+.arr0:
     xor edi, edi
     call arr_new
     mov r13, rax
@@ -3443,6 +3530,8 @@ ex_forin:
 .go:
     xor ebp, ebp
 .l:
+    test rbp, rbp
+    js .iter
     cmp ebp, [r13 + O_LENGTH]
     jae .zero
     mov rdi, r13
@@ -3450,6 +3539,14 @@ ex_forin:
     call arr_get
     mov r15, rax
     inc ebp
+    jmp .have
+.iter:
+    mov rdi, r13
+    call iter_step
+    test edx, edx
+    jz .zero
+    mov r15, rax
+.have:
     mov r14, r12                ; ambiente dell'iterazione
     mov rdi, [rbx + JN_A]
     xor ecx, ecx                ; modo

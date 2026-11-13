@@ -18,6 +18,7 @@ INTERN_SIZE equ 1 << INTERN_BITS
 section .bss
 global intern_tab, global_obj, proto_object, proto_function, proto_array, proto_string
 global proto_number, proto_boolean, proto_error, hook_get, hook_set
+global k_next, k_done, k_value, sym_iterator, str_symbol
 global k_length, k_prototype, k_constructor, k_tostring, k_message, k_name, k_valueof
 global str_undefined, str_null, str_true, str_false, str_empty, str_object, str_function
 global str_number, str_string, str_boolean, str_nan, str_infinity, str_objobj
@@ -40,6 +41,11 @@ k_tostring:     resq 1
 k_message:      resq 1
 k_name:         resq 1
 k_valueof:      resq 1
+k_next:         resq 1
+k_done:         resq 1
+k_value:        resq 1
+sym_iterator:   resq 1
+str_symbol:     resq 1
 str_undefined:  resq 1
 str_null:       resq 1
 str_true:       resq 1
@@ -69,6 +75,11 @@ c_true:     db "true", 0
 c_false:    db "false", 0
 c_object:   db "object", 0
 c_function: db "function", 0
+c_next: db "next", 0
+c_done: db "done", 0
+c_value: db "value", 0
+c_symiter: db 2, "Symbol.iterator", 3, "w", 0
+c_symbol: db "symbol", 0
 c_number:   db "number", 0
 c_string:   db "string", 0
 c_boolean:  db "boolean", 0
@@ -1180,6 +1191,14 @@ js_typeof:                      ; rdi = valore -> rax = stringa
     ret
 .str:
     mov rax, [str_string]
+    mov rcx, PTR_MASK
+    and rdi, rcx
+    cmp dword [rdi + JS_LEN], 0
+    je .sr
+    cmp byte [rdi + JS_DATA], 2     ; i simboli sono stringhe che cominciano col byte 2
+    jne .sr
+    mov rax, [str_symbol]
+.sr:
     ret
 .special:
     cmp edi, 1
@@ -2004,6 +2023,11 @@ js_val_init:
     MKSTR k_message, c_message
     MKSTR k_name, c_name
     MKSTR k_valueof, c_valueof
+    MKSTR k_next, c_next
+    MKSTR k_done, c_done
+    MKSTR k_value, c_value
+    MKSTR sym_iterator, c_symiter
+    MKSTR str_symbol, c_symbol
     xor esi, esi
     lea rdi, [numbuf]
     call intern_bytes           ; la stringa vuota

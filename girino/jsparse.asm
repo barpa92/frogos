@@ -753,11 +753,25 @@ parse_for:
 .kind:
     call next_token
 .head:                          ; for-in/of ha la forma  nome of|in ...
+    mov qword [rsp + 56], 0
+    cmp r12d, -1
+    je .hid
+    IFNP '[', .hb
+    jmp .hpat
+.hb:
+    IFNP '{', .hid
+.hpat:                          ; for (const [a, b] of ...): un modello al posto del nome
+    call parse_primary
+    mov [rsp + 48], rax
+    mov qword [rsp + 56], 1
+    jmp .hafter
+.hid:
     cmp dword [tok_type], TK_IDENT
     jne .plain
     mov rax, [tok_val]
     mov [rsp + 48], rax
     call next_token
+.hafter:
     IFNKW KW_of, .tryin
     mov r14d, 1
     jmp .forin
@@ -769,10 +783,16 @@ parse_for:
     call node_new
     mov rbx, rax
     mov [rbx + JN_OP], r14d
+    cmp qword [rsp + 56], 0
+    jne .haspat
     mov edi, E_IDENT
     call node_new
     mov rcx, [rsp + 48]
     mov [rax + JN_A], rcx
+    jmp .gotr8
+.haspat:
+    mov rax, [rsp + 48]
+.gotr8:
     mov r8, rax                 ; bersaglio
     cmp r12d, -1
     je .settarget
@@ -786,6 +806,8 @@ parse_for:
     mov [r9 + JN_A], rax
     test r12d, r12d
     jnz .vt
+    cmp qword [rsp + 56], 0
+    jne .vt
     mov rdi, r8
     push r9
     call add_var
