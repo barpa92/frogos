@@ -21,12 +21,68 @@ R_SPEC      equ 40              ; dword
 R_SIZEOF    equ 48
 
 section .data
-global view_w
+global view_w, media_h
 rules:      dq 0
 view_w:     dd 800              ; larghezza della finestra (per % e vw)
+media_h:     dd 600              ; altezza (per le media query)
 
 section .rodata
 s_rel:      db "rel", 0
+s_media:    db "media", 0
+s_atmedia:  db "@media", 0
+mq_not:     db "not", 0
+mq_only:    db "only", 0
+mq_and:     db "and", 0
+mq_or:      db "or", 0
+mq_screen:  db "screen", 0
+mq_all:     db "all", 0
+mq_webkit:  db "-webkit-", 0
+mq_min:     db "min-", 0
+mq_max:     db "max-", 0
+mq_orient:  db "orientation", 0
+mq_landsc:  db "landscape", 0
+mq_portr:   db "portrait", 0
+mq_width:   db "width", 0
+mq_dwidth:  db "device-width", 0
+mq_height:  db "height", 0
+mq_dheight: db "device-height", 0
+mq_color:   db "color", 0
+mq_res:     db "resolution", 0
+mq_dpr:     db "device-pixel-ratio", 0
+mq_px:      db "px", 0
+mq_x:       db "x", 0
+mq_dppx:    db "dppx", 0
+mq_em:      db "em", 0
+mq_rem:     db "rem", 0
+mq_dpi:     db "dpi", 0
+mq_pt:      db "pt", 0
+mq_kws:                         ; caratteristica, valore che vale per Girino
+    db "prefers-color-scheme", 0, "light", 0
+    db "prefers-reduced-motion", 0, "no-preference", 0
+    db "prefers-contrast", 0, "no-preference", 0
+    db "prefers-reduced-transparency", 0, "no-preference", 0
+    db "prefers-reduced-data", 0, "no-preference", 0
+    db "hover", 0, "hover", 0
+    db "any-hover", 0, "hover", 0
+    db "pointer", 0, "fine", 0
+    db "any-pointer", 0, "fine", 0
+    db "display-mode", 0, "browser", 0
+    db "scripting", 0, "enabled", 0
+    db "update", 0, "fast", 0
+    db "forced-colors", 0, "none", 0
+    db "inverted-colors", 0, "none", 0
+    db "color-gamut", 0, "srgb", 0
+    db "dynamic-range", 0, "standard", 0
+    db "video-dynamic-range", 0, "standard", 0
+    db "overflow-block", 0, "scroll", 0
+    db "overflow-inline", 0, "scroll", 0
+    db 0
+mq_bools:                       ; (nome) senza valore: vere
+    db "color", 0, "hover", 0, "any-hover", 0, "pointer", 0, "any-pointer", 0
+    db "width", 0, "height", 0, "device-width", 0, "device-height", 0
+    db "orientation", 0, "prefers-color-scheme", 0, "display-mode", 0
+    db "scripting", 0, "update", 0, "resolution", 0, "color-gamut", 0
+    db "dynamic-range", 0, 0
 s_href:     db "href", 0
 s_sheet:    db "stylesheet"
 ; proprieta' conosciute: nome, 0, poi nella tabella parallela il gestore
@@ -201,6 +257,7 @@ ua:
     db 0
 
 section .text
+global media_ok
 global css_reset, css_add_sheet, style_tree, style_node, apply_decls, css_color
 
 css_reset:
@@ -582,6 +639,661 @@ css_color:
 ; ============================================================================
 ;  Fogli di stile
 ; ============================================================================
+; ============================================================================
+;  Media query (@media, <link media>, <style media>, matchMedia)
+; ============================================================================
+; media_ok: rsi = testo, rdx = lunghezza -> eax = 1 se vale per questo schermo:
+; tipo screen/all, larghezza view_w e altezza media_h in px, tema chiaro,
+; puntatore fine, 1 pixel per px. Liste con la virgola, and/or/not, parentesi,
+; (min-width: 30em), (width >= 600px), (400px < width <= 50em).
+media_ok:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rsi
+    lea r13, [rsi + rdx]
+    xor ebp, ebp                ; 1: c'e' almeno un termine o una virgola
+.query:
+    mov r14d, -1                ; valore della query (-1: nessun termine)
+    xor r15d, r15d              ; bit 0: not, bit 1: l'ultimo legame e' "or"
+.tok:
+    call mq_ws
+    cmp r12, r13
+    jae .qend
+    movzx eax, byte [r12]
+    cmp al, ','
+    je .comma
+    cmp al, '('
+    je .paren
+    call mq_word
+    test ecx, ecx
+    jz .skipch
+    mov rdi, rax
+    lea rsi, [mq_not]
+    call mq_is
+    jne .w1
+    or r15d, 1
+    jmp .tok
+.w1:
+    lea rsi, [mq_only]
+    call mq_is
+    je .tok
+    lea rsi, [mq_and]
+    call mq_is
+    jne .w2
+    and r15d, ~2
+    jmp .tok
+.w2:
+    lea rsi, [mq_or]
+    call mq_is
+    jne .w3
+    or r15d, 2
+    jmp .tok
+.w3:
+    mov eax, 1
+    lea rsi, [mq_screen]
+    call mq_is
+    je .term
+    lea rsi, [mq_all]
+    call mq_is
+    je .term
+    xor eax, eax                ; print, speech, tipi sconosciuti
+    jmp .term
+.skipch:
+    inc r12
+    jmp .tok
+.paren:                         ; (condizione) fino alla parentesi gemella
+    inc r12
+    mov rbx, r12
+    mov ecx, 1
+.pp:
+    mov rsi, r12
+    cmp r12, r13
+    jae .pfeat
+    mov al, [r12]
+    inc r12
+    cmp al, '('
+    jne .pp1
+    inc ecx
+.pp1:
+    cmp al, ')'
+    jne .pp
+    dec ecx
+    jnz .pp
+    lea rsi, [r12 - 1]
+.pfeat:
+    mov rdi, rbx
+    call mq_feature
+.term:
+    mov ebp, 1
+    cmp r14d, -1
+    je .tset
+    test r15d, 2
+    jz .tand
+    or r14d, eax
+    jmp .tok
+.tand:
+    and r14d, eax
+    jmp .tok
+.tset:
+    mov r14d, eax
+    jmp .tok
+.comma:
+    inc r12
+    mov ebp, 1
+    call .qres
+    jz .query
+    jmp .yes
+.qend:
+    test ebp, ebp               ; testo vuoto: vale sempre
+    jz .yes
+    call .qres
+    jnz .yes
+    xor eax, eax
+    jmp .out
+.yes:
+    mov eax, 1
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+.qres:                          ; ZF = 0 se la query appena finita vale
+    mov eax, r14d
+    cmp eax, -1
+    jne .qr1
+    xor eax, eax
+.qr1:
+    test r15d, 1
+    jz .qr2
+    xor eax, 1
+.qr2:
+    test eax, eax
+    ret
+
+; mq_feature: rdi..rsi = contenuto di una parentesi -> eax = 0/1
+mq_feature:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rdi
+    mov r13, rsi
+    call mq_ws
+    cmp r12, r13
+    jae .false
+    mov rbp, r12                ; inizio, per ripartire
+    cmp byte [r12], '('
+    je .nested
+    call mq_isnum
+    jnc .range                  ; comincia con un numero: (400px < width)
+    call mq_word
+    test ecx, ecx
+    jz .false
+    mov rbx, rax                ; nome
+    mov r14d, ecx
+    mov rdi, rax
+    lea rsi, [mq_not]
+    call mq_is
+    je .nested
+    call mq_ws
+    cmp r12, r13
+    jae .bool
+    cmp byte [r12], ':'
+    je .colon
+.range:                         ; A op B [op C]
+    mov r12, rbp
+    call mq_operand
+    test edx, edx
+    jz .false
+    mov r14, rax
+    call mq_op
+    test eax, eax
+    jz .false
+    mov r15d, eax
+    call mq_operand
+    test edx, edx
+    jz .false
+    mov rbx, rax
+    mov rdi, r14
+    mov rsi, rax
+    mov edx, r15d
+    call mq_cmp
+    test eax, eax
+    jz .false
+    call mq_op
+    test eax, eax
+    jz .true
+    mov r15d, eax
+    call mq_operand
+    test edx, edx
+    jz .false
+    mov rdi, rbx
+    mov rsi, rax
+    mov edx, r15d
+    call mq_cmp
+    jmp .out
+.nested:                        ; ((...) and (...)), not (...)
+    mov rsi, rbp
+    mov rdx, r13
+    sub rdx, rbp
+    call media_ok
+    jmp .out
+.bool:                          ; (hover): vale se la caratteristica c'e'
+    lea rsi, [mq_bools]
+.bl:
+    cmp byte [rsi], 0
+    je .false
+    mov rdi, rbx
+    mov ecx, r14d
+    call mq_is
+    je .true
+.bl1:
+    lodsb
+    test al, al
+    jnz .bl1
+    jmp .bl
+.colon:                         ; (nome: valore)
+    inc r12
+    mov rdi, rbx
+    mov ecx, r14d
+    lea rsi, [mq_webkit]        ; -webkit-min-device-pixel-ratio
+    call mq_pre
+    jne .c0
+    add rbx, 8
+    sub r14d, 8
+.c0:
+    mov r15d, 5                 ; '='
+    mov rdi, rbx
+    mov ecx, r14d
+    lea rsi, [mq_min]
+    call mq_pre
+    jne .c1
+    mov r15d, 4                 ; min-: >=
+    jmp .c2
+.c1:
+    lea rsi, [mq_max]
+    call mq_pre
+    jne .c3
+    mov r15d, 2                 ; max-: <=
+.c2:
+    add rbx, 4
+    sub r14d, 4
+.c3:
+    mov rdi, rbx
+    mov ecx, r14d
+    call mq_dim
+    test edx, edx
+    jz .kw
+    mov rbx, rax                ; caratteristica numerica
+    call mq_operand
+    test edx, edx
+    jz .false
+    mov rdi, rbx
+    mov rsi, rax
+    mov edx, r15d
+    call mq_cmp
+    jmp .out
+.kw:                            ; caratteristica a parole chiave
+    cmp r15d, 5
+    jne .false
+    call mq_ws
+    call mq_word
+    test ecx, ecx
+    jz .false
+    mov rbp, rax                ; valore
+    mov r15d, ecx
+    mov rdi, rbx
+    mov ecx, r14d
+    lea rsi, [mq_orient]
+    call mq_is
+    jne .k0
+    lea rsi, [mq_landsc]
+    mov eax, [view_w]
+    cmp eax, [media_h]
+    jae .kcmp
+    lea rsi, [mq_portr]
+    jmp .kcmp
+.k0:
+    lea rsi, [mq_kws]           ; coppie nome, valore che vale
+.kl:
+    cmp byte [rsi], 0
+    je .false
+    mov rdi, rbx
+    mov ecx, r14d
+    call mq_is
+    je .kfound
+.kl1:
+    lodsb
+    test al, al
+    jnz .kl1
+.kl2:
+    lodsb
+    test al, al
+    jnz .kl2
+    jmp .kl
+.kfound:
+    inc rsi                     ; dopo il terminatore del nome
+.kcmp:
+    mov rdi, rbp
+    mov ecx, r15d
+    call mq_is
+    je .true
+.false:
+    xor eax, eax
+    jmp .out
+.true:
+    mov eax, 1
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; mq_ws: salta gli spazi da r12 (fine r13)
+mq_ws:
+    cmp r12, r13
+    jae .r
+    cmp byte [r12], ' '
+    ja .r
+    inc r12
+    jmp mq_ws
+.r:
+    ret
+
+; mq_word: parola [a-z0-9_-] da r12 -> rax = inizio, ecx = lunghezza (r12 avanza)
+mq_word:
+    mov rax, r12
+.l:
+    cmp r12, r13
+    jae .e
+    movzx ecx, byte [r12]
+    cmp cl, '-'
+    je .ok
+    cmp cl, '_'
+    je .ok
+    cmp cl, '0'
+    jb .e
+    cmp cl, '9'
+    jbe .ok
+    or cl, 0x20
+    cmp cl, 'a'
+    jb .e
+    cmp cl, 'z'
+    ja .e
+.ok:
+    inc r12
+    jmp .l
+.e:
+    mov rcx, r12
+    sub rcx, rax
+    ret
+
+; mq_is: rdi = parola, ecx = lunghezza, rsi = stringa C minuscola -> ZF = 1 se uguali
+; (maiuscole ignorate). rsi avanza fin dove coincide; rax, rdi e rcx restano.
+mq_is:
+    push rax
+    push rdi
+    push rcx
+.l:
+    test ecx, ecx
+    jz .end
+    mov al, [rdi]
+    cmp al, 'A'
+    jb .c
+    cmp al, 'Z'
+    ja .c
+    or al, 0x20
+.c:
+    cmp al, [rsi]
+    jne .ne
+    inc rdi
+    inc rsi
+    dec ecx
+    jmp .l
+.end:
+    cmp byte [rsi], 0
+.ne:
+    pop rcx
+    pop rdi
+    pop rax
+    ret
+
+; mq_pre: come mq_is, ma basta che la parola cominci con la stringa
+mq_pre:
+    push rcx
+    push rsi
+    xor eax, eax
+.n:
+    cmp byte [rsi + rax], 0
+    je .n1
+    inc eax
+    jmp .n
+.n1:
+    cmp eax, ecx
+    ja .no
+    mov ecx, eax
+    call mq_is
+    jmp .r
+.no:
+    test esp, esp               ; ZF = 0
+.r:
+    pop rsi
+    pop rcx
+    ret
+
+; mq_dim: rdi = nome, ecx = lunghezza -> rax = valore in millesimi, edx = 1 se numerico
+mq_dim:
+    lea rsi, [mq_width]
+    call mq_is
+    je .w
+    lea rsi, [mq_dwidth]
+    call mq_is
+    je .w
+    lea rsi, [mq_height]
+    call mq_is
+    je .h
+    lea rsi, [mq_dheight]
+    call mq_is
+    je .h
+    mov eax, 8000               ; 8 bit per colore
+    lea rsi, [mq_color]
+    call mq_is
+    je .ok
+    mov eax, 1000               ; 1 dppx
+    lea rsi, [mq_res]
+    call mq_is
+    je .ok
+    lea rsi, [mq_dpr]
+    call mq_is
+    je .ok
+    xor edx, edx
+    ret
+.w:
+    mov eax, [view_w]
+    jmp .px
+.h:
+    mov eax, [media_h]
+.px:
+    imul rax, rax, 1000
+.ok:
+    mov edx, 1
+    ret
+
+; mq_isnum: CF = 0 se a r12 comincia un numero
+mq_isnum:
+    cmp r12, r13
+    jae .no
+    movzx eax, byte [r12]
+    cmp al, '.'
+    je .yes
+    cmp al, '-'
+    jne .d
+    lea rax, [r12 + 1]
+    cmp rax, r13
+    jae .no
+    movzx eax, byte [r12 + 1]
+.d:
+    cmp al, '0'
+    jb .no
+    cmp al, '9'
+    ja .no
+.yes:
+    clc
+    ret
+.no:
+    stc
+    ret
+
+; mq_operand: numero con unita' o nome (width, height, resolution) da r12
+; -> rax = valore in millesimi di px (o di dppx), edx = 1 se valido
+mq_operand:
+    push rbx
+    call mq_ws
+    call mq_isnum
+    jc .name
+    xor ebx, ebx                ; segno
+    cmp byte [r12], '-'
+    jne .p0
+    inc ebx
+    inc r12
+.p0:
+    xor eax, eax                ; parte intera
+.p1:
+    cmp r12, r13
+    jae .p2
+    movzx ecx, byte [r12]
+    sub ecx, '0'
+    cmp ecx, 9
+    ja .p2
+    imul rax, rax, 10
+    add rax, rcx
+    inc r12
+    jmp .p1
+.p2:
+    imul rax, rax, 1000
+    cmp r12, r13
+    jae .unit
+    cmp byte [r12], '.'
+    jne .unit
+    inc r12
+    mov r8d, 100                ; tre decimali, gli altri si ignorano
+.p3:
+    cmp r12, r13
+    jae .unit
+    movzx ecx, byte [r12]
+    sub ecx, '0'
+    cmp ecx, 9
+    ja .unit
+    imul rcx, r8
+    add rax, rcx
+    push rax
+    mov eax, r8d
+    xor edx, edx
+    mov ecx, 10
+    div ecx
+    mov r8d, eax
+    pop rax
+    inc r12
+    jmp .p3
+.unit:
+    test ebx, ebx
+    jz .u0
+    neg rax
+.u0:
+    mov rbx, rax
+    call mq_word
+    mov rdi, rax
+    mov rax, rbx
+    test ecx, ecx               ; senza unita' (0, rapporti di pixel)
+    jz .ok
+    lea rsi, [mq_px]
+    call mq_is
+    je .ok
+    lea rsi, [mq_x]
+    call mq_is
+    je .ok
+    lea rsi, [mq_dppx]
+    call mq_is
+    je .ok
+    lea rsi, [mq_em]
+    call mq_is
+    je .em
+    lea rsi, [mq_rem]
+    call mq_is
+    je .em
+    lea rsi, [mq_dpi]
+    call mq_is
+    je .dpi
+    lea rsi, [mq_pt]
+    call mq_is
+    jne .bad
+    imul rax, rbx, 4            ; 1pt = 4/3 px
+    cqo
+    mov ecx, 3
+    idiv rcx
+    jmp .ok
+.dpi:
+    mov rax, rbx
+    cqo
+    mov ecx, 96
+    idiv rcx
+    jmp .ok
+.em:
+    shl rax, 4                  ; 1em = 16px
+    jmp .ok
+.name:
+    call mq_word
+    test ecx, ecx
+    jz .bad
+    mov rdi, rax
+    call mq_dim
+    pop rbx
+    ret
+.bad:
+    xor edx, edx
+    pop rbx
+    ret
+.ok:
+    mov edx, 1
+    pop rbx
+    ret
+
+; mq_op: operatore di confronto da r12 -> eax = 1 <, 2 <=, 3 >, 4 >=, 5 =, 0 nessuno
+mq_op:
+    call mq_ws
+    xor eax, eax
+    cmp r12, r13
+    jae .r
+    mov cl, [r12]
+    cmp cl, '='
+    je .eq
+    mov eax, 1
+    cmp cl, '<'
+    je .two
+    mov eax, 3
+    cmp cl, '>'
+    je .two
+    xor eax, eax
+    ret
+.eq:
+    inc r12
+    mov eax, 5
+    ret
+.two:
+    inc r12
+    cmp r12, r13
+    jae .r
+    cmp byte [r12], '='
+    jne .r
+    inc r12
+    inc eax
+.r:
+    ret
+
+; mq_cmp: rdi op(edx) rsi, con segno -> eax = 0/1
+mq_cmp:
+    xor eax, eax
+    cmp rdi, rsi
+    cmp edx, 1
+    je .lt
+    cmp edx, 2
+    je .le
+    cmp edx, 3
+    je .gt
+    cmp edx, 4
+    je .ge
+    cmp rdi, rsi
+    sete al
+    ret
+.lt:
+    cmp rdi, rsi
+    setl al
+    ret
+.le:
+    cmp rdi, rsi
+    setle al
+    ret
+.gt:
+    cmp rdi, rsi
+    setg al
+    ret
+.ge:
+    cmp rdi, rsi
+    setge al
+    ret
+
 ; css_add_sheet: rsi = testo (modificabile), rdx = lunghezza
 css_add_sheet:
     push rbx
@@ -659,7 +1371,55 @@ css_add_sheet:
     jae .done
     inc r12
     jmp .parse
-.at:                            ; @media, @import...: si saltano (blocco intero)
+.at:                            ; @media: il blocco vale se la query e' vera
+    lea rax, [r12 + 6]
+    cmp rax, r13
+    ja .atskip
+    mov rdi, r12
+    mov ecx, 6
+    lea rsi, [s_atmedia]
+    call mq_is
+    jne .atskip
+    lea rbx, [r12 + 6]          ; la query, fino a '{'
+.am1:
+    cmp r12, r13
+    jae .done
+    mov al, [r12]
+    inc r12
+    cmp al, ';'
+    je .parse
+    cmp al, '{'
+    jne .am1
+    mov rsi, rbx
+    lea rdx, [r12 - 1]
+    sub rdx, rbx
+    call media_ok
+    mov r15d, eax
+    mov r14, r12                ; il contenuto, fino alla graffa gemella
+    mov ecx, 1
+.am2:
+    mov rdx, r12
+    cmp r12, r13
+    jae .am3
+    mov al, [r12]
+    inc r12
+    cmp al, '{'
+    jne .am4
+    inc ecx
+.am4:
+    cmp al, '}'
+    jne .am2
+    dec ecx
+    jnz .am2
+    lea rdx, [r12 - 1]
+.am3:
+    test r15d, r15d
+    jz .parse
+    mov rsi, r14
+    sub rdx, r14
+    call css_add_sheet          ; le regole dentro, come un foglio
+    jmp .parse
+.atskip:                        ; @import, @font-face, @supports...: si saltano
     cmp r12, r13
     jae .done
     mov al, [r12]
@@ -1885,6 +2645,16 @@ css_link:
     jmp .out
 .yes:
     mov rdi, rbx
+    lea rsi, [s_media]
+    call get_attr
+    test rax, rax
+    jz .allmedia
+    mov rsi, rax
+    call media_ok               ; media="print": non per lo schermo
+    test eax, eax
+    jz .out
+.allmedia:
+    mov rdi, rbx
     lea rsi, [s_href]
     call get_attr
     test rax, rax
@@ -1921,6 +2691,16 @@ css_collect:
 .notlink:
     cmp dword [rbx + N_TAG], T_STYLE
     jne .kids
+    mov rdi, rbx
+    lea rsi, [s_media]
+    call get_attr
+    test rax, rax
+    jz .allmedia
+    mov rsi, rax
+    call media_ok
+    test eax, eax
+    jz .out
+.allmedia:
     mov rax, [rbx + N_FIRST]
     test rax, rax
     jz .out

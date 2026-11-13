@@ -16,6 +16,7 @@ extern js_run_script, global_obj, proto_object, str_empty, hook_get, hook_set, t
 extern node_new, node_append, node_remove, get_attr, set_attr, tag_lookup, text_node_new, html_parse
 extern lower_buf, str_eq_c, mem_eq, cstr_len, def_native, global_def, console_write
 extern js_parse_program, eval, global_scope, scope_find
+extern media_ok
 extern fetch, url_resolve, copy_cstr, cur_url, win_w, win_h, page_h, num_to_str, js_typeof
 
 %macro DEFN 3
@@ -1887,6 +1888,21 @@ nat_reload:
     mov byte [nav_flag], 1
     mov rax, V_UNDEF
     ret
+nat_media:                      ; __media(query) -> la media query vale? (css.asm)
+    test rdx, rdx
+    jz .no
+    mov rdi, [rsi]
+    call to_string
+    lea rsi, [rax + JS_DATA]
+    mov edx, [rax + JS_LEN]
+    call media_ok
+    test eax, eax
+    jz .no
+    mov rax, V_TRUE
+    ret
+.no:
+    mov rax, V_FALSE
+    ret
 nat_back:
     mov byte [nav_back], 1
     mov rax, V_UNDEF
@@ -2449,6 +2465,7 @@ js_dom_init:
     DEFN [global_obj], "__fetch", nat_fetchtext
     DEFN [global_obj], "__reload", nat_reload
     DEFN [global_obj], "__back", nat_back
+    DEFN [global_obj], "__media", nat_media
     ; document
     mov rdi, [dom_root]
     test rdi, rdi

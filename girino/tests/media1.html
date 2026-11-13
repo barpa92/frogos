@@ -1,0 +1,79 @@
+<!-- Media query e tabelle anonime: run.sh confronta colore e testo con media1.txt
+     (larghezza 800, altezza 600: verde = giusto) -->
+<html><head><style>p{color:#ff0000}
+@media screen{#q1{color:#008000}}
+@media all{#q2{color:#008000}}
+@media (min-width:700px){#q3{color:#008000}}
+@media (max-width:50em){#q4{color:#008000}}
+@media (min-width:30em) and (max-width:60em){#q5{color:#008000}}
+@media screen and (orientation:landscape){#q6{color:#008000}}
+@media (prefers-color-scheme:light){#q7{color:#008000}}
+@media (width >= 600px){#q8{color:#008000}}
+@media (600px < width <= 800px){#q9{color:#008000}}
+@media not print{#q10{color:#008000}}
+@media print, screen{#q11{color:#008000}}
+@media (hover:hover){#q12{color:#008000}}
+@media only screen and (min-resolution: 1dppx){#q13{color:#008000}}
+@media (-webkit-min-device-pixel-ratio:1){#q14{color:#008000}}
+@media ((min-width:100px) or (max-width:10px)){#q15{color:#008000}}
+@media not (max-width:100px){#q16{color:#008000}}
+@media (color){#q17{color:#008000}}
+@media SCREEN AND (MIN-WIDTH: 1.5EM){#q18{color:#008000}}
+#q19{color:#008000} @media print{#q19{color:#ff0000}}
+#q20{color:#008000} @media (max-width:799px){#q20{color:#ff0000}}
+#q21{color:#008000} @media (min-width:801px){#q21{color:#ff0000}}
+#q22{color:#008000} @media (prefers-color-scheme:dark){#q22{color:#ff0000}}
+#q23{color:#008000} @media (prefers-reduced-motion:reduce){#q23{color:#ff0000}}
+#q24{color:#008000} @media (width < 50em){#q24{color:#ff0000}}
+#q25{color:#008000} @media (min-resolution:2dppx){#q25{color:#ff0000}}
+#q26{color:#008000} @media (-webkit-min-device-pixel-ratio:2){#q26{color:#ff0000}}
+#q27{color:#008000} @media not screen{#q27{color:#ff0000}}
+#q28{color:#008000} @media (max-width:30em){#q28{color:#ff0000}}
+#q29{color:#008000} @media speech{#q29{color:#ff0000}}
+#q30{color:#008000} @media (monochrome){#q30{color:#ff0000}}
+#q31{color:#008000} @media (unknown-feature:1){#q31{color:#ff0000}}
+#q32{color:#008000} @media (min-height:700px){#q32{color:#ff0000}}
+#q33{color:#008000} @media (min-width:100px) and (max-width:200px){#q33{color:#ff0000}}
+@media screen{@media (min-width:10px){#q34{color:#008000}}}
+#m1,#m2{color:#008000}</style>
+<style media="print">#m1{color:#ff0000}</style>
+<style media="screen and (min-width:100px)">#m2{color:#008000}</style>
+<link rel=stylesheet media=print href="non-esiste.css">
+</head><body>
+<p id=q1>s1 screen</p>
+<p id=q2>s2 all</p>
+<p id=q3>s3 (min-width:700px)</p>
+<p id=q4>s4 (max-width:50em)</p>
+<p id=q5>s5 (min-width:30em) and (max-width:60em)</p>
+<p id=q6>s6 screen and (orientation:landscape)</p>
+<p id=q7>s7 (prefers-color-scheme:light)</p>
+<p id=q8>s8 (width >= 600px)</p>
+<p id=q9>s9 (600px < width <= 800px)</p>
+<p id=q10>s10 not print</p>
+<p id=q11>s11 print, screen</p>
+<p id=q12>s12 (hover:hover)</p>
+<p id=q13>s13 only screen and (min-resolution: 1dppx)</p>
+<p id=q14>s14 (-webkit-min-device-pixel-ratio:1)</p>
+<p id=q15>s15 ((min-width:100px) or (max-width:10px))</p>
+<p id=q16>s16 not (max-width:100px)</p>
+<p id=q17>s17 (color)</p>
+<p id=q18>s18 SCREEN AND (MIN-WIDTH: 1.5EM)</p>
+<p id=q19>n19 print</p>
+<p id=q20>n20 (max-width:799px)</p>
+<p id=q21>n21 (min-width:801px)</p>
+<p id=q22>n22 (prefers-color-scheme:dark)</p>
+<p id=q23>n23 (prefers-reduced-motion:reduce)</p>
+<p id=q24>n24 (width < 50em)</p>
+<p id=q25>n25 (min-resolution:2dppx)</p>
+<p id=q26>n26 (-webkit-min-device-pixel-ratio:2)</p>
+<p id=q27>n27 not screen</p>
+<p id=q28>n28 (max-width:30em)</p>
+<p id=q29>n29 speech</p>
+<p id=q30>n30 (monochrome)</p>
+<p id=q31>n31 (unknown-feature:1)</p>
+<p id=q32>n32 (min-height:700px)</p>
+<p id=q33>n33 (min-width:100px) and (max-width:200px)</p>
+<p id=q34>annidata</p>
+<p id=m1>style media=print</p><p id=m2>style media=screen</p>
+<div style="display:table;color:#008000"><span style="display:table-cell">cella</span><span style="display:table-cell">anonima</span></div>
+</body></html>

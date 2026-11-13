@@ -14,3 +14,8 @@ reset(2); r.insertAdjacentHTML('beforeend', '<p>1</p><p>2</p>'); r.children[0].i
 reset(3); r.children[0].after(r.children[1], 'x', r.children[2]); show('after con il successivo');
 reset(3); r.prepend(r.children[2], r.children[0]); show('prepend di piu nodi');
 </script></body>
+<script>
+console.log('dom: matchMedia ' + [matchMedia('(min-width: 700px)').matches, matchMedia('print').matches,
+  matchMedia('(prefers-color-scheme: dark)').matches, matchMedia('screen and (max-width: 50em)').matches,
+  matchMedia('(prefers-reduced-motion: reduce)').matches, matchMedia('').matches].join(' '));
+</script>

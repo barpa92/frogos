@@ -354,7 +354,12 @@ function scroll() {}
 function open() { return null; }
 function close() {}
 function focus() {}
-function matchMedia() { return { matches: false, addListener: function () {}, addEventListener: function () {} }; }
+function matchMedia(q) {
+  var f = function () {};
+  q = String(q);
+  return { matches: __media(q), media: q, onchange: null, addListener: f, removeListener: f,
+           addEventListener: f, removeEventListener: f, dispatchEvent: function () { return true; } };
+}
 var performance = { now: function () { return Date.now() - __t0; } };
 var navigator = { userAgent: 'Mozilla/5.0 (Frog OS; x86_64) Girino/0.1', language: 'it', languages: ['it'], platform: 'Frog', onLine: true, cookieEnabled: false };
 var screen = { width: innerWidth, height: innerHeight, availWidth: innerWidth, availHeight: innerHeight, colorDepth: 24 };

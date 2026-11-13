@@ -1885,7 +1885,8 @@ measure_block:
 ;  Tabelle
 ; ============================================================================
 ; next_row: rdi = riga corrente (0 = dall'inizio), rsi = tabella -> rax = riga o 0
-; (le righe possono stare dentro thead, tbody, tfoot)
+; (le righe possono stare dentro thead, tbody, tfoot). Celle senza riga (div
+; display:table con figli table-cell): il contenitore fa da riga anonima.
 next_row:
     test rdi, rdi
     jnz .cont
@@ -1893,6 +1894,8 @@ next_row:
     mov rdx, rsi
     jmp .l
 .cont:
+    cmp rdi, rsi                ; la tabella era la riga anonima: finito
+    je .none
     mov rax, [rdi + N_NEXT]
     mov rdx, [rdi + N_PARENT]
 .l:
@@ -1911,6 +1914,8 @@ next_row:
     jz .next
     cmp byte [rcx + S_DISPLAY], D_ROW
     je .ret
+    cmp byte [rcx + S_DISPLAY], D_CELL
+    je .anon
     mov ecx, [rax + N_TAG]
     cmp ecx, T_TBODY
     je .down
@@ -1925,6 +1930,11 @@ next_row:
     mov rdx, rax
     mov rax, [rax + N_FIRST]
     jmp .l
+.anon:
+    mov rax, rdx
+    ret
+.none:
+    xor eax, eax
 .ret:
     ret
 
@@ -2295,6 +2305,8 @@ layout_table:
     mov dword T_COL, 0
     mov dword T_K, 0
     mov qword T_ROWBG, 0
+    cmp r14, rbx                ; riga anonima: lo sfondo e' gia' della tabella
+    je .cells
     mov rax, [r14 + N_STYLE]
     mov eax, [rax + S_BG]
     cmp eax, NOCOLOR
