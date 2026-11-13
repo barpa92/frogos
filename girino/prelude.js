@@ -154,9 +154,12 @@ var __oldJoin = function (sep) {
   }
   return s;
 };
+var __joining = [];      // array in corso di unione: un riferimento ciclico diventa '' (come i browser)
 __AP.join = function (sep) {
   if (!__isArray(this)) return __oldJoin.call(this, sep);
-  return __join(this, sep === undefined ? ',' : String(sep));
+  if (__joining.indexOf(this) >= 0) return '';
+  __joining.push(this);
+  try { return __join(this, sep === undefined ? ',' : String(sep)); } finally { __joining.pop(); }
 };
 __AP.toString = function () { return this.join(','); };
 __AP.indexOf = function (x, from) {
@@ -794,37 +797,52 @@ Object.defineProperty(Date.prototype, "__toPrim", { value: function (h) { return
 function __p2(n) { return n < 10 ? '0' + n : String(n); }
 
 // ---- JSON -----------------------------------------------------------------------------------------------------
-function __jsonStr(v, ind, cur, key, holder) {
-  var t = typeof v, parts = [], k, i, inner, r, pad;
-  if (v !== null && (t === 'object' || t === 'function') && typeof v.toJSON === 'function') v = v.toJSON(key);
-  t = typeof v;
-  if (v === null) return 'null';
-  if (t === 'string') return __jsonQuote(v);
-  if (t === 'number') return (v === v && v !== Infinity && v !== -Infinity) ? String(v) : 'null';
-  if (t === 'boolean') return v ? 'true' : 'false';
-  if (t === 'undefined' || t === 'function') return undefined;
-  inner = cur + ind;
-  if (__isArray(v)) {
-    for (i = 0; i < v.length; i++) { r = __jsonStr(v[i], ind, inner, String(i), v); parts.push(r === undefined ? 'null' : r); }
-    if (parts.length === 0) return '[]';
-    if (ind === '') return '[' + parts.join(',') + ']';
-    return '[\n' + inner + parts.join(',\n' + inner) + '\n' + cur + ']';
-  }
-  k = __keys(v);
-  for (i = 0; i < k.length; i++) {
-    r = __jsonStr(v[k[i]], ind, inner, k[i], v);
-    if (r !== undefined) parts.push(__jsonQuote(k[i]) + (ind === '' ? ':' : ': ') + r);
-  }
-  if (parts.length === 0) return '{}';
-  if (ind === '') return '{' + parts.join(',') + '}';
-  return '{\n' + inner + parts.join(',\n' + inner) + '\n' + cur + '}';
-}
 var JSON = {};
-JSON.stringify = function (v, replacer, space) {
-  var ind = '';
-  if (typeof space === 'number') { while (ind.length < space && ind.length < 10) ind += ' '; }
-  else if (typeof space === 'string') ind = space;
-  return __jsonStr(v, ind, '', '', undefined);
+JSON.stringify = function (value, replacer, space) {
+  // cicli -> TypeError (prima: stack esaurito), replacer funzione o elenco di chiavi (prima ignorato)
+  var ind = '', stack = [], rep = typeof replacer === 'function' ? replacer : null, allow = null, i, x;
+  if (__isArray(replacer)) {
+    allow = [];
+    for (i = 0; i < replacer.length; i++) {
+      x = replacer[i];
+      if (typeof x === 'number' || typeof x === 'string' || x instanceof String || x instanceof Number) { x = String(x); if (allow.indexOf(x) < 0) allow.push(x); }
+    }
+  }
+  if (space instanceof Number) space = Number(space); else if (space instanceof String) space = String(space);
+  if (typeof space === 'number') ind = ' '.repeat(Math.max(0, Math.min(10, Math.trunc(space) || 0)));
+  else if (typeof space === 'string') ind = space.slice(0, 10);
+  function str(key, holder, cur) {
+    var v = holder[key], t, parts = [], k, i, inner, r;
+    if (v !== null && (typeof v === 'object' || typeof v === 'function') && typeof v.toJSON === 'function') v = v.toJSON(key);
+    if (rep) v = rep.call(holder, key, v);
+    if (v instanceof Number) v = Number(v); else if (v instanceof String) v = String(v); else if (v instanceof Boolean) v = v.valueOf();
+    t = typeof v;
+    if (v === null) return 'null';
+    if (t === 'string') return __jsonQuote(v);
+    if (t === 'number') return (v === v && v !== Infinity && v !== -Infinity) ? String(v) : 'null';
+    if (t === 'boolean') return v ? 'true' : 'false';
+    if (t !== 'object') return undefined;
+    if (stack.indexOf(v) >= 0) throw new TypeError('Converting circular structure to JSON');
+    stack.push(v);
+    inner = cur + ind;
+    if (__isArray(v)) {
+      for (i = 0; i < v.length; i++) { r = str(String(i), v, inner); parts.push(r === undefined ? 'null' : r); }
+      stack.pop();
+      if (parts.length === 0) return '[]';
+      if (ind === '') return '[' + parts.join(',') + ']';
+      return '[\n' + inner + parts.join(',\n' + inner) + '\n' + cur + ']';
+    }
+    k = allow || __keys(v);
+    for (i = 0; i < k.length; i++) {
+      r = str(k[i], v, inner);
+      if (r !== undefined) parts.push(__jsonQuote(k[i]) + (ind === '' ? ':' : ': ') + r);
+    }
+    stack.pop();
+    if (parts.length === 0) return '{}';
+    if (ind === '') return '{' + parts.join(',') + '}';
+    return '{\n' + inner + parts.join(',\n' + inner) + '\n' + cur + '}';
+  }
+  return str('', { '': value }, '');
 };
 var __jp, __jt;
 function __jsErr() { throw new SyntaxError('JSON non valido alla posizione ' + __jp); }
@@ -2401,3 +2419,30 @@ Function.prototype = __F0.prototype;
 Object.seal = Object.preventExtensions = function (o) { return o; };
 Object.isSealed = function (o) { return false; };
 Object.isExtensible = function (o) { return (typeof o === "object" && o !== null) || typeof o === "function"; };
+// ---- oggetti involucro: new Number(3), new String("a"), new Boolean(false) ----------------------------
+// I costruttori nativi restituiscono un primitivo e new teneva solo l'oggetto vuoto: valueOf restituiva
+// l'oggetto stesso e Number(new Number(3)) andava in ricorsione infinita. Il primitivo sta in una chiave simbolo.
+(function () {
+  var PV = Symbol("primitivo");
+  function wrap(N, conv, P) {
+    var W = function () {
+      var v = conv(arguments);
+      if (this instanceof W && !(PV in this)) { this[PV] = v; if (typeof v === "string") this.length = v.length; return this; }
+      return v;
+    };
+    var ks = Object.getOwnPropertyNames(N), i;
+    for (i = 0; i < ks.length; i++) if (ks[i] !== "prototype" && ks[i] !== "length" && ks[i] !== "name") W[ks[i]] = N[ks[i]];
+    W.prototype = P; P.constructor = W;
+    return W;
+  }
+  function prim(t) { return function () { return (typeof this === "object" || typeof this === "function") && this !== null && PV in this ? this[PV] : this; }; }
+  var N0 = Number, S0 = String, B0 = Boolean, nts = __NP.toString;
+  globalThis.Number = wrap(N0, function (a) { return a.length ? N0(a[0]) : 0; }, __NP);
+  globalThis.String = wrap(S0, function (a) { return a.length ? S0(a[0]) : ""; }, __SP);
+  globalThis.Boolean = wrap(B0, function (a) { return B0(a[0]); }, Boolean.prototype);
+  __NP.valueOf = prim();
+  __NP.toString = function (r) { return nts.call(__NP.valueOf.call(this), r); };
+  __SP.valueOf = __SP.toString = prim();
+  Boolean.prototype.valueOf = prim();
+  Boolean.prototype.toString = function () { return Boolean.prototype.valueOf.call(this) ? "true" : "false"; };
+})();

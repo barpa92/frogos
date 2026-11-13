@@ -49,6 +49,8 @@ def risposta(path):
 
 def servi(c):
     try:
+        if muto[0]:                        # accetta e tace (HTTP e TLS): Girino deve arrendersi da solo
+            time.sleep(40); c.close(); return
         req = b""
         while b"\r\n\r\n" not in req:
             d = c.recv(4096)
@@ -74,6 +76,7 @@ s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
 s.bind(("127.0.0.1", 0)); s.listen(16); port = s.getsockname()[1]
 threading.Thread(target=lambda: [threading.Thread(target=servi, args=(s.accept()[0],), daemon=True).start() for _ in iter(int, 1)], daemon=True).start()
 
+muto = [False]
 env = dict(os.environ, GIRINO_FONT="girino/tests/font.bin")
 casi = [("/lungo-aperto", BODY), ("/chunked-aperto", BODY), ("/gzip", BODY), ("/zlib", BODY), ("/deflate-puro", BODY),
         ("/gzip-chunked", BODY), ("/rimanda/5", BODY), ("/vuoto", b""), ("/lento", b"".join(b"goccia %d\n" % i for i in range(10))),
@@ -92,4 +95,12 @@ for path, atteso in casi:
     ok = ok and dt < 6
     male += not ok
     print("%s %-16s %5.1f s  %7d byte  %s" % ("ok  " if ok else "MALE", path, dt, len(r.stdout), r.stderr.decode(errors="replace").strip()[:70]))
+muto[0] = True
+for url in ("http://127.0.0.1:%d/muto" % port, "https://127.0.0.1:%d/muto" % port):
+    t = time.time()
+    r = subprocess.run([G, "--get", url], capture_output=True, env=env, timeout=60)
+    dt = time.time() - t
+    ok = r.returncode != 0 and 8 < dt < 25
+    male += not ok
+    print("%s %-16s %5.1f s  %s" % ("ok  " if ok else "MALE", url.split(":")[0] + " muto", dt, r.stderr.decode(errors="replace").strip()[:70]))
 sys.exit(1 if male else 0)

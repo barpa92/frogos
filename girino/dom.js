@@ -870,3 +870,29 @@ ResizeObserver.prototype.observe = function (el) {
 };
 ResizeObserver.prototype.unobserve = function (el) { var k = this.__t.indexOf(el); if (k >= 0) this.__t.splice(k, 1); };
 ResizeObserver.prototype.disconnect = function () { this.__t = []; };
+// ---- AbortController / AbortSignal (usati con fetch e con gli ascoltatori) ----
+function AbortSignal() { this.aborted = false; this.reason = undefined; this.onabort = null; this.__l = []; }
+AbortSignal.prototype.addEventListener = function (t, f) { if (t === 'abort' && this.__l.indexOf(f) < 0) this.__l.push(f); };
+AbortSignal.prototype.removeEventListener = function (t, f) { var k = this.__l.indexOf(f); if (k >= 0) this.__l.splice(k, 1); };
+AbortSignal.prototype.throwIfAborted = function () { if (this.aborted) throw this.reason; };
+AbortSignal.prototype.__fire = function (r) {
+  var ev = { type: 'abort', target: this, currentTarget: this }, i, l = this.__l.slice();
+  if (this.aborted) return;
+  if (r === undefined) { r = new Error('This operation was aborted'); r.name = 'AbortError'; }
+  this.aborted = true; this.reason = r;
+  if (typeof this.onabort === 'function') this.onabort(ev);
+  for (i = 0; i < l.length; i++) l[i].call(this, ev);
+};
+AbortSignal.abort = function (r) { var s = new AbortSignal(); s.__fire(r); return s; };
+AbortSignal.timeout = function (ms) {
+  var s = new AbortSignal();
+  setTimeout(function () { var e = new Error('The operation timed out.'); e.name = 'TimeoutError'; s.__fire(e); }, ms);
+  return s;
+};
+AbortSignal.any = function (list) {
+  var s = new AbortSignal(), i;
+  for (i = 0; i < list.length; i++) { if (list[i].aborted) { s.__fire(list[i].reason); break; } list[i].addEventListener('abort', function () { s.__fire(this.reason); }); }
+  return s;
+};
+function AbortController() { this.signal = new AbortSignal(); }
+AbortController.prototype.abort = function (r) { this.signal.__fire(r); };

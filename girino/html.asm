@@ -72,6 +72,8 @@ entities:
 s_id:       db "id", 0
 s_class:    db "class", 0
 
+MAXDEPTH    equ 512             ; profondita' massima dell'albero
+
 section .text
 global html_parse, node_new, node_append, node_remove, get_attr, set_attr, tag_lookup, entity_decode
 global text_node_new
@@ -712,6 +714,16 @@ html_parse:
     je .raw
     cmp ebp, T_TITLE
     je .raw
+    mov rax, rbx                ; oltre MAXDEPTH livelli l'elemento non si apre: il suo
+    mov ecx, MAXDEPTH           ; contenuto va al genitore (come Chrome). Senza limite
+.dep:                           ; 100000 <div> annidati esaurivano lo stack (ricorsioni
+    mov rax, [rax + N_PARENT]   ; di stile e impaginazione)
+    test rax, rax
+    jz .open
+    dec ecx
+    jnz .dep
+    jmp .text
+.open:
     mov r14, rbx
     jmp .text
 .raw:                           ; contenuto preso alla lettera fino a "</nome"

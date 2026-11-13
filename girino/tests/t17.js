@@ -167,3 +167,19 @@ console.log(S(), [1].map(function () { return typeof this; })[0]);
   console.log(n);
 })();
 console.log("ab".repeat(0), "ab".repeat(1), "ab".repeat(5), "ab".repeat(2.7), "x".repeat(NaN), "".repeat(9), "5".padStart(3, "0"), "abc".padEnd(8, "xy"), "a".padStart(6, "123"), "x".repeat(1000000).length); try { "a".repeat(-1) } catch (e) { console.log(e.name) } try { "a".repeat(Infinity) } catch (e) { console.log(e.name) }
+// oggetti involucro new Number/String/Boolean (prima: ricorsione infinita)
+(function () {
+const n = new Number(3), s = new String("ab"), b = new Boolean(false);
+console.log(typeof n, n + 1, Number(n), n.valueOf(), n.toString(2), n.toFixed(1), n instanceof Number, Number("12"), Number(), Number.isInteger(5), Number.MAX_SAFE_INTEGER);
+console.log(typeof s, s + "c", String(s), s.length, s.toUpperCase(), s.valueOf(), s instanceof String, String(12), String(), String(null));
+console.log(typeof b, b ? "vero" : "falso", b.valueOf(), String(b), Boolean(0), Boolean("x"), JSON.stringify([n, s, b]), Object.keys(n).length);
+console.log((5).toString(), "x".toString(), true.toString(), (255).toString(16), 3 === Number(3), [1, 2].map(Number), ["a", 1].map(String));
+})();
+// riferimenti ciclici (join, JSON) e JSON.stringify con replacer
+(function () {
+var a = [1]; a.push(a); console.log(String(a).length, a.join("-"), JSON.stringify([1,[2]])); var o = {}; o.o = o; try { JSON.stringify(o) } catch (e) { console.log(e.name) } console.log("fine")
+console.log(JSON.stringify({ a: 1, b: [1, 2], c: { d: 3 } }, ["a", "c"]), JSON.stringify({ a: 1, b: "x" }, (k, v) => typeof v === "number" ? v * 10 : v),
+  JSON.stringify([new Number(3), new String("s"), new Boolean(false)]), JSON.stringify({ a: [1] }, null, 20).length, JSON.stringify({ a: 1 }, null, "--"),
+  JSON.stringify(undefined), JSON.stringify(function () {}), JSON.stringify({ u: undefined, f() {}, n: null }), JSON.stringify({ d: new Date(0) }));
+var sh = { x: 1 }; console.log(JSON.stringify([sh, sh, { y: sh }]));
+})();

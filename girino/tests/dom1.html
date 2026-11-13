@@ -61,3 +61,12 @@ var mo = new MutationObserver(function () {}); mo.observe(document.body, { child
 new ResizeObserver(function (es) { vis.push(typeof es[0].contentRect.width); }).observe(document.getElementById('io'));
 setTimeout(function () { console.log('dom: osservatori ' + vis.join(' ')); }, 5);
 </script>
+<script>
+var ac = new AbortController(), ab = [];
+ac.signal.addEventListener('abort', function (e) { ab.push(e.type, this.aborted); });
+ac.signal.onabort = function () { ab.push('on'); };
+ac.abort(); ac.abort();
+try { ac.signal.throwIfAborted(); } catch (e) { ab.push(e.name); }
+ab.push(AbortSignal.abort('x').reason, new AbortController().signal.aborted);
+console.log('dom: abort ' + ab.join(' '));
+</script>
