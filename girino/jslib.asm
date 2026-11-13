@@ -10,7 +10,7 @@ bits 64
 %include "js.inc"
 
 extern palloc, str_new, str_from_c, str_concat, intern_c, obj_new, arr_new, arr_push
-extern def_accessor
+extern def_accessor, nat_gen_next, nat_gen_throw, nat_gen_return, nat_ret_this, gen_proto, sym_iterator
 extern obj_find, obj_put, obj_get, native_new, key_from_value, to_string, to_number, to_bool
 extern global_obj, proto_object, proto_function, proto_array, proto_string, proto_number
 extern proto_boolean, proto_error, k_length, k_prototype, k_constructor, k_name, k_message
@@ -1018,6 +1018,21 @@ nat_numstr:
 js_lib_init:
     push rbx
     push r12
+    ; prototipo dei generatori
+    mov rdi, [proto_object]
+    call obj_new
+    mov [gen_proto], rax
+    DEF [gen_proto], "next", nat_gen_next
+    DEF [gen_proto], "throw", nat_gen_throw
+    DEF [gen_proto], "return", nat_gen_return
+    lea rdi, [nat_ret_this]
+    mov rsi, [sym_iterator]
+    call native_new
+    mov rdx, OBJ_TAG
+    or rdx, rax
+    mov rdi, [gen_proto]
+    mov rsi, [sym_iterator]
+    call obj_put
     ; il mondo
     lea rdi, [c_window]
     mov rax, OBJ_TAG

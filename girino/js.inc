@@ -37,6 +37,7 @@ C_NATIVE    equ 3
 C_ELEMENT   equ 4
 C_ERROR     equ 5
 C_DATE      equ 6
+C_GENERATOR equ 8               ; O_X = blocco di controllo del generatore
 C_ACCESSOR  equ 7               ; coppia getter (O_X) / setter (O_Y): vive come valore di una proprieta'
 
 ; ambiente (variabili locali): genitore, variabili, "this"
@@ -67,6 +68,7 @@ JF_CLOSURE  equ 4               ; il ciclo contiene funzioni
 JF_ARGS     equ 8               ; la funzione usa "arguments"
 JF_CONST    equ 16
 JF_LET      equ 32
+JF_GEN      equ 64              ; function*
 
 ; tipi di nodo: espressioni
 E_NUM       equ 1
@@ -98,6 +100,7 @@ E_DELETE    equ 26
 E_SPREAD    equ 27
 E_CLASS     equ 28              ; nome (NAME), extends (a), membri E_PROP (b), costruttore (c)
 E_SUPER     equ 29
+E_YIELD     equ 30              ; operando (a), flag 1 = yield*
 ; istruzioni
 S_EXPR      equ 40
 S_VAR       equ 41

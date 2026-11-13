@@ -590,6 +590,20 @@ call_function:
     jne .notfn
     ; ---- funzione scritta in JavaScript ----
     mov dword [new_flag], 0
+    mov rbx, [r12 + O_X]
+    test dword [rbx + JN_FLAGS], JF_GEN
+    jz .normal
+    cmp dword [gen_starting], 0
+    jne .gstart
+    mov rdi, r12                ; function*: si crea il generatore, il corpo parte al primo next()
+    mov rsi, rbp
+    mov rdx, r13
+    mov rcx, r14
+    call gen_create
+    jmp .out
+.gstart:
+    mov dword [gen_starting], 0
+.normal:
     inc qword [call_depth]
     cmp qword [call_depth], 2500
     jb .depthok
@@ -964,6 +978,9 @@ s_parent:   db "%parent", 0
 s_classk:   db "%class", 0
 s_csk:      db "%cs", 0
 s_selfk:    db "%self", 0
+m_genrun:   db "il generatore e' gia' in esecuzione", 0
+m_genout:   db "yield fuori da un generatore", 0
+m_notgen:   db "non e' un generatore", 0
 src_dbase:  db "(function(){})"
 src_dbase_len equ $ - src_dbase
 src_dderiv: db "(function(...a){super(...a)})"
@@ -985,6 +1002,10 @@ script_src: resq 1
 script_len: resq 1
 arguments_kw: resq 1
 jump_label: resq 1
+cur_gen:    resq 1
+gen_proto:  resq 1
+gen_starting: resd 2
+gen_result: resq 1
 parent_kw:  resq 1
 class_kw:   resq 1
 cs_kw:      resq 1
@@ -1949,7 +1970,7 @@ eval:                           ; rdi = nodo, rsi = ambiente -> rax
     mov rbx, rdi
     mov r12, rsi
     mov eax, [rbx]
-    cmp eax, E_SUPER
+    cmp eax, E_YIELD
     ja ev_bad
     lea rcx, [rel ev_tab]
     jmp [rcx + rax*8]
@@ -3095,6 +3116,367 @@ init_fields:
     pop rbx
     ret
 
+
+; ============================================================================
+;  Generatori: ogni generatore ha una pila sua (coroutine)
+; ============================================================================
+G_SAVED_RSP   equ 0             ; rsp del generatore quando e' sospeso
+G_CALLER_RSP  equ 8             ; rsp di chi lo ha ripreso
+G_STATE       equ 16            ; 0 nuovo, 1 sospeso, 2 in esecuzione, 3 finito
+G_XFER        equ 24            ; valore che passa da una parte all'altra
+G_MODE        equ 32            ; ripresa: 0 next, 1 throw, 2 return
+G_OUTKIND     equ 40            ; uscita: 0 yield, 1 return, 2 eccezione
+G_STACK       equ 48
+G_FN          equ 56
+G_THIS        equ 64
+G_ARGS        equ 72
+G_ARGC        equ 80
+G_GEN_HT      equ 88            ; catena delle eccezioni del generatore
+G_CALLER_HT   equ 96
+G_DEPTH       equ 104
+G_CALLER_DEPTH equ 112
+G_PREV        equ 120
+G_SIZEOF      equ 128
+GEN_STACK     equ 256*1024
+
+; coro_switch: rdi = dove salvare l'rsp attuale, rsi = nuovo rsp
+coro_switch:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov [rdi], rsp
+    mov rsp, rsi
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; gen_create: rdi = funzione (puntatore), rsi = this, rdx = argomenti, rcx = quanti -> rax = oggetto generatore
+gen_create:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+    mov r14, rcx
+    mov edi, G_SIZEOF
+    call palloc
+    mov r15, rax
+    mov rcx, OBJ_TAG
+    or rcx, rbx
+    mov [r15 + G_FN], rcx
+    mov [r15 + G_THIS], r12
+    mov [r15 + G_ARGC], r14
+    mov qword [r15 + G_DEPTH], 2250
+    lea rdi, [r14*8 + 8]
+    call palloc
+    mov [r15 + G_ARGS], rax
+    xor ecx, ecx
+.cp:
+    cmp rcx, r14
+    jae .cd
+    mov rdx, [r13 + rcx*8]
+    mov [rax + rcx*8], rdx
+    inc rcx
+    jmp .cp
+.cd:
+    mov rdi, [gen_proto]
+    call obj_new
+    mov dword [rax + O_CLASS], C_GENERATOR
+    mov [rax + O_X], r15
+    mov rcx, OBJ_TAG
+    or rax, rcx
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; iter_result: rdi = valore, esi = done -> rax = { value, done }
+iter_result:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12d, esi
+    mov rdi, [proto_object]
+    call obj_new
+    push rax
+    mov rdi, rax
+    mov rsi, [k_value]
+    mov rdx, rbx
+    call obj_put
+    mov rdx, V_FALSE
+    test r12d, r12d
+    jz .d
+    mov rdx, V_TRUE
+.d:
+    mov rdi, [rsp]
+    mov rsi, [k_done]
+    call obj_put
+    pop rax
+    mov rcx, OBJ_TAG
+    or rax, rcx
+    pop r12
+    pop rbx
+    ret
+
+; gen_resume: rdi = blocco, rsi = valore, edx = modo (0 next, 1 throw, 2 return) -> rax = { value, done }
+gen_resume:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov [rbx + G_XFER], rsi
+    mov [rbx + G_MODE], rdx
+    mov eax, [rbx + G_STATE]
+    cmp eax, 2
+    je .running
+    cmp eax, 3
+    je .done
+    test eax, eax
+    jnz .go
+    cmp edx, 1                  ; un generatore mai partito: throw/return lo chiudono subito
+    je .closethrow
+    cmp edx, 2
+    je .closeret
+    xor edi, edi                ; la sua pila
+    mov esi, GEN_STACK
+    mov edx, 3
+    mov r10d, 0x4022
+    mov r8, -1
+    xor r9d, r9d
+    SYS 9
+    mov [rbx + G_STACK], rax
+    lea rcx, [rax + GEN_STACK - 32]
+    lea rdx, [rel gen_tramp]
+    mov [rcx], rdx              ; "indirizzo di ritorno" della prima ripresa
+    xor edx, edx
+    lea rdi, [rcx - 48]
+    mov r8d, 6
+.z:
+    mov [rdi + r8*8 - 8], rdx   ; registri salvati: zero
+    dec r8d
+    jnz .z
+    mov [rbx + G_SAVED_RSP], rdi
+.go:
+    mov dword [rbx + G_STATE], 2
+    mov rax, [cur_gen]
+    mov [rbx + G_PREV], rax
+    mov [cur_gen], rbx
+    mov rax, [handler_top]
+    mov [rbx + G_CALLER_HT], rax
+    mov rax, [rbx + G_GEN_HT]
+    mov [handler_top], rax
+    mov rax, [call_depth]
+    mov [rbx + G_CALLER_DEPTH], rax
+    mov rax, [rbx + G_DEPTH]
+    mov [call_depth], rax
+    lea rdi, [rbx + G_CALLER_RSP]
+    mov rsi, [rbx + G_SAVED_RSP]
+    call coro_switch
+    mov rax, [rbx + G_PREV]     ; di nuovo qui: il generatore ha prodotto o e' finito
+    mov [cur_gen], rax
+    cmp dword [rbx + G_STATE], 3
+    jne .out
+    mov rdi, [rbx + G_STACK]
+    test rdi, rdi
+    jz .out
+    mov esi, GEN_STACK
+    SYS 11                      ; la pila non serve piu'
+    mov qword [rbx + G_STACK], 0
+.out:
+    mov rdi, [rbx + G_XFER]
+    cmp qword [rbx + G_OUTKIND], 2
+    je .throw
+    xor esi, esi
+    cmp qword [rbx + G_OUTKIND], 1
+    jne .res
+    mov esi, 1
+.res:
+    call iter_result
+    pop r12
+    pop rbx
+    ret
+.throw:
+    call js_throw
+.running:
+    lea rdi, [m_genrun]
+    call throw_type
+.done:
+    cmp edx, 1
+    je .closethrow
+    mov rdi, V_UNDEF
+    cmp edx, 2
+    jne .dr
+    mov rdi, [rbx + G_XFER]
+.dr:
+    mov esi, 1
+    call iter_result
+    pop r12
+    pop rbx
+    ret
+.closethrow:
+    mov dword [rbx + G_STATE], 3
+    mov rdi, [rbx + G_XFER]
+    call js_throw
+.closeret:
+    mov dword [rbx + G_STATE], 3
+    mov rdi, [rbx + G_XFER]
+    mov esi, 1
+    call iter_result
+    pop r12
+    pop rbx
+    ret
+
+; gen_yield: rdi = valore -> rax = valore che arriva da next(v)
+gen_yield:
+    mov rbx, [cur_gen]
+    test rbx, rbx
+    jnz .ok
+    lea rdi, [m_genout]
+    call throw_type
+.ok:
+    mov [rbx + G_XFER], rdi
+    mov qword [rbx + G_OUTKIND], 0
+    mov dword [rbx + G_STATE], 1
+    mov rax, [handler_top]
+    mov [rbx + G_GEN_HT], rax
+    mov rax, [rbx + G_CALLER_HT]
+    mov [handler_top], rax
+    mov rax, [call_depth]
+    mov [rbx + G_DEPTH], rax
+    mov rax, [rbx + G_CALLER_DEPTH]
+    mov [call_depth], rax
+    lea rdi, [rbx + G_SAVED_RSP]
+    mov rsi, [rbx + G_CALLER_RSP]
+    call coro_switch
+    mov rbx, [cur_gen]          ; ripreso: chi ha chiamato ha gia' ripristinato le catene
+    mov rax, [rbx + G_XFER]
+    mov rcx, [rbx + G_MODE]
+    test rcx, rcx
+    jz .r
+    cmp rcx, 1
+    jne .ret
+    mov rdi, rax
+    call js_throw
+.ret:                           ; return(v): il generatore finisce qui
+    mov qword [rbx + G_OUTKIND], 1
+    jmp gen_leave
+.r:
+    ret
+
+gen_tramp:
+    mov rbx, [cur_gen]
+    mov dword [gen_starting], 1
+    lea rdi, [rel gen_body]
+    mov rsi, rbx
+    xor edx, edx
+    call run_protected
+    mov rbx, [cur_gen]
+    test edx, edx
+    jnz .thrown
+    mov qword [rbx + G_OUTKIND], 1
+    mov rax, [gen_result]
+    mov [rbx + G_XFER], rax
+    jmp gen_leave
+.thrown:
+    mov qword [rbx + G_OUTKIND], 2
+    mov rax, [exc_val]
+    mov [rbx + G_XFER], rax
+gen_leave:                      ; rbx = blocco: si torna a chi ci aveva ripreso, per sempre
+    mov dword [rbx + G_STATE], 3
+    mov rax, [rbx + G_CALLER_HT]
+    mov [handler_top], rax
+    mov rax, [rbx + G_CALLER_DEPTH]
+    mov [call_depth], rax
+    lea rdi, [rbx + G_SAVED_RSP]
+    mov rsi, [rbx + G_CALLER_RSP]
+    call coro_switch
+    ud2
+
+gen_body:                       ; rdi = blocco
+    mov rbx, rdi
+    mov rdi, [rbx + G_FN]
+    mov rsi, [rbx + G_THIS]
+    mov rdx, [rbx + G_ARGS]
+    mov rcx, [rbx + G_ARGC]
+    call call_function
+    mov [gen_result], rax
+    ret
+
+; native del prototipo dei generatori: this = rdi, argomenti = rsi, quanti = rdx
+%macro GENNAT 2
+%1:
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .bad
+    mov rcx, PTR_MASK
+    and rdi, rcx
+    cmp dword [rdi + O_CLASS], C_GENERATOR
+    jne .bad
+    mov rax, V_UNDEF
+    test rdx, rdx
+    jz .a
+    mov rax, [rsi]
+.a:
+    mov rdi, [rdi + O_X]
+    mov rsi, rax
+    mov edx, %2
+    jmp gen_resume
+.bad:
+    lea rdi, [m_notgen]
+    call throw_type
+%endmacro
+GENNAT nat_gen_next, 0
+GENNAT nat_gen_throw, 1
+GENNAT nat_gen_return, 2
+nat_ret_this:
+    mov rax, rdi
+    ret
+global nat_gen_next, nat_gen_throw, nat_gen_return, nat_ret_this, gen_proto
+
+ev_yield:
+    push r13
+    mov rax, V_UNDEF
+    mov rdi, [rbx + JN_A]
+    test rdi, rdi
+    jz .na
+    mov rsi, r12
+    call eval
+.na:
+    test dword [rbx + JN_FLAGS], 1
+    jnz .deleg
+    mov rdi, rax
+    call gen_yield
+    pop r13
+    jmp ev_ret
+.deleg:                         ; yield* : si ripassano tutti i valori di un iterabile
+    mov rdi, rax
+    call get_iterator
+    mov r13, rax
+.dl:
+    mov rdi, r13
+    call iter_step
+    test edx, edx
+    jz .dd
+    mov rdi, rax
+    call gen_yield
+    jmp .dl
+.dd:
+    mov rax, V_UNDEF
+    pop r13
+    jmp ev_ret
+
 ; ============================================================================
 ;  Destrutturazione e assegnamento a un modello
 ; ============================================================================
@@ -3796,7 +4178,7 @@ ev_tab:
     dq ev_bad, ev_num, ev_str, ev_ident, ev_true, ev_false, ev_null, ev_undef, ev_this
     dq ev_array, ev_object, ev_func, ev_unary, ev_binary, ev_logical, ev_assign, ev_update
     dq ev_cond, ev_call, ev_new, ev_member, ev_index, ev_seq, ev_template, ev_bad
-    dq ev_typeof, ev_delete, ev_spread, ev_class, ev_super
+    dq ev_typeof, ev_delete, ev_spread, ev_class, ev_super, ev_yield
 ex_tab:
     dq ex_expr, ex_var, ex_if, ex_for, ex_forin, ex_while, ex_dowhile, ex_return
     dq ex_break, ex_continue, ex_block, ex_zero, ex_try, ex_throw, ex_switch, ex_zero

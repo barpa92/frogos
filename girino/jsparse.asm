@@ -58,6 +58,7 @@ KW static
 KW get
 KW set
 KW constructor
+KW yield
 KW_COUNT equ kwi
 
 section .rodata
@@ -66,7 +67,7 @@ kwnames:
     db "do", 0, "return", 0, "break", 0, "continue", 0, "throw", 0, "try", 0, "catch", 0
     db "finally", 0, "switch", 0, "case", 0, "default", 0, "new", 0, "typeof", 0, "delete", 0
     db "void", 0, "in", 0, "of", 0, "instanceof", 0, "true", 0, "false", 0, "null", 0
-    db "undefined", 0, "this", 0, "class", 0, "arguments", 0, "extends", 0, "super", 0, "static", 0, "get", 0, "set", 0, "constructor", 0
+    db "undefined", 0, "this", 0, "class", 0, "arguments", 0, "extends", 0, "super", 0, "static", 0, "get", 0, "set", 0, "constructor", 0, "yield", 0
 m_unexpected: db "token inatteso", 0
 m_expected:  db "manca un simbolo atteso", 0
 m_semi:      db "manca il punto e virgola", 0
@@ -81,6 +82,8 @@ var_list:       resq 1
 decl_count:     resq 1
 func_count:     resq 1
 uses_args:      resq 1
+in_gen:         resq 1
+pending_gen:    resq 1
 
 section .text
 global js_parse_init, js_parse_program, kw
@@ -940,6 +943,10 @@ restore_lex:
 parse_function:
     push rbx
     call next_token
+    IFNP '*', .nostar
+    call next_token
+    mov qword [pending_gen], 1
+.nostar:
     mov edi, E_FUNC
     call node_new
     mov rbx, rax
@@ -1014,6 +1021,14 @@ parse_params:
 parse_func_body:
     push r12
     push r13
+    push qword [in_gen]
+    mov rax, [pending_gen]
+    mov [in_gen], rax
+    mov qword [pending_gen], 0
+    test rax, rax
+    jz .ng
+    or dword [rbx + JN_FLAGS], JF_GEN
+.ng:
     mov r12, [var_list]
     mov r13, [uses_args]
     mov qword [var_list], 0
@@ -1033,6 +1048,7 @@ parse_func_body:
 .na:
     mov [var_list], r12
     mov [uses_args], r13
+    pop qword [in_gen]
     pop r13
     pop r12
     ret
@@ -1163,6 +1179,11 @@ parse_assign:
     cmp dword [tok_type], TK_IDENT
     jne .p
     mov rax, [tok_val]
+    cmp rax, [kw + KW_yield]
+    jne .ny
+    cmp qword [in_gen], 0
+    jne .yield
+.ny:
     cmp rax, [kw + KW_function]     ; le parole chiave non sono parametri
     je .norm
     cmp rax, [kw + KW_new]
@@ -1180,6 +1201,41 @@ parse_assign:
     test eax, eax
     jz .norm
     call parse_arrow
+    jmp .out
+.yield:                         ; yield [espressione]  /  yield* iterabile
+    call next_token
+    mov edi, E_YIELD
+    call node_new
+    mov rbx, rax
+    IFNP '*', .y1
+    call next_token
+    mov dword [rbx + JN_FLAGS], 1
+    jmp .yarg
+.y1:
+    cmp dword [tok_nl], 0
+    jne .ydone
+    cmp dword [tok_type], TK_EOF
+    je .ydone
+    cmp dword [tok_type], TK_PUNCT
+    jne .yarg
+    mov rax, [tok_val]
+    cmp eax, ')'
+    je .ydone
+    cmp eax, ']'
+    je .ydone
+    cmp eax, '}'
+    je .ydone
+    cmp eax, ','
+    je .ydone
+    cmp eax, ';'
+    je .ydone
+    cmp eax, ':'
+    je .ydone
+.yarg:
+    call parse_assign
+    mov [rbx + JN_A], rax
+.ydone:
+    mov rax, rbx
     jmp .out
 .norm:
     call parse_conditional
@@ -1951,6 +2007,11 @@ parse_class:
     mov [r13 + JN_A], rcx
     jmp .after
 .acc:
+    IFNP '*', .nostar
+    call next_token
+    mov qword [pending_gen], 1
+    jmp .key
+.nostar:
     IFNKW KW_get, .noget
     mov dword [r13 + JN_OP], 1
     jmp .acc2
@@ -2087,6 +2148,10 @@ parse_object:                   ; il token e' '{'
     mov dword [r13 + JN_OP], 2
     jmp .link
 .key:
+    IFNP '*', .key0
+    call next_token
+    mov qword [pending_gen], 1
+.key0:
     mov eax, [tok_type]
     cmp eax, TK_IDENT
     je .kid
