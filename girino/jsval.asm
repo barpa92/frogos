@@ -19,11 +19,13 @@ section .bss
 global intern_tab, global_obj, proto_object, proto_function, proto_array, proto_string
 global proto_number, proto_boolean, proto_error, hook_get, hook_set
 global k_next, k_done, k_value, sym_iterator, str_symbol
-global k_length, k_prototype, k_constructor, k_tostring, k_message, k_name, k_valueof
+global k_length, k_prototype, k_constructor, k_tostring, k_message, k_name, k_valueof, to_prim
 global str_undefined, str_null, str_true, str_false, str_empty, str_object, str_function
 global str_number, str_string, str_boolean, str_nan, str_infinity, str_objobj
 accessors_used: resb 8          ; 1 se la pagina ha definito almeno un getter/setter
 intern_tab:     resq 1
+intern_cap:     resq 1
+intern_cnt:     resq 1
 global_obj:     resq 1
 proto_object:   resq 1
 proto_function: resq 1
@@ -41,6 +43,8 @@ k_tostring:     resq 1
 k_message:      resq 1
 k_name:         resq 1
 k_valueof:      resq 1
+k_toprim:       resq 1
+str_default:    resq 1
 k_next:         resq 1
 k_done:         resq 1
 k_value:        resq 1
@@ -93,6 +97,8 @@ c_tostring: db "toString", 0
 c_message:  db "message", 0
 c_name:     db "name", 0
 c_valueof:  db "valueOf", 0
+c_toprim:   db "__toPrim", 0
+c_default:  db "default", 0
 c_func_text: db "function () { [native code] }", 0
 c_error:    db "Error", 0
 c_colon:    db ": ", 0
@@ -102,7 +108,8 @@ global js_val_init, str_new, str_from_c, str_hash, intern_bytes, intern_str, int
 global obj_new, arr_new, arr_push, obj_find, obj_get, obj_put, get_member, set_member
 global get_index, set_index, to_string, to_number, to_bool, js_typeof, strict_eq, loose_eq
 global js_cmp, js_add, num_to_str, str_to_num, str_eq_js, make_str_val, arr_get, obj_to_string
-global native_new, key_from_value, num_is_int, str_cmp_js, obj_delete
+extern throw_range
+global native_new, key_from_value, num_is_int, str_cmp_js, obj_delete, arr_bad_len, arr_too_big
 
 ; ============================================================================
 ;  Stringhe
@@ -181,7 +188,9 @@ intern_bytes:
     mov r13d, eax
     mov r14, [intern_tab]
     mov ecx, eax
-    and ecx, INTERN_SIZE - 1
+    mov rdx, [intern_cap]
+    dec edx
+    and ecx, edx
 .probe:
     mov rax, [r14 + rcx*8]
     test rax, rax
@@ -202,7 +211,9 @@ intern_bytes:
     jmp .out
 .next:
     inc ecx
-    and ecx, INTERN_SIZE - 1
+    mov rdx, [intern_cap]
+    dec edx
+    and ecx, edx
     jmp .probe
 .new:
     push rcx
@@ -212,8 +223,57 @@ intern_bytes:
     pop rcx
     mov [rax + JS_HASH], r13d
     mov [r14 + rcx*8], rax
+    inc qword [intern_cnt]
+    mov rdx, [intern_cnt]
+    add rdx, rdx
+    cmp rdx, [intern_cap]
+    jbe .out
+    push rax                    ; piena a meta': tabella doppia
+    call intern_grow
+    pop rax
 .out:
     pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; intern_grow: raddoppia la tabella delle stringhe uniche (la vecchia resta nell'arena della pagina)
+intern_grow:
+    push rbx
+    push r12
+    push r13
+    mov r12, [intern_tab]
+    mov r13, [intern_cap]
+    mov rdi, r13
+    shl rdi, 4
+    call palloc
+    mov rbx, rax
+    lea rax, [r13 * 2]
+    mov [intern_cap], rax
+    lea r8, [rax - 1]
+    xor ecx, ecx
+.l:
+    cmp rcx, r13
+    jae .d
+    mov rsi, [r12 + rcx*8]
+    test rsi, rsi
+    jz .n
+    mov eax, [rsi + JS_HASH]
+    and rax, r8
+.q:
+    cmp qword [rbx + rax*8], 0
+    je .s
+    inc rax
+    and rax, r8
+    jmp .q
+.s:
+    mov [rbx + rax*8], rsi
+.n:
+    inc rcx
+    jmp .l
+.d:
+    mov [intern_tab], rbx
     pop r13
     pop r12
     pop rbx
@@ -398,6 +458,16 @@ arr_push:                       ; rdi = array, rsi = valore
     pop r12
     pop rbx
     ret
+
+; errori di lunghezza degli array
+arr_bad_len:
+    lea rdi, [m_badlen]
+    jmp throw_range
+arr_too_big:
+    lea rdi, [m_toobig]
+    jmp throw_range
+m_badlen: db "Invalid array length", 0
+m_toobig: db "array troppo grande per Girino (massimo 16 milioni di elementi)", 0
 
 arr_get:                        ; rdi = array, esi = indice -> rax (undefined fuori)
     cmp esi, [rdi + O_LENGTH]
@@ -808,8 +878,17 @@ set_member:
     jne .nl
     movq xmm0, rdx             ; array.length = n
     cvttsd2si rax, xmm0
+    cvtsi2sd xmm1, rax
+    ucomisd xmm0, xmm1
+    jne arr_bad_len             ; non intero (o NaN)
+    jp arr_bad_len
     test rax, rax
-    js .ret
+    js arr_bad_len
+    mov rcx, 0xFFFFFFFF
+    cmp rax, rcx
+    ja arr_bad_len
+    cmp rax, ARR_LIMIT
+    ja arr_too_big
     cmp eax, [rdi + O_LENGTH]
     jbe .cut
     mov rdx, V_UNDEF           ; allunga: riempie con undefined
@@ -1136,6 +1215,8 @@ set_index:
     call num_is_int
     test eax, eax
     jz .gen
+    cmp edx, ARR_LIMIT          ; Girino tiene gli array densi: oltre il limite si rifiuta
+    jae arr_too_big
 .fill:
     cmp edx, [rbx + O_LENGTH]
     jb .set
@@ -1230,6 +1311,84 @@ to_string:
     je .r
     mov rax, [str_true]
 .r:
+    ret
+
+; to_prim: rdi = oggetto (con marcatore), esi = suggerimento (0 default, 1 number, 2 string) -> rax = primitivo
+; (ToPrimitive: __toPrim(hint) se c'e' - lo usa Date -, poi valueOf/toString scritti in JavaScript)
+to_prim:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov r12d, esi
+    mov r13, PTR_MASK
+    and r13, rdi                ; senza marcatore
+    mov rdi, r13
+    mov rsi, [k_toprim]
+    call obj_get
+    call .isjsfn
+    jz .novo0
+    lea rcx, [str_default]
+    cmp r12d, 1
+    jne .h1
+    lea rcx, [str_number]
+.h1:
+    cmp r12d, 2
+    jne .h2
+    lea rcx, [str_string]
+.h2:
+    mov rcx, [rcx]
+    mov rdx, STR_TAG
+    or rcx, rdx
+    push rcx
+    push rcx
+    mov rdi, rax
+    mov rsi, rbx
+    lea rdx, [rsp]
+    mov ecx, 1
+    call call_function
+    add rsp, 16
+    jmp .out
+.novo0:
+    cmp r12d, 2
+    je .str
+    mov rdi, r13
+    mov rsi, [k_valueof]
+    call obj_get
+    call .isjsfn
+    jz .str
+    mov rdi, rax
+    mov rsi, rbx
+    xor edx, edx
+    xor ecx, ecx
+    call call_function
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .out                    ; un primitivo: fatto
+.str:
+    mov rdi, r13
+    call obj_to_string
+    mov rcx, STR_TAG
+    or rax, rcx
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.isjsfn:                        ; rax = valore -> ZF = 0 se e' una funzione scritta in JavaScript
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .nf
+    mov rcx, PTR_MASK
+    and rcx, rax
+    cmp dword [rcx + O_CLASS], C_FUNCTION
+    jne .nf
+    or ecx, 1                   ; ZF = 0
+    ret
+.nf:
+    xor ecx, ecx                ; ZF = 1
     ret
 
 ; obj_to_string: rdi = oggetto (senza marcatore) -> rax = stringa
@@ -1368,9 +1527,10 @@ to_number:
     movq xmm0, rax
     ret
 .objstr:
-    call to_string
+    mov esi, 1
+    call to_prim
     mov rdi, rax
-    jmp str_to_num
+    jmp to_number
 .str:
     mov rcx, PTR_MASK
     and rdi, rcx
@@ -1570,10 +1730,9 @@ loose_eq:                       ; == : rdi, rsi -> eax
     cmp r8d, 3
     jne .d1
     mov rdi, rbx
-    call to_string
+    xor esi, esi
+    call to_prim
     mov rdi, rax
-    mov rcx, STR_TAG
-    or rdi, rcx
     mov rsi, r12
     call loose_eq
     jmp .out
@@ -1581,10 +1740,9 @@ loose_eq:                       ; == : rdi, rsi -> eax
     cmp r9d, 3
     jne .d2
     mov rdi, r12
-    call to_string
+    xor esi, esi
+    call to_prim
     mov rsi, rax
-    mov rcx, STR_TAG
-    or rsi, rcx
     mov rdi, rbx
     call loose_eq
     jmp .out
@@ -1630,6 +1788,14 @@ js_cmp:
     call str_cmp_js
     jmp .out
 .nums:
+    mov rax, rbx                ; oggetti: prima ToPrimitive (number), poi si riconfronta
+    shr rax, 48
+    cmp eax, 0xFFFB
+    je .prim
+    mov rax, r12
+    shr rax, 48
+    cmp eax, 0xFFFB
+    je .prim
     mov rdi, rbx
     call to_number
     movq xmm2, xmm0
@@ -1653,6 +1819,27 @@ js_cmp:
     pop r12
     pop rbx
     ret
+.prim:
+    mov rdi, rbx
+    call .p1
+    mov rbx, rax
+    mov rdi, r12
+    call .p1
+    mov rsi, rax
+    mov rdi, rbx
+    pop r12
+    pop rbx
+    jmp js_cmp
+.p1:
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFB
+    mov rax, rdi
+    jne .p1r
+    mov esi, 1
+    jmp to_prim
+.p1r:
+    ret
 
 ; js_add: rdi, rsi -> rax
 js_add:
@@ -1664,13 +1851,13 @@ js_add:
     shr rax, 48
     mov rcx, rsi
     shr rcx, 48
+    cmp eax, 0xFFFB
+    je .prim
+    cmp ecx, 0xFFFB
+    je .prim
     cmp eax, 0xFFFA
     je .cat
     cmp ecx, 0xFFFA
-    je .cat
-    cmp eax, 0xFFFB
-    je .cat
-    cmp ecx, 0xFFFB
     je .cat
     call to_number
     movq xmm2, xmm0
@@ -1679,6 +1866,27 @@ js_add:
     addsd xmm0, xmm2
     movq rax, xmm0
     jmp .out
+.prim:                          ; un oggetto: ToPrimitive (default) su entrambi, poi di nuovo
+    mov rdi, rbx
+    call .p0
+    mov rbx, rax
+    mov rdi, r12
+    call .p0
+    mov rsi, rax
+    mov rdi, rbx
+    pop r12
+    pop rbx
+    jmp js_add
+.p0:
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFB
+    mov rax, rdi
+    jne .p0r
+    xor esi, esi
+    jmp to_prim
+.p0r:
+    ret
 .cat:
     mov rdi, rbx
     call to_string
@@ -1890,7 +2098,7 @@ num_to_str:
     jg .exp
     cmp r12, 0
     jg .point
-    cmp r12, -5
+    cmp r12, -6
     jle .exp
     ; 0.000ddd
     lea rdi, [r15 + r14]
@@ -2266,6 +2474,8 @@ js_val_init:
     mov edi, INTERN_SIZE * 8
     call palloc
     mov [intern_tab], rax
+    mov qword [intern_cap], INTERN_SIZE
+    mov qword [intern_cnt], 0
 %macro MKSTR 2
     lea rdi, [%2]
     call intern_c
@@ -2290,6 +2500,8 @@ js_val_init:
     MKSTR k_message, c_message
     MKSTR k_name, c_name
     MKSTR k_valueof, c_valueof
+    MKSTR k_toprim, c_toprim
+    MKSTR str_default, c_default
     MKSTR k_next, c_next
     MKSTR k_done, c_done
     MKSTR k_value, c_value

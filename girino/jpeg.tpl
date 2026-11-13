@@ -154,7 +154,11 @@ huffdec:
     mov eax, [rdi + 72 + rdx * 4]
     add eax, ebx
     sub eax, [rdi + 144 + rdx * 4]
+    cmp eax, 255                ; tabella malformata: indice fuori dai 256 simboli
+    ja .z
     movzx eax, byte [rdi + 216 + rax]
+    jmp .r
+.z: xor eax, eax
 .r:
     pop rdx
     pop rcx
@@ -228,63 +232,101 @@ jblock:
     ret
 
 ; jidct: rdi = destinazione (byte), esi = passo
+; IDCT separabile a matrice; le righe di coefficienti tutte nulle si saltano (risultato identico)
 jidct:
     push rbx
     push r12
     push r13
     push r14
     push r15
+    sub rsp, 16
     mov r14, rdi
     mov r15d, esi
-    xor r8d, r8d                ; v
-.p1:
-    xor r9d, r9d                ; x
+    xor r10d, r10d              ; righe non nulle (indici in [rsp])
+    xor r8d, r8d
+.nz:
+    mov rax, r8
+    shl rax, 5
+    lea rsi, [jcoef + rax]
+    mov rax, [rsi]
+    or rax, [rsi + 8]
+    or rax, [rsi + 16]
+    or rax, [rsi + 24]
+    jz .nzn
+    mov [rsp + r10], r8b
+    inc r10d
+.nzn:
+    inc r8d
+    cmp r8d, 8
+    jb .nz
+    xor r11d, r11d
+.p1:                            ; tmp[v][x] = somma_u T[x][u] * coef[v][u], solo per le righe non nulle
+    cmp r11d, r10d
+    jae .p1e
+    movzx r8d, byte [rsp + r11]
+    mov rax, r8
+    shl rax, 5
+    lea rsi, [jcoef + rax]
+    lea rdi, [jtmp + rax]
+    lea rbx, [idct_t]
+    xor r9d, r9d
 .p1x:
-    xor eax, eax
-    xor ecx, ecx                ; u
-.p1u:
-    mov edx, r9d
-    shl edx, 3
-    add edx, ecx
-    mov esi, r8d
-    shl esi, 3
-    add esi, ecx
-    mov edx, [idct_t + rdx * 4]
-    imul edx, [jcoef + rsi * 4]
+    mov eax, [rbx]
+    imul eax, [rsi]
+    mov edx, [rbx + 4]
+    imul edx, [rsi + 4]
     add eax, edx
-    inc ecx
-    cmp ecx, 8
-    jb .p1u
-    mov edx, r8d
-    shl edx, 3
-    add edx, r9d
-    mov [jtmp + rdx * 4], eax
+    mov edx, [rbx + 8]
+    imul edx, [rsi + 8]
+    add eax, edx
+    mov edx, [rbx + 12]
+    imul edx, [rsi + 12]
+    add eax, edx
+    mov edx, [rbx + 16]
+    imul edx, [rsi + 16]
+    add eax, edx
+    mov edx, [rbx + 20]
+    imul edx, [rsi + 20]
+    add eax, edx
+    mov edx, [rbx + 24]
+    imul edx, [rsi + 24]
+    add eax, edx
+    mov edx, [rbx + 28]
+    imul edx, [rsi + 28]
+    add eax, edx
+    mov [rdi + r9 * 4], eax
+    add rbx, 32
     inc r9d
     cmp r9d, 8
     jb .p1x
-    inc r8d
-    cmp r8d, 8
-    jb .p1
+    inc r11d
+    jmp .p1
+.p1e:
     xor r8d, r8d                ; y
 .p2:
+    mov rbx, r8
+    shl rbx, 5
+    lea rbx, [idct_t + rbx]     ; riga y di T
+    mov r12d, r8d
+    imul r12d, r15d
+    add r12, r14                ; riga di uscita
     xor r9d, r9d                ; x
 .p2x:
     xor eax, eax
-    xor ecx, ecx                ; v
+    xor r11d, r11d
 .p2v:
-    mov edx, r8d
-    shl edx, 3
-    add edx, ecx
-    mov esi, ecx
-    shl esi, 3
-    add esi, r9d
-    movsxd rdx, dword [idct_t + rdx * 4]
-    movsxd rsi, dword [jtmp + rsi * 4]
+    cmp r11d, r10d
+    jae .p2d
+    movzx ecx, byte [rsp + r11]
+    movsxd rdx, dword [rbx + rcx * 4]
+    shl ecx, 3
+    add ecx, r9d
+    movsxd rsi, dword [jtmp + rcx * 4]
     imul rdx, rsi
     add rax, rdx
-    inc ecx
-    cmp ecx, 8
-    jb .p2v
+    inc r11d
+    jmp .p2v
+.p2d:
     add rax, 1 << 23
     sar rax, 24
     add eax, 128
@@ -295,16 +337,14 @@ jidct:
     jbe .c2
     mov eax, 255
 .c2:
-    mov edx, r8d
-    imul edx, r15d
-    add edx, r9d
-    mov [r14 + rdx], al
+    mov [r12 + r9], al
     inc r9d
     cmp r9d, 8
     jb .p2x
     inc r8d
     cmp r8d, 8
     jb .p2
+    add rsp, 16
     pop r15
     pop r14
     pop r13
@@ -450,6 +490,8 @@ jpeg_decode:
     inc rdi
     mov edx, eax
     shr edx, 4                  ; classe
+    cmp edx, 1
+    ja .fail
     and eax, 3
     lea eax, [rax + rdx * 2]
     imul eax, HT_SIZE

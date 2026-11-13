@@ -3,13 +3,17 @@
 ;   hmac: input = 1 byte lunghezza chiave | chiave | messaggio
 bits 64
 default rel
-extern sha256_init, sha256_update, sha256_final, sha256, hmac_sha256, x25519, aead_seal, aead_open, gcm_seal, gcm_open, gcm256_seal, gcm256_open
+extern sha256_init, sha256_update, sha256_final, sha256, hmac_sha256, x25519, aead_seal, aead_open, gcm_seal, gcm_open, gcm256_seal, gcm256_open, gcm_hw
 section .bss
 buf: resb 1<<20
 out: resb 256
 section .text
 global _start
 _start:
+    cmp qword [rsp], 3          ; argv[2] presente: GCM solo software
+    jb .nosw
+    mov dword [gcm_hw], 0
+.nosw:
     mov rbx, [rsp + 16]         ; argv[1]
     xor r12d, r12d
 .rd:

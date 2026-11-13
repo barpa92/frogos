@@ -19,8 +19,8 @@ def build():
 res = []
 def check(name, ok):
     print(("  [OK] " if ok else "  [KO] ") + name); res.append(ok)
-def run(mode, data):
-    return subprocess.run([f"{T}/ctest", mode], input=data, capture_output=True)
+def run(mode, data, sw=False):
+    return subprocess.run([f"{T}/ctest", mode] + (["sw"] if sw else []), input=data, capture_output=True)
 
 build()
 print("--- crittografia ---")
@@ -67,6 +67,15 @@ for n in (0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 1000, 16385):
             bad = bytearray(ref); bad[pos] ^= 1
             ok &= run("D", key + bytes(16) + nc + bytes([al]) + aad + bytes(bad)).returncode != 0
 check("AES-128-GCM: cifra, decifra, manomissione (contro la libreria)", ok)
+ok = True
+for n in (0, 1, 15, 16, 17, 33, 1000, 16385):
+    for al in (0, 5, 17):
+        for kl, E, D in ((16, "E", "D"), (32, "F", "G")):
+            key, nc, aad, d = os.urandom(kl), os.urandom(12), os.urandom(al), os.urandom(n)
+            ref = AESGCM(key).encrypt(nc, d, aad); k32 = key + bytes(32 - kl)
+            ok &= run(E, k32 + nc + bytes([al]) + aad + d, sw=True).stdout == ref
+            p = run(D, k32 + nc + bytes([al]) + aad + ref, sw=True); ok &= p.returncode == 0 and p.stdout == d
+check("AES-GCM via software (senza AES-NI/PCLMULQDQ, come nella VM)", ok)
 ok = True
 for n in (0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 1000, 16385):
     for al in (0, 5, 16, 17, 29):

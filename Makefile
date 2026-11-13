@@ -183,6 +183,7 @@ test: all
 test-crypto:
 	python3 girino/tests/crypto.py
 	python3 girino/tests/pk.py
+	python3 girino/tests/inflate.py
 
 clean:
 	rm -rf build

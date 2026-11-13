@@ -281,7 +281,7 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   indice a hash. Una pagina che produce centinaia di MB di spazzatura resta sotto ~30 MB.
 - **JSON** nativo (`JSON.parse`, citazione di `stringify`), template taggati, `String.raw`.
 
-Limiti: certificati senza revoca (CRL/OCSP), senza Certificate Transparency e senza name constraints; solo nomi SAN (non il CN); certificati firmati con RSA-PSS o Ed25519 non supportati; se l'orologio e' prima del 2023 le date non si controllano; cifrari TLS: ChaCha20-Poly1305, AES-128-GCM, AES-256-GCM (l'AES e' software, senza AES-NI), font monospazio, niente immagini, regex (con i letterali /../flags), classi, getter/setter, etichette, Symbol, iteratori, generatori, Map/Set, Promise e async/await ci sono; fetch e XMLHttpRequest bloccano la pagina finche arriva la risposta.
+Limiti: certificati senza revoca (CRL/OCSP), senza Certificate Transparency e senza name constraints; solo nomi SAN (non il CN); certificati firmati con RSA-PSS o Ed25519 non supportati; se l'orologio e' prima del 2023 le date non si controllano; cifrari TLS: ChaCha20-Poly1305, AES-128-GCM, AES-256-GCM (AES-NI e PCLMULQDQ se la CPU li ha, altrimenti software), niente BigInt/Proxy/eval, `s += x` ripetuto su stringhe lunghe resta quadratico, regex con backtracking esponenziale fermate dopo un milione di passi (RangeError), array densi fino a 16 milioni di elementi (oltre: RangeError), regex (con i letterali /../flags), classi, getter/setter, etichette, Symbol, iteratori, generatori, Map/Set, Promise e async/await ci sono; fetch e XMLHttpRequest bloccano la pagina finche arriva la risposta.
 **Moduli ES**: `<script type=module>` (inline o `src`), `import`/`export` (default, nominati, `* as`, `export … from`, `export *`), `import()` dinamico, `import.meta.url`, top-level `await`; `new Function(...)`. Il sorgente e' riscritto in una funzione: gli export sono accessori (binding vivi) ma gli import nominati sono copiati al momento dell'import, e in `export const a = 1, b = 2` si esporta solo il primo nome.
 Mancano ancora: Proxy con trap, BigInt, `eval`, niente eventi da tastiera nelle pagine.
 Le stringhe sono UTF-8 in memoria ma per JavaScript contano unita' UTF-16 (`length`, `charCodeAt`, `slice`, `indexOf`, `s[i]`, `codePointAt`, regex), con surrogati isolati in forma WTF-8; `toUpperCase`/`toLowerCase` coprono Latin-1, Latino esteso-A, greco e cirillico; ci sono `encodeURIComponent`/`decodeURIComponent` e simili. Limite: `indexOf` con un ago che comincia o finisce a meta' di una coppia surrogata non trova nulla.
@@ -302,5 +302,10 @@ Costruire stringhe con `s += ...` copia ogni volta (costo quadratico): 3000 aggi
   del kernel (inchiostro del glifo + 1 px, margine sinistro tolto); `<pre>`, campi di modulo e
   interfaccia restano a passo fisso. Anche `--run`/`--shot` impaginano con il font (`/proc/font`
   o `$GIRINO_FONT`, es. `girino/tests/font.bin`); senza font si torna a 8 px.
+
+**Robustezza e prove**: fuzzing dei decodificatori PNG/JPEG (220.000 immagini mutate), dell'HTML/CSS (29.000 pagine),
+del JavaScript (mutazioni dei test e confronto automatico con node su espressioni casuali), dei certificati X.509 e del TLS
+(risposte del server mutate); `girino/tests/t17.js` raccoglie le regressioni, `python3 girino/tests/inflate.py` prova
+inflate contro zlib (tutte le strategie).
 
 Pagina di prova: `girino /usr/share/girino/js.html`. Test: `python3 tools/test.py girino`.

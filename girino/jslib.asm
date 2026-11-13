@@ -16,7 +16,7 @@ extern global_obj, proto_object, proto_function, proto_array, proto_string, prot
 extern proto_boolean, proto_error, k_length, k_prototype, k_constructor, k_name, k_message
 extern str_empty, str_undefined, num_to_str, call_function, collect_keys, parse_index
 extern pow_d, fmod_d, fn_prototype, js_run_script, throw_type, make_error, js_throw
-extern num_is_int, str_to_num, js_typeof, get_member
+extern num_is_int, str_to_num, js_typeof, get_member, arr_bad_len, arr_too_big
 
 %macro ARG 2                    ; ARG registro, indice -> il valore, o undefined
     mov %1, V_UNDEF
@@ -274,9 +274,15 @@ nat_cos:
     ret
 nat_atan2:
     push rbx
+    push r12
+    push r13
+    mov r12, rsi
+    mov r13, rdx
     ARG rdi, 1
     call to_number
-    mov rbx, rax
+    movq rbx, xmm0
+    mov rsi, r12
+    mov rdx, r13
     ARG rdi, 0
     call to_number
     sub rsp, 16
@@ -288,6 +294,8 @@ nat_atan2:
     fstp qword [rsp]
     mov rax, [rsp]
     add rsp, 16
+    pop r13
+    pop r12
     pop rbx
     ret
 nat_log:
@@ -332,14 +340,22 @@ nat_exp:
     ret
 nat_pow:
     push rbx
+    push r12
+    push r13
+    mov r12, rsi
+    mov r13, rdx
     ARG rdi, 1
     call to_number
-    mov rbx, rax
+    movq rbx, xmm0
+    mov rsi, r12
+    mov rdx, r13
     ARG rdi, 0
     call to_number
     movq xmm1, rbx
     call pow_d
     movq rax, xmm0
+    pop r13
+    pop r12
     pop rbx
     ret
 nat_random:
@@ -465,6 +481,17 @@ nat_Array:
 .len:
     movq xmm0, rax
     cvttsd2si r12, xmm0
+    cvtsi2sd xmm1, r12
+    ucomisd xmm0, xmm1
+    jne arr_bad_len
+    jp arr_bad_len
+    test r12, r12
+    js arr_bad_len
+    mov rcx, 0xFFFFFFFF
+    cmp r12, rcx
+    ja arr_bad_len
+    cmp r12, ARR_LIMIT
+    ja arr_too_big
     xor ecx, ecx
 .f:
     cmp rcx, r12

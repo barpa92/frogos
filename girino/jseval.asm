@@ -184,6 +184,12 @@ throw_range:
     lea rdi, [c_rangeerror]
     jmp throw_error_msg
 
+throw_syntax_rt:                ; SyntaxError durante l'esecuzione (senza riga)
+    mov rsi, rdi
+    lea rdi, [c_syntaxerror]
+    jmp throw_error_msg
+m_noinit:   db "Missing initializer in destructuring declaration", 0
+
 ; throw_syntax: rdi = messaggio (C): aggiunge la riga
 throw_syntax:
     push rbx
@@ -356,6 +362,16 @@ scope_define:
     mov r8, rsi
     and r8, -2
     mov ecx, [rbx + SC_COUNT]
+    cmp ecx, SC_HMIN
+    jb .lin
+    push rsi
+    mov rsi, r8
+    call sc_hfind
+    pop rsi
+    test rax, rax
+    jnz .set
+    jmp .add
+.lin:
     mov rax, [rbx + SC_VARS]
 .f:
     test ecx, ecx
@@ -399,6 +415,36 @@ scope_define:
     mov [rax], r12
     mov [rax + 8], r13
     inc dword [rbx + SC_COUNT]
+    mov r8, [rbx + SC_HASH]     ; l'indice: si aggiunge, o si butta se troppo pieno
+    test r8, r8
+    jz .nohash
+    mov eax, [rbx + SC_COUNT]
+    shl eax, 2
+    cmp eax, [r8]
+    jbe .hins
+    mov qword [rbx + SC_HASH], 0
+    jmp .nohash
+.hins:
+    mov r9d, [r8]
+    dec r9d
+    mov rax, r12
+    and rax, -2
+    shr rax, 4
+    imul eax, eax, 0x9E3779B1
+    mov edx, eax
+    shr edx, 15
+    xor eax, edx
+    and eax, r9d
+.hq:
+    cmp dword [r8 + 8 + rax*4], 0
+    je .hs
+    inc eax
+    and eax, r9d
+    jmp .hq
+.hs:
+    mov edx, [rbx + SC_COUNT]
+    mov [r8 + 8 + rax*4], edx
+.nohash:
 .out:
     pop r13
     pop r12
@@ -406,11 +452,120 @@ scope_define:
     ret
 
 ; scope_find: rdi = ambiente, rsi = nome -> rax = coppia (0 se non c'e'), cercando verso l'alto
+SC_HMIN equ 12                  ; da quante variabili un ambiente usa l'indice a hash
+
+; sc_hfind: rdi = ambiente (con almeno SC_HMIN variabili), rsi = nome -> rax = coppia o 0
+; (non tocca rdi, rsi, r8-r11; usa rcx, rdx)
+sc_hfind:
+    push r8
+    push r9
+    push r10
+    push r11
+    call .go
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    ret
+.go:
+    mov r8, [rdi + SC_HASH]
+    test r8, r8
+    jz .build
+.have:
+    mov r9d, [r8]
+    dec r9d
+    mov rax, rsi
+    shr rax, 4
+    imul eax, eax, 0x9E3779B1
+    mov edx, eax
+    shr edx, 15
+    xor eax, edx
+    and eax, r9d
+    mov r10, [rdi + SC_VARS]
+.p:
+    mov edx, [r8 + 8 + rax*4]
+    test edx, edx
+    jz .no
+    dec edx
+    shl rdx, 4
+    add rdx, r10
+    mov rcx, [rdx]
+    and rcx, -2
+    cmp rcx, rsi
+    je .f
+    inc eax
+    and eax, r9d
+    jmp .p
+.f:
+    mov rax, rdx
+    ret
+.no:
+    xor eax, eax
+    ret
+.build:                         ; tabella da zero: capacita' >= 4 * variabili (potenza di 2)
+    push rdi
+    push rsi
+    push rbx
+    mov rbx, rdi
+    mov ecx, [rbx + SC_COUNT]
+    shl ecx, 2
+    mov r11d, 32
+.c: cmp r11d, ecx
+    jae .cd
+    add r11d, r11d
+    jmp .c
+.cd:
+    push r11
+    lea rdi, [r11*4 + 8]
+    call galloc
+    pop r11
+    mov [rax], r11d
+    mov [rbx + SC_HASH], rax
+    mov r8, rax
+    lea r9d, [r11d - 1]
+    xor r10d, r10d
+.i:
+    cmp r10d, [rbx + SC_COUNT]
+    jae .bd
+    mov rcx, r10
+    shl rcx, 4
+    add rcx, [rbx + SC_VARS]
+    mov rax, [rcx]
+    and rax, -2
+    shr rax, 4
+    imul eax, eax, 0x9E3779B1
+    mov edx, eax
+    shr edx, 15
+    xor eax, edx
+    and eax, r9d
+.q: cmp dword [r8 + 8 + rax*4], 0
+    je .s
+    inc eax
+    and eax, r9d
+    jmp .q
+.s: lea edx, [r10d + 1]
+    mov [r8 + 8 + rax*4], edx
+    inc r10d
+    jmp .i
+.bd:
+    pop rbx
+    pop rsi
+    pop rdi
+    mov r8, [rdi + SC_HASH]
+    jmp .have
+
 scope_find:
 .l:
     test rdi, rdi
     jz .no
     mov ecx, [rdi + SC_COUNT]
+    cmp ecx, SC_HMIN
+    jb .lin
+    call sc_hfind
+    test rax, rax
+    jnz .r
+    jmp .up
+.lin:
     mov rax, [rdi + SC_VARS]
 .s:
     test ecx, ecx
@@ -782,6 +937,8 @@ call_function:
 ; scope_find_local: come scope_find ma solo in questo ambiente
 scope_find_local:
     mov ecx, [rdi + SC_COUNT]
+    cmp ecx, SC_HMIN
+    jae sc_hfind
     mov rax, [rdi + SC_VARS]
 .s:
     test ecx, ecx
@@ -1129,6 +1286,31 @@ _js_call_safe_b:
 to_int32:
     movq xmm0, rdi
     cvttsd2si rax, xmm0
+    mov rcx, 0x8000000000000000     ; "indefinito": |x| >= 2^63, NaN o infinito
+    cmp rax, rcx
+    je .big
+    ret
+.big:                           ; x e' un intero enorme: x mod 2^32 dai bit della mantissa
+    mov rax, rdi
+    shr rax, 52
+    and eax, 0x7FF
+    cmp eax, 0x7FF
+    je .zero                    ; NaN, infinito
+    sub eax, 1075               ; esponente della mantissa intera
+    cmp eax, 32
+    jae .zero
+    mov ecx, eax
+    mov rax, rdi
+    mov rdx, 0x000FFFFFFFFFFFFF
+    and rax, rdx
+    bts rax, 52
+    shl rax, cl
+    test rdi, rdi
+    jns .r
+    neg rax
+.r: ret
+.zero:
+    xor eax, eax
     ret
 i32_to_num:                     ; eax con segno -> rax = bit del numero
     movsxd rax, eax
@@ -1152,6 +1334,11 @@ pow_d:
 .nz:
     ucomisd xmm0, xmm0
     jp .nan
+    movq rax, xmm1              ; esponente infinito
+    btr rax, 63
+    mov rcx, 0x7FF0000000000000
+    cmp rax, rcx
+    je .yinf
     cvttsd2si rax, xmm1
     cvtsi2sd xmm3, rax
     ucomisd xmm1, xmm3
@@ -1197,6 +1384,25 @@ pow_d:
     movq xmm0, [rel inf_d]
     ret
 .zero:
+    xorpd xmm0, xmm0
+    ret
+.yinf:                          ; |x| = 1 -> NaN; |x| > 1 -> +inf se y > 0, altrimenti 0; |x| < 1 al contrario
+    movq rax, xmm0
+    btr rax, 63
+    mov rcx, 0x3FF0000000000000
+    cmp rax, rcx
+    je .nan
+    seta cl                     ; cl = 1 se |x| > 1
+    movq rax, xmm1
+    shr rax, 63
+    xor al, 1                   ; al = 1 se y > 0
+    xor al, cl                  ; 0 -> infinito, 1 -> zero
+    test al, 1
+    jnz .yz
+    mov rax, 0x7FF0000000000000
+    movq xmm0, rax
+    ret
+.yz:
     xorpd xmm0, xmm0
     ret
 .nan:
@@ -2060,7 +2266,61 @@ ev_str:
     mov rcx, STR_TAG
     or rax, rcx
     jmp ev_ret
-ev_ident:
+ev_ident:                       ; con memoria (nel nodo) di dove si e' trovato: salti in JN_C (+1), posto in JN_D
+    mov rcx, [rbx + JN_C]
+    test rcx, rcx
+    jz .slow
+    mov rdi, r12
+    dec rcx
+.walk:
+    test rcx, rcx
+    jz .at
+    mov rdi, [rdi + SC_PARENT]
+    test rdi, rdi
+    jz .slow
+    dec rcx
+    jmp .walk
+.at:
+    mov edx, [rbx + JN_D]
+    cmp edx, [rdi + SC_COUNT]
+    jae .slow
+    shl rdx, 4
+    add rdx, [rdi + SC_VARS]
+    mov rax, [rdx]
+    and rax, -2
+    cmp rax, [rbx + JN_A]
+    jne .slow
+    mov rax, [rdx + 8]
+    jmp ev_ret
+.slow:                          ; ricerca completa, contando i salti
+    mov qword [rbx + JN_C], 0
+    mov rdi, r12
+    mov rsi, [rbx + JN_A]
+    push r13
+    xor r13d, r13d
+.lv:
+    test rdi, rdi
+    jz .glob
+    push rdi
+    call scope_find_local
+    pop rdi
+    test rax, rax
+    jnz .found
+    mov rdi, [rdi + SC_PARENT]
+    inc r13
+    jmp .lv
+.found:
+    mov rcx, rax
+    sub rcx, [rdi + SC_VARS]
+    shr rcx, 4
+    mov [rbx + JN_D], rcx
+    inc r13
+    mov [rbx + JN_C], r13
+    mov rax, [rax + 8]
+    pop r13
+    jmp ev_ret
+.glob:
+    pop r13
     mov rdi, r12
     mov rsi, [rbx + JN_A]
     call get_var
@@ -3547,7 +3807,7 @@ ev_regex:                       ; /testo/flags -> __regex("/testo/flags")
     add rsp, 8
     jmp ev_ret
 
-ev_tagged:                      ; tag`a${x}b` -> __tagged(tag, ["a","b"], [x])
+ev_tagged:                      ; tag`a${x}b` -> __tagged(tag, ["a","b"], [x], raw)
     push r13
     push r14
     push r15
@@ -3556,18 +3816,20 @@ ev_tagged:                      ; tag`a${x}b` -> __tagged(tag, ["a","b"], [x])
     mov rsi, r12
     call eval
     mov r13, rax                ; funzione
+    sub rsp, 24                 ; [rsp] testo cotto corrente, [rsp+8] grezzo, [rsp+16] array dei grezzi
+    mov [rsp + 16], r13         ; (radice per il GC finche' non si sovrascrive)
     xor edi, edi
     call arr_new
     mov r14, rax                ; stringhe
     xor edi, edi
     call arr_new
     mov r15, rax                ; valori
+    xor edi, edi
+    call arr_new
+    mov [rsp + 16], rax         ; grezzi
     mov rbp, [rbx + JN_B]
     mov rbp, [rbp + JN_A]
-    sub rsp, 8
-    mov rax, STR_TAG
-    or rax, [str_empty]
-    mov [rsp], rax
+    call .reset
 .l:
     test rbp, rbp
     jz .e
@@ -3576,14 +3838,12 @@ ev_tagged:                      ; tag`a${x}b` -> __tagged(tag, ["a","b"], [x])
     mov rax, STR_TAG
     or rax, [rbp + JN_A]
     mov [rsp], rax
+    mov rax, STR_TAG
+    or rax, [rbp + JN_B]
+    mov [rsp + 8], rax
     jmp .n
 .x:
-    mov rdi, r14
-    mov rsi, [rsp]
-    call arr_push
-    mov rax, STR_TAG
-    or rax, [str_empty]
-    mov [rsp], rax
+    call .flush
     mov rdi, rbp
     mov rsi, r12
     call eval
@@ -3593,11 +3853,25 @@ ev_tagged:                      ; tag`a${x}b` -> __tagged(tag, ["a","b"], [x])
 .n:
     mov rbp, [rbp + JN_NEXT]
     jmp .l
-.e:
+.reset:
+    mov rax, STR_TAG
+    or rax, [str_empty]
+    mov [rsp + 8], rax
+    mov [rsp + 16], rax
+    ret
+.flush:                         ; accoda il testo corrente (cotto e grezzo) e lo azzera
     mov rdi, r14
-    mov rsi, [rsp]
+    mov rsi, [rsp + 8]
     call arr_push
-    add rsp, 8
+    mov rdi, [rsp + 24]
+    mov rsi, [rsp + 16]
+    call arr_push
+    jmp .reset
+.e:
+    call .flush
+    mov rdx, [rsp + 16]
+    add rsp, 24
+    push rdx                    ; grezzi
     mov rdi, [global_scope]
     mov rsi, [tagged_kw]
     call scope_find
@@ -3606,15 +3880,18 @@ ev_tagged:                      ; tag`a${x}b` -> __tagged(tag, ["a","b"], [x])
     mov rcx, OBJ_TAG
     or r15, rcx
     or r14, rcx
+    pop rdx
+    or rdx, rcx
+    push rdx
     push r15
     push r14
     push r13
     mov rdi, [rax + 8]
     mov rsi, V_UNDEF
     mov rdx, rsp
-    mov ecx, 3
+    mov ecx, 4
     call call_function
-    add rsp, 24
+    add rsp, 32
     pop rbp
     pop r15
     pop r14
@@ -3799,9 +4076,10 @@ assign_pattern:
     call throw_type
 .oknn:
     mov rbp, [rbx + JN_A]
+    mov r15, rsp                ; le chiavi gia' prese si impilano qui (servono a ...resto)
 .ol:
     test rbp, rbp
-    jz .out
+    jz .oout
     cmp dword [rbp + JN_OP], 2
     je .orest
     mov rsi, [rbp + JN_A]
@@ -3814,6 +4092,7 @@ assign_pattern:
     call key_from_value
     mov rsi, rax
 .ok:
+    push rsi
     mov rdi, r13
     call get_member
     mov rdi, [rbp + JN_B]
@@ -3825,19 +4104,33 @@ assign_pattern:
 .orest:
     mov rdi, [proto_object]
     call obj_new
-    mov r15, rax
+    mov rbx, rax
     mov rdi, rax
     mov rsi, r13
     call copy_props
+    mov rcx, rsp
+.odel:                          ; via le chiavi nominate prima del resto
+    cmp rcx, r15
+    jae .odd
+    push rcx
+    mov rdi, rbx
+    mov rsi, [rcx]
+    call obj_delete
+    pop rcx
+    add rcx, 8
+    jmp .odel
+.odd:
     mov rdi, [rbp + JN_B]
     mov rsi, OBJ_TAG
-    or rsi, r15
+    or rsi, rbx
     mov rdx, r12
     mov ecx, r14d
     call assign_pattern
 .on:
     mov rbp, [rbp + JN_NEXT]
     jmp .ol
+.oout:
+    mov rsp, r15
 .out:
     pop rbp
     pop r15
@@ -3915,6 +4208,11 @@ ex_var:
     jmp .n
 .pat:
     mov rdi, [r13 + JN_B]
+    test rdi, rdi
+    jnz .patinit
+    lea rdi, [m_noinit]
+    call throw_syntax_rt
+.patinit:
     mov rsi, r12
     call eval
     mov rdi, r15

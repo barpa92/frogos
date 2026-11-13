@@ -4,6 +4,9 @@
 ;                                           rax = 0 se il formato non e' supportato o i dati sono guasti
 ; =============================================================================
 bits 64
+; un codice di Huffman: count[16] (word) | symbol[288] (word) | tabella rapida a 10 bit (dword: simbolo | lunghezza << 16)
+HFAST       equ 608
+HCODE_SZ    equ HFAST + 4096
 %include "g.inc"
 
 global img_decode, inflate, img_free, img_alloc, img_get, img_reset
@@ -35,15 +38,16 @@ inf_err:    resd 1
 out_base:   resq 1
 out_p:      resq 1
 out_end:    resq 1
-h_len:      resb 608
-h_dist:     resb 608
-h_cl:       resb 608
-h_flen:     resb 608
-h_fdist:    resb 608
+h_len:      resb HCODE_SZ
+h_dist:     resb HCODE_SZ
+h_cl:       resb HCODE_SZ
+h_flen:     resb HCODE_SZ
+h_fdist:    resb HCODE_SZ
 fixed_ok:   resd 1
 lens:       resb 416
 
 section .text
+
 
 ; ---------------------------------------------------------------------------
 ; getbits: ecx = n (0..16) -> eax. tiene tutti gli altri registri
@@ -125,7 +129,56 @@ construct:
 .s2:
     inc ecx
     jmp .s1
-.sd:
+.sd:                            ; tabella rapida: i codici fino a 10 bit, gia' rovesciati (deflate legge dal bit basso)
+    push rdi
+    lea rdi, [rdi + HFAST]
+    xor eax, eax
+    mov ecx, 1024
+    rep stosd
+    pop rdi
+    xor r8d, r8d                ; codice canonico
+    xor r9d, r9d                ; indice in symbol[]
+    mov r10d, 1                 ; lunghezza
+.fl:
+    movzx r11d, word [rdi + r10 * 2]    ; quanti codici di questa lunghezza
+.fc:
+    test r11d, r11d
+    jz .fn
+    mov eax, 1
+    mov ecx, r10d
+    shl eax, cl
+    cmp r8d, eax                ; codice fuori misura (lunghezze sovrabbondanti): niente voce
+    jae .fs
+    xor ebx, ebx                ; rovescia r10 bit del codice
+    mov eax, r8d
+    mov ecx, r10d
+.rv:
+    shr eax, 1
+    rcl ebx, 1
+    loop .rv
+    movzx eax, word [rdi + 32 + r9 * 2]
+    mov ecx, r10d
+    shl ecx, 16
+    or eax, ecx                 ; voce
+    mov ecx, r10d
+    mov r12d, 1
+    shl r12d, cl                ; passo
+.ff:
+    cmp ebx, 1024
+    jae .fs
+    mov [rdi + HFAST + rbx * 4], eax
+    add ebx, r12d
+    jmp .ff
+.fs:
+    inc r8d
+    inc r9d
+    dec r11d
+    jmp .fc
+.fn:
+    add r8d, r8d
+    inc r10d
+    cmp r10d, 10
+    jbe .fl
     add rsp, 32
     pop r12
     pop rbx
@@ -138,6 +191,36 @@ decode:
     push rdx
     push rsi
     push r8
+    mov eax, [bitcnt]           ; via rapida: almeno 10 bit nel serbatoio, poi una sola occhiata alla tabella
+.rf:
+    cmp eax, 10
+    jae .fast
+    mov rdx, [in_p]
+    cmp rdx, [in_end]
+    jae .slow
+    movzx edx, byte [rdx]
+    inc qword [in_p]
+    mov ecx, eax
+    shl rdx, cl
+    or [bitbuf], rdx
+    add eax, 8
+    mov [bitcnt], eax
+    jmp .rf
+.fast:
+    mov rdx, [bitbuf]
+    mov ecx, edx
+    and ecx, 1023
+    mov eax, [rdi + HFAST + rcx * 4]
+    test eax, eax
+    jz .slow
+    mov ecx, eax
+    shr ecx, 16
+    shr rdx, cl
+    mov [bitbuf], rdx
+    sub [bitcnt], ecx
+    and eax, 0xFFFF
+    jmp .r
+.slow:
     xor ebx, ebx                ; code
     xor esi, esi                ; first
     xor edx, edx                ; index
@@ -201,7 +284,10 @@ inflate:
     cmp eax, 2
     je .dyn
     jmp .bad
-.stored:
+.stored:                        ; i byte interi gia' nel serbatoio (letti in anticipo da decode) tornano all'ingresso
+    mov eax, [bitcnt]
+    shr eax, 3
+    sub [in_p], rax
     mov dword [bitcnt], 0
     mov qword [bitbuf], 0
     mov rdx, [in_p]
@@ -911,6 +997,12 @@ png_decode:
     ja .gdone
     mov eax, [rbx]
     bswap eax
+    lea rdx, [rbx + 12]         ; come nella prima passata: il blocco deve stare nel file
+    add rdx, rax
+    cmp rdx, [p_srcend]
+    ja .gdone
+    cmp dword [rbx + 4], 0x444E4549     ; IEND
+    je .gdone
     cmp dword [rbx + 4], 0x54414449
     jne .gnext
     lea rsi, [rbx + 8]

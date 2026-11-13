@@ -82,6 +82,7 @@ section .bss
 kw:             resq KW_COUNT
 var_list:       resq 1
 decl_count:     resq 1
+catch_name:     resq 1
 func_count:     resq 1
 uses_args:      resq 1
 in_gen:         resq 1
@@ -114,8 +115,12 @@ js_parse_init:
     inc r8d
     jmp .l
 .d:
+    lea rdi, [s_catchn]
+    call intern_c
+    mov [catch_name], rax
     pop rbx
     ret
+s_catchn: db "%c", 0
 
 ; --- attrezzi --------------------------------------------------------------------------
 node_new:                       ; edi = tipo -> rax
@@ -187,6 +192,11 @@ js_parse_program:
     mov rbx, rax
     mov esi, TK_EOF
     call parse_list
+    cmp dword [tok_type], TK_EOF    ; una '}' in piu' ferma la lista: e' un errore (prima: fine silenziosa)
+    je .eof
+    lea rdi, [m_unexpected]
+    jmp throw_syntax
+.eof:
     mov [rbx + JN_A], rax
     mov rax, [var_list]
     mov [rbx + JN_D], rax
@@ -623,21 +633,64 @@ parse_try:
     mov [rbx + JN_A], rax
     IFNKW KW_catch, .fin
     call next_token
+    push 0                      ; modello di destrutturazione del parametro (o 0)
     IFNP '(', .nocatchvar
     call next_token
     cmp dword [tok_type], TK_IDENT
-    jne .bad
+    je .cid
+    IFNP '[', .cp2
+    jmp .cpat
+.cp2:
+    IFNP '{', .bad
+.cpat:                          ; catch ({a, b}) -> catch (%c) { let {a, b} = %c; ... }
+    call parse_primary
+    mov [rsp], rax
+    mov edi, E_IDENT
+    call node_new
+    mov rcx, [catch_name]
+    mov [rax + JN_A], rcx
+    mov [rbx + JN_B], rax
+    jmp .cclose
+.cid:
     mov edi, E_IDENT
     call node_new
     mov rcx, [tok_val]
     mov [rax + JN_A], rcx
     mov [rbx + JN_B], rax
     call next_token
+.cclose:
     mov edi, ')'
     call expect
 .nocatchvar:
     call parse_block
     mov [rbx + JN_C], rax
+    pop rdx
+    test rdx, rdx
+    jz .fin
+    push rax
+    push rdx
+    mov edi, S_DECL
+    call node_new
+    pop rdx
+    mov [rax + JN_A], rdx
+    push rax
+    mov edi, E_IDENT
+    call node_new
+    mov rcx, [catch_name]
+    mov [rax + JN_A], rcx
+    pop rdx
+    mov [rdx + JN_B], rax
+    push rdx
+    mov edi, S_VAR
+    call node_new
+    pop rdx
+    mov dword [rax + JN_OP], 1
+    mov [rax + JN_A], rdx
+    pop rcx                     ; il blocco
+    mov rdx, [rcx + JN_A]
+    mov [rax + JN_NEXT], rdx
+    mov [rcx + JN_A], rax
+    or dword [rcx + JN_FLAGS], JF_SCOPE
 .fin:
     IFNKW KW_finally, .r
     call next_token
@@ -1002,7 +1055,7 @@ parse_params:
     mov r13d, 1                 ; parametro "resto"
 .id:
     cmp dword [tok_type], TK_IDENT
-    jne .bad
+    jne .maybepat
     mov edi, E_IDENT
     call node_new
     mov rcx, [tok_val]
@@ -1010,6 +1063,7 @@ parse_params:
     mov [rax + JN_OP], r13d
     push rax
     call next_token
+.afterid:
     IFNP '=', .nodef
     call next_token
     call parse_assign
@@ -1038,9 +1092,88 @@ parse_params:
 .bad:
     lea rdi, [m_ident]
     jmp throw_syntax
+.maybepat:                      ; parametro destrutturato: ([a, b]) o ({x, y}) -> %pNN, e nel corpo let <modello> = %pNN
+    IFNP '[', .mp2
+    jmp .pat
+.mp2:
+    IFNP '{', .bad
+.pat:
+    call parse_primary
+    push rax                    ; modello
+    xor edx, edx                ; indice del parametro
+    test r12, r12
+    jz .ix
+    mov rcx, [rbx + JN_A]
+.ic:
+    test rcx, rcx
+    jz .ix
+    inc edx
+    mov rcx, [rcx + JN_NEXT]
+    jmp .ic
+.ix:
+    sub rsp, 16
+    mov word [rsp], '%p'
+    mov eax, edx
+    xor edx, edx
+    mov ecx, 10
+    div ecx
+    add al, '0'
+    add dl, '0'
+    mov [rsp + 2], al
+    mov [rsp + 3], dl
+    mov rdi, rsp
+    mov esi, 4
+    call intern_bytes
+    add rsp, 16
+    push rax                    ; nome
+    mov edi, S_DECL
+    call node_new
+    mov rcx, [rsp + 8]
+    mov [rax + JN_A], rcx
+    push rax                    ; dichiarazione
+    mov edi, E_IDENT
+    call node_new
+    mov rcx, [rsp + 8]
+    mov [rax + JN_A], rcx
+    pop rdi
+    mov [rdi + JN_B], rax
+    lea rcx, [rbx + JN_D]       ; in coda alla lista delle dichiarazioni (nel nodo funzione, fino al corpo)
+.w: mov rdx, [rcx]
+    test rdx, rdx
+    jz .we
+    lea rcx, [rdx + JN_NEXT]
+    jmp .w
+.we:
+    mov [rcx], rdi
+    mov edi, E_IDENT
+    call node_new
+    pop rcx
+    mov [rax + JN_A], rcx
+    mov [rax + JN_OP], r13d
+    add rsp, 8
+    push rax
+    jmp .afterid
+
+; prepend_pats: rbx = nodo funzione, rdi = lista di S_DECL dei parametri destrutturati (o 0):
+; mette "let <modelli> = %pNN;" in testa al corpo
+prepend_pats:
+    test rdi, rdi
+    jz .r
+    push rdi
+    mov edi, S_VAR
+    call node_new
+    pop rdi
+    mov dword [rax + JN_OP], 1
+    mov [rax + JN_A], rdi
+    mov rcx, [rbx + JN_B]
+    mov [rax + JN_NEXT], rcx
+    mov [rbx + JN_B], rax
+.r: ret
 
 ; parse_func_body: rbx = nodo funzione, il token e' '{' -> istruzioni in b, var in d
 parse_func_body:
+    push qword [rbx + JN_D]     ; parametri destrutturati (da parse_params)
+    mov qword [rbx + JN_D], 0
     push r12
     push r13
     push qword [in_gen]
@@ -1082,7 +1215,8 @@ parse_func_body:
     pop qword [in_gen]
     pop r13
     pop r12
-    ret
+    pop rdi
+    jmp prepend_pats
 
 ; parse_arrow: il token e' il nome del parametro o '(' -> rax = E_FUNC
 parse_arrow:
@@ -1138,6 +1272,9 @@ parse_arrow:
     mov [rbx + JN_B], rax
     mov [var_list], r12
     mov [uses_args], r13
+    mov rdi, [rbx + JN_D]
+    mov qword [rbx + JN_D], 0
+    call prepend_pats
 .done:
     mov rax, rbx
     pop r13
@@ -2388,6 +2525,25 @@ parse_object:                   ; il token e' '{'
     IFNP ',', .kid2                 ; scorciatoia: { a, b }
     jmp .short
 .kid2:
+    IFNP '=', .kid3                 ; { a = 1 }: valore predefinito (solo nei modelli di destrutturazione)
+    call next_token
+    call parse_assign
+    push rax
+    mov edi, E_IDENT
+    call node_new
+    mov rcx, [r13 + JN_A]
+    mov [rax + JN_A], rcx
+    push rax
+    mov edi, E_ASSIGN
+    call node_new
+    pop rcx
+    pop rdx
+    mov dword [rax + JN_OP], '='
+    mov [rax + JN_A], rcx
+    mov [rax + JN_B], rdx
+    mov [r13 + JN_B], rax
+    jmp .link
+.kid3:
     IFNP '}', .after
 .short:
     mov edi, E_IDENT
@@ -2474,54 +2630,52 @@ parse_template:
     call palloc
     mov r15, rax                ; buffer del testo
 .seg:
-    mov rdi, r15
-.t:
+    mov [rsp + 40], r12         ; inizio del segmento (grezzo)
+.t:                             ; fine del segmento: "${" non preceduto da '\', o la fine
     cmp r12, r13
     jae .textend
     mov al, [r12]
-    cmp al, '$'
+    cmp al, '\'
     jne .nd
+    add r12, 2
+    cmp r12, r13
+    jbe .t
+    mov r12, r13
+    jmp .textend
+.nd:
+    cmp al, '$'
+    jne .nx
     lea rcx, [r12 + 1]
     cmp rcx, r13
-    jae .nd
+    jae .nx
     cmp byte [rcx], '{'
     je .textend
-.nd:
-    cmp al, '\'
-    jne .copy
-    inc r12
-    cmp r12, r13
-    jae .textend
-    mov al, [r12]
-    cmp al, 'n'
-    jne .e1
-    mov al, 10
-    jmp .copy
-.e1:
-    cmp al, 't'
-    jne .e2
-    mov al, 9
-    jmp .copy
-.e2:
-    cmp al, 'r'
-    jne .copy
-    mov al, 13
-.copy:
-    mov [rdi], al
-    inc rdi
+.nx:
     inc r12
     jmp .t
 .textend:
-    mov rsi, rdi
-    sub rsi, r15
-    jz .noText
+    mov rsi, [rsp + 40]
+    cmp rsi, r12
+    je .noText
+    mov rdx, r12
+    mov rdi, r15
+    xor r8d, r8d
+    call str_escape             ; testo "cotto" (stesse sequenze delle stringhe)
+    mov rsi, rax
     mov rdi, r15
     call str_new
     push rax
+    mov rdi, [rsp + 48]
+    mov rsi, r12
+    sub rsi, rdi
+    call str_new                ; testo grezzo (per String.raw)
+    push rax
     mov edi, E_STR
     call node_new
+    pop rdx
     pop rcx
     mov [rax + JN_A], rcx
+    mov [rax + JN_B], rdx
     mov dword [rax + JN_FLAGS], 1   ; segmento di testo
     call .append
 .noText:

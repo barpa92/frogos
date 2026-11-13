@@ -319,7 +319,10 @@ function __ucode(c, up) {
 }
 function __recase(s, up) {
   var out = [], i, c;
-  for (i = 0; i < s.length; i++) { c = s.charCodeAt(i); out.push(__fromCharCode(__ucode(c, up))); }
+  for (i = 0; i < s.length; i++) {
+    c = s.charCodeAt(i);
+    if (up && c === 223) out.push('SS'); else if (!up && c === 304) out.push('i\u0307'); else out.push(__fromCharCode(__ucode(c, up)));
+  }
   return out.join('');
 }
 __SP.toUpperCase = function () { var s = String(this); return __isAscii(s) ? __upper(s) : __recase(s, true); };
@@ -352,15 +355,17 @@ __SP.repeat = function (n) {
 };
 __SP.padStart = function (n, p) {
   var s = String(this), fill = '';
-  if (p === undefined) p = ' ';
-  if (p === '') return s;
+  p = p === undefined ? ' ' : String(p);
+  n = Math.trunc(Number(n)) || 0;
+  if (p === '' || n <= s.length) return s;
   while (fill.length + s.length < n) fill += p;
   return fill.slice(0, n - s.length) + s;
 };
 __SP.padEnd = function (n, p) {
   var s = String(this), fill = '';
-  if (p === undefined) p = ' ';
-  if (p === '') return s;
+  p = p === undefined ? ' ' : String(p);
+  n = Math.trunc(Number(n)) || 0;
+  if (p === '' || n <= s.length) return s;
   while (fill.length + s.length < n) fill += p;
   return s + fill.slice(0, n - s.length);
 };
@@ -476,37 +481,125 @@ Number.parseFloat = parseFloat;
 var __NP = Number.prototype;
 __NP.valueOf = function () { return this; };
 __NP.toString = function (r) {
-  if (r === undefined || r === 10) return __str(this);
-  var x = this, neg = x < 0, ip, fp, s = '', d, k;
+  var x = Number(this);
+  r = r === undefined ? 10 : Math.trunc(Number(r));
+  if (!(r >= 2 && r <= 36)) throw new RangeError("toString() radix must be between 2 and 36");
+  if (r === 10) return __str(x);
   if (x !== x) return 'NaN';
+  if (x === 0) return '0';
+  var neg = x < 0, C = '0123456789abcdefghijklmnopqrstuvwxyz', ip, fp, fr = [], delta, e, d, s = '', rem;
   if (neg) x = -x;
   if (x === Infinity) return neg ? '-Infinity' : 'Infinity';
   ip = Math.floor(x); fp = x - ip;
-  if (ip === 0) s = '0';
-  while (ip > 0) { d = ip % r; s = '0123456789abcdefghijklmnopqrstuvwxyz'[d] + s; ip = Math.floor(ip / r); }
-  if (fp > 0) {
-    s += '.';
-    for (k = 0; k < 20 && fp > 0; k++) { fp *= r; d = Math.floor(fp); s += '0123456789abcdefghijklmnopqrstuvwxyz'[d]; fp -= d; }
+  // come V8 (DoubleToRadixCString): cifre frazionarie finche' bastano a ritrovare il numero
+  e = Math.floor(Math.log2(x));
+  if (Math.pow(2, e) > x) e--; else if (Math.pow(2, e + 1) <= x) e++;
+  delta = 0.5 * Math.pow(2, Math.max(e - 52, -1074));
+  if (delta < 5e-324) delta = 5e-324;
+  if (fp >= delta) {
+    do {
+      fp *= r; delta *= r;
+      d = Math.floor(fp); fr.push(d); fp -= d;
+      if (fp > 0.5 || (fp === 0.5 && (d & 1))) {
+        if (fp + delta > 1) {
+          while (true) {
+            if (fr.length === 0) { ip += 1; break; }
+            d = fr.pop();
+            if (d + 1 < r) { fr.push(d + 1); break; }
+          }
+          break;
+        }
+      }
+    } while (fp >= delta);
   }
+  var zeros = '';
+  while (ip / r >= 9007199254740992) { ip /= r; zeros += '0'; }
+  do { rem = ip % r; s = C[rem | 0] + s; ip = (ip - rem) / r; } while (ip > 0);
+  s += zeros;
+  if (fr.length) { s += '.'; for (d = 0; d < fr.length; d++) s += C[fr[d]]; }
   return neg ? '-' + s : s;
 };
-__NP.toFixed = function (d) {
-  var x = this, neg, p, n, s;
-  d = d || 0;
-  if (x !== x) return 'NaN';
-  if (Math.abs(x) >= 1e21) return __str(x);
-  neg = x < 0;
-  if (neg) x = -x;
-  p = Math.pow(10, d);
-  n = Math.floor(x * p + 0.5);
-  s = __str(n);
-  if (d > 0) {
-    while (s.length <= d) s = '0' + s;
-    s = s.slice(0, s.length - d) + '.' + s.slice(s.length - d);
+// cifre decimali esatte di un double x > 0 finito: [D, P] con x = 0.D * 10^P ... cioe' D con la virgola dopo P cifre
+function __exactDec(x) {
+  var m = x, k = 0, L = [], i, n, q, s, D, P, z;
+  while (m !== Math.floor(m)) { m *= 2; k--; }
+  while (m > 9007199254740991) { m /= 2; k++; }
+  s = __str(m);
+  for (i = s.length; i > 0; i -= 7) L.push(Number(s.slice(i - 7 < 0 ? 0 : i - 7, i)));
+  function mul(f) {
+    var c = 0, j, t;
+    for (j = 0; j < L.length; j++) { t = L[j] * f + c; c = Math.floor(t / 1e7); L[j] = t - c * 1e7; }
+    while (c > 0) { L.push(c % 1e7); c = Math.floor(c / 1e7); }
   }
-  return (neg && n !== 0) ? '-' + s : s;
+  if (k > 0) for (n = k; n > 0; n -= q) { q = n > 23 ? 23 : n; mul(Math.pow(2, q)); }
+  else if (k < 0) for (n = -k; n > 0; n -= q) { q = n > 10 ? 10 : n; mul(Math.pow(5, q)); }
+  D = String(L[L.length - 1]);
+  for (i = L.length - 2; i >= 0; i--) { s = String(L[i]); D += "0000000".slice(s.length) + s; }
+  P = D.length + (k < 0 ? k : 0);
+  z = D.length; while (z > 1 && D.charCodeAt(z - 1) === 48) z--;
+  return [D.slice(0, z), P];
+}
+// arrotonda D (virgola dopo P cifre) a n cifre iniziali, meta' verso l'alto (valore esatto: i pari merito sono veri)
+// -> [cifre, P]; con il riporto le cifre sono n + 1 e P cresce di 1
+function __rnd(D, P, n) {
+  if (n < 0) return ["", P];
+  if (D.length <= n) return [D + "0".repeat(n - D.length), P];
+  var r = D.slice(0, n);
+  if (D.charCodeAt(n) < 53) return [r, P];
+  var a = r.split(""), i = n - 1;
+  while (i >= 0 && a[i] === "9") { a[i] = "0"; i--; }
+  if (i < 0) return ["1" + a.join(""), P + 1];
+  a[i] = String.fromCharCode(a[i].charCodeAt(0) + 1);
+  return [a.join(""), P];
+}
+function __shortDec(x) {            // le cifre della rappresentazione piu' corta (come String(x))
+  var s = __str(x), m = s.indexOf("e"), ex = 0, dot, ip, D, P;
+  if (m >= 0) { ex = Number(s.slice(m + 1)); s = s.slice(0, m); }
+  dot = s.indexOf("."); ip = dot < 0 ? s : s.slice(0, dot);
+  D = ip + (dot < 0 ? "" : s.slice(dot + 1)); P = ip.length + ex;
+  while (D.length > 1 && D.charCodeAt(0) === 48) { D = D.slice(1); P--; }
+  m = D.length; while (m > 1 && D.charCodeAt(m - 1) === 48) m--;
+  return [D.slice(0, m), P];
+}
+__NP.toFixed = function (f) {
+  var x = Number(this), sg = "", I, F, r, D, P;
+  f = Math.trunc(Number(f)) || 0;
+  if (f < 0 || f > 100) throw new RangeError("toFixed() digits argument must be between 0 and 100");
+  if (x !== x) return "NaN";
+  if (x >= 1e21 || x <= -1e21) return __str(x);
+  if (x < 0) { sg = "-"; x = -x; }
+  if (x === 0) r = [""];
+  else { r = __exactDec(x); r = __rnd(r[0], r[1], r[1] + f); }
+  D = r[0]; P = r[1];
+  if (D === "") { I = "0"; F = "0".repeat(f); }
+  else if (P <= 0) { I = "0"; F = "0".repeat(-P) + D; }
+  else { I = D.slice(0, P); F = D.slice(P); }
+  return sg + I + (f > 0 ? "." + F : "");
 };
-__NP.toPrecision = function (p) { return __str(Number(this.toFixed(Math.max(0, p - 1 - Math.floor(Math.log10(Math.abs(this) || 1)))))); };
+__NP.toExponential = function (f) {
+  var x = Number(this), sg = "", fu = f === undefined, r, D, e;
+  f = fu ? 0 : (Math.trunc(Number(f)) || 0);
+  if (x !== x || x === Infinity || x === -Infinity) return __str(x);
+  if (f < 0 || f > 100) throw new RangeError("toExponential() argument must be between 0 and 100");
+  if (x < 0) { sg = "-"; x = -x; }
+  if (x === 0) { D = "0".repeat(f + 1); e = 0; }
+  else if (fu) { r = __shortDec(x); D = r[0]; e = r[1] - 1; }
+  else { r = __exactDec(x); r = __rnd(r[0], r[1], f + 1); D = r[0].slice(0, f + 1); e = r[1] - 1; }
+  return sg + D.charAt(0) + (D.length > 1 ? "." + D.slice(1) : "") + "e" + (e < 0 ? "-" : "+") + Math.abs(e);
+};
+__NP.toPrecision = function (p) {
+  var x = Number(this), sg = "", r, D, e;
+  if (p === undefined) return __str(x);
+  p = Math.trunc(Number(p)) || 0;
+  if (x !== x || x === Infinity || x === -Infinity) return __str(x);
+  if (p < 1 || p > 100) throw new RangeError("toPrecision() argument must be between 1 and 100");
+  if (x < 0) { sg = "-"; x = -x; }
+  if (x === 0) { D = "0".repeat(p); e = 0; }
+  else { r = __exactDec(x); r = __rnd(r[0], r[1], p); D = r[0].slice(0, p); e = r[1] - 1; }
+  if (e < -6 || e >= p) return sg + D.charAt(0) + (p > 1 ? "." + D.slice(1) : "") + "e" + (e < 0 ? "-" : "+") + Math.abs(e);
+  if (e >= 0) return sg + D.slice(0, e + 1) + (p > e + 1 ? "." + D.slice(e + 1) : "");
+  return sg + "0." + "0".repeat(-(e + 1)) + D;
+};
 __NP.toLocaleString = function () { return __str(this); };
 Boolean.prototype.toString = function () { return this ? 'true' : 'false'; };
 Boolean.prototype.valueOf = function () { return this; };
@@ -521,8 +614,36 @@ Math.min = function () {
   for (i = 0; i < arguments.length; i++) { v = Number(arguments[i]); if (v !== v) return NaN; if (v < m) m = v; }
   return m;
 };
-Math.round = function (x) { x = Number(x); return Math.floor(x + 0.5); };
+Math.round = function (x) { x = Number(x); if (x !== x || x === Infinity || x === -Infinity) return x; var r = Math.floor(x); if (x - r >= 0.5) r += 1; return (r === 0 && (x < 0 || 1 / x < 0)) ? -0 : r; };
 Math.sign = function (x) { x = Number(x); return x > 0 ? 1 : x < 0 ? -1 : x; };
+Object.is = function (a, b) { if (a === b) return a !== 0 || 1 / a === 1 / b; return a !== a && b !== b; };
+Math.imul = function (a, b) {
+  a = a | 0; b = b | 0;
+  var ah = (a >>> 16) & 0xffff, al = a & 0xffff, bh = (b >>> 16) & 0xffff, bl = b & 0xffff;
+  return ((al * bl) + (((ah * bl + al * bh) << 16) >>> 0)) | 0;
+};
+Math.clz32 = function (x) { x = x >>> 0; if (x === 0) return 32; var n = 0; while (x < 0x80000000) { x = x * 2; n++; } return n; };
+Math.fround = function (x) {
+  x = Number(x);
+  if (x !== x || x === 0 || x === Infinity || x === -Infinity) return x;
+  var s = x < 0 ? -1 : 1, e, q, m, r, d;
+  x = Math.abs(x);
+  e = Math.floor(Math.log2(x));
+  if (Math.pow(2, e) > x) e--; else if (Math.pow(2, e + 1) <= x) e++;
+  if (e < -126) e = -126;
+  q = Math.pow(2, e - 23); m = x / q; r = Math.floor(m); d = m - r;
+  if (d > 0.5 || (d === 0.5 && r % 2 === 1)) r++;
+  r = r * q;
+  return s * (r > 3.4028234663852886e38 ? Infinity : r);
+};
+Math.expm1 = function (x) { x = Number(x); return Math.abs(x) < 1e-5 ? x + x * x / 2 + x * x * x / 6 : Math.exp(x) - 1; };
+Math.log1p = function (x) { x = Number(x); return Math.abs(x) < 1e-5 ? x - x * x / 2 + x * x * x / 3 : Math.log(1 + x); };
+Math.sinh = function (x) { x = Number(x); return x === 0 ? x : (Math.exp(x) - Math.exp(-x)) / 2; };
+Math.cosh = function (x) { x = Number(x); return (Math.exp(x) + Math.exp(-x)) / 2; };
+Math.tanh = function (x) { x = Number(x); if (x > 20) return 1; if (x < -20) return -1; if (x === 0) return x; var a = Math.exp(2 * x); return (a - 1) / (a + 1); };
+Math.asinh = function (x) { x = Number(x); if (x === 0 || x !== x || x === Infinity || x === -Infinity) return x; var a = Math.abs(x); return (x < 0 ? -1 : 1) * Math.log(a + Math.sqrt(a * a + 1)); };
+Math.acosh = function (x) { x = Number(x); return Math.log(x + Math.sqrt(x * x - 1)); };
+Math.atanh = function (x) { x = Number(x); return x === 0 ? x : 0.5 * Math.log((1 + x) / (1 - x)); };
 Math.tan = function (x) { return Math.sin(x) / Math.cos(x); };
 Math.atan = function (x) { return Math.atan2(x, 1); };
 Math.asin = function (x) { return Math.atan2(x, Math.sqrt(1 - x * x)); };
@@ -543,6 +664,7 @@ function Date(t) {
 Date.now = function () { return __now(); };
 Date.prototype.getTime = function () { return this._t; };
 Date.prototype.valueOf = function () { return this._t; };
+Object.defineProperty(Date.prototype, "__toPrim", { value: function (h) { return h === "number" ? this._t : this.toString(); } });
 Date.prototype.getTimezoneOffset = function () { return 0; };
 function __civil(t) {
   var days = Math.floor(t / 86400000), z = days + 719468, era = Math.floor(z / 146097), doe = z - era * 146097;
@@ -1113,7 +1235,7 @@ function __rxCompile(src, flags) {
       if (greedy) return function (i, k) {
         var ps = [i], j = i, n = 0, nx;
         while (n < max && (nx = st(j)) >= 0) { j = nx; n++; ps.push(j); }
-        while (n >= min) { if (k(ps[n])) return true; n--; }
+        while (n >= min) { if (k(ps[n])) return true; n--; if (++steps > 1000000) tooSlow(); }
         return false;
       };
       return function (i, k) {
@@ -1140,6 +1262,7 @@ function __rxCompile(src, flags) {
     }
     return function (i, k) {
       function loop(n, i0) {
+        if (++steps > 1000000) tooSlow();
         if (greedy) {
           if (n < max && m(i0, function (j) { return (j === i0 && n >= min) ? false : loop(n + 1, j); })) return true;
           return n >= min ? k(i0) : false;
@@ -1288,6 +1411,8 @@ function __rxCompile(src, flags) {
     };
   }
 
+  var steps = 0;
+  function tooSlow() { throw new RangeError("Girino: espressione regolare troppo costosa (backtracking esponenziale): /" + src + "/"); }
   var root = parseDisj();
   if (pos < plen) fail("Unmatched ')'");
   var endpos = 0, first = "";
@@ -1299,7 +1424,7 @@ function __rxCompile(src, flags) {
   return {
     groups: ng, names: names,
     exec: function (s, start, sticky) {
-      S = s; N = s.length;
+      S = s; N = s.length; steps = 0;
       var st = start;
       while (st <= N) {
         if (first !== "") { st = S.indexOf(first, st); if (st < 0) return null; }
@@ -1470,7 +1595,7 @@ __SP.split = function (sep, limit) {
   out.push(s.slice(p));
   return out;
 };
-function __tagged(fn, strs, vals) { Object.defineProperty(strs, "raw", { value: strs.slice() }); return fn.apply(undefined, [strs].concat(vals)); }
+function __tagged(fn, strs, vals, raw) { Object.defineProperty(strs, "raw", { value: raw }); return fn.apply(undefined, [strs].concat(vals)); }
 String.raw = function (s) { var r = s.raw, o = ""; for (var i = 0; i < r.length; i++) { o += r[i]; if (i + 1 < r.length && i + 1 < arguments.length) o += String(arguments[i + 1]); } return o; };
 
 // ---- codifica URI -----------------------------------------------------------------------------------------------
@@ -1698,3 +1823,51 @@ Function = function Function() {
   return __fnctor;
 };
 Function.prototype = __F0.prototype;
+// ---- controlli sugli argomenti di Object.* (prima: crash o successo silenzioso) e Reflect ------------------------
+(function () {
+  function need(o) { if (o === null || o === undefined) throw new TypeError("Cannot convert undefined or null to object"); }
+  function isObj(o) { return (typeof o === "object" && o !== null) || typeof o === "function"; }
+  var K = Object.keys, V = Object.values, E = Object.entries, A = Object.assign, GP = Object.getPrototypeOf,
+      GN = Object.getOwnPropertyNames, SP = Object.setPrototypeOf, DP = Object.defineProperty, CR = Object.create;
+  Object.keys = function (o) { need(o); return K(o); };
+  Object.values = function (o) { need(o); return V(o); };
+  Object.entries = function (o) { need(o); return E(o); };
+  Object.assign = function (t) { need(t); return A.apply(Object, arguments); };
+  Object.getOwnPropertyNames = function (o) { need(o); return GN(o); };
+  Object.getPrototypeOf = function (o) {
+    need(o);
+    if (typeof o === "number") return Number.prototype;
+    if (typeof o === "string") return String.prototype;
+    if (typeof o === "boolean") return Boolean.prototype;
+    return GP(o);
+  };
+  Object.setPrototypeOf = function (o, p) {
+    need(o);
+    if (p !== null && !isObj(p)) throw new TypeError("Object prototype may only be an Object or null: " + p);
+    return isObj(o) ? SP(o, p) : o;
+  };
+  Object.defineProperty = function (o, k, d) {
+    if (!isObj(o)) throw new TypeError("Object.defineProperty called on non-object");
+    if (!isObj(d)) throw new TypeError("Property description must be an object: " + d);
+    return DP(o, k, d);
+  };
+  Object.defineProperties = function (o, ps) { var ks = Object.keys(ps), i; for (i = 0; i < ks.length; i++) Object.defineProperty(o, ks[i], ps[ks[i]]); return o; };
+  Object.create = function (p, ps) {
+    if (p !== null && !isObj(p)) throw new TypeError("Object prototype may only be an Object or null: " + p);
+    var o = CR(p);
+    if (ps !== undefined) Object.defineProperties(o, ps);
+    return o;
+  };
+  globalThis.Reflect = {
+    ownKeys: function (o) { if (!isObj(o)) throw new TypeError("Reflect.ownKeys called on non-object"); return GN(o); },
+    has: function (o, k) { if (!isObj(o)) throw new TypeError("Reflect.has called on non-object"); return k in o; },
+    get: function (o, k) { if (!isObj(o)) throw new TypeError("Reflect.get called on non-object"); return o[k]; },
+    set: function (o, k, v) { if (!isObj(o)) throw new TypeError("Reflect.set called on non-object"); o[k] = v; return true; },
+    deleteProperty: function (o, k) { if (!isObj(o)) throw new TypeError("Reflect.deleteProperty called on non-object"); return delete o[k]; },
+    getPrototypeOf: function (o) { if (!isObj(o)) throw new TypeError("Reflect.getPrototypeOf called on non-object"); return GP(o); },
+    setPrototypeOf: function (o, p) { if (!isObj(o)) throw new TypeError("Reflect.setPrototypeOf called on non-object"); SP(o, p); return true; },
+    defineProperty: function (o, k, d) { Object.defineProperty(o, k, d); return true; },
+    apply: function (f, t, a) { return f.apply(t, a); },
+    construct: function (F, a) { var o = CR(F.prototype), r = F.apply(o, a); return isObj(r) ? r : o; }
+  };
+})();

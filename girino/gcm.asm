@@ -32,10 +32,27 @@ sbox:
 shiftidx: db 0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11
 
 section .text
+section .data
+global gcm_hw
+gcm_hw:  dd -1                  ; -1 da scoprire, 0 software, 1 AES-NI + PCLMULQDQ (le prove possono forzarlo)
 section .bss
 nrounds: resd 1
 section .text
 global gcm_seal, gcm_open, gcm256_seal, gcm256_open
+
+; gcm_detect: CPUID.1:ECX bit 25 (AES), 1 (PCLMULQDQ), 9 (SSSE3)
+gcm_detect:
+    push rbx
+    mov eax, 1
+    cpuid
+    xor eax, eax
+    and ecx, (1 << 25) | (1 << 1) | (1 << 9)
+    cmp ecx, (1 << 25) | (1 << 1) | (1 << 9)
+    jne .s
+    mov eax, 1
+.s: mov [gcm_hw], eax
+    pop rbx
+    ret
 
 %macro SUBW 0                   ; eax = SubWord(eax) (usa edx, edi; r9 = sbox)
     movzx edx, al
@@ -112,6 +129,8 @@ aes_expand:
 
 ; un blocco: rdi = chiavi di round, rsi = ingresso (16), rdx = uscita (16)
 aes_enc:
+    cmp dword [gcm_hw], 1
+    je aes_enc_hw
     push rbx
     push rbp
     sub rsp, 48
@@ -177,6 +196,8 @@ aes_enc:
 
 ; Y = Y * H in GF(2^128): rdi = Y, rsi = H (due qword: meta' alta, meta' bassa, ordine "numerico")
 ghash_mul:
+    cmp dword [gcm_hw], 1
+    je ghash_mul_hw
     push rbx
     mov r8, [rdi]
     mov r9, [rdi + 8]
@@ -208,6 +229,86 @@ ghash_mul:
     mov [rdi], rax
     mov [rdi + 8], rdx
     pop rbx
+    ret
+
+; aes_enc_hw: come aes_enc, con AES-NI (le chiavi di round hanno gia' l'ordine dei byte giusto)
+aes_enc_hw:
+    movdqu xmm0, [rsi]
+    movdqu xmm1, [rdi]
+    pxor xmm0, xmm1
+    mov ecx, 1
+    mov r8d, [nrounds]
+    lea rax, [rdi + 16]
+.l: movdqu xmm1, [rax]
+    aesenc xmm0, xmm1
+    add rax, 16
+    inc ecx
+    cmp ecx, r8d
+    jb .l
+    movdqu xmm1, [rax]
+    aesenclast xmm0, xmm1
+    movdqu [rdx], xmm0
+    ret
+
+; ghash_mul_hw: Y = Y * H con PCLMULQDQ (Gueron e Kounavis, "Intel carry-less multiplication", algoritmo 5)
+; Y e H in memoria come (meta' alta, meta' bassa): pshufd 0x4E li rende interi a 128 bit
+ghash_mul_hw:
+    movdqu xmm0, [rdi]
+    pshufd xmm0, xmm0, 0x4E
+    movdqu xmm1, [rsi]
+    pshufd xmm1, xmm1, 0x4E
+    movdqa xmm3, xmm0
+    pclmulqdq xmm3, xmm1, 0x00
+    movdqa xmm4, xmm0
+    pclmulqdq xmm4, xmm1, 0x10
+    movdqa xmm5, xmm0
+    pclmulqdq xmm5, xmm1, 0x01
+    movdqa xmm6, xmm0
+    pclmulqdq xmm6, xmm1, 0x11
+    pxor xmm4, xmm5
+    movdqa xmm5, xmm4
+    psrldq xmm4, 8
+    pslldq xmm5, 8
+    pxor xmm3, xmm5
+    pxor xmm6, xmm4
+    movdqa xmm7, xmm3
+    movdqa xmm8, xmm6
+    pslld xmm3, 1
+    pslld xmm6, 1
+    psrld xmm7, 31
+    psrld xmm8, 31
+    movdqa xmm9, xmm7
+    pslldq xmm8, 4
+    pslldq xmm7, 4
+    psrldq xmm9, 12
+    por xmm3, xmm7
+    por xmm6, xmm8
+    por xmm6, xmm9
+    movdqa xmm7, xmm3
+    movdqa xmm8, xmm3
+    movdqa xmm9, xmm3
+    pslld xmm7, 31
+    pslld xmm8, 30
+    pslld xmm9, 25
+    pxor xmm7, xmm8
+    pxor xmm7, xmm9
+    movdqa xmm8, xmm7
+    pslldq xmm7, 12
+    psrldq xmm8, 4
+    pxor xmm3, xmm7
+    movdqa xmm2, xmm3
+    movdqa xmm4, xmm3
+    movdqa xmm5, xmm3
+    psrld xmm2, 1
+    psrld xmm4, 2
+    psrld xmm5, 7
+    pxor xmm2, xmm4
+    pxor xmm2, xmm5
+    pxor xmm2, xmm8
+    pxor xmm3, xmm2
+    pxor xmm6, xmm3
+    pshufd xmm6, xmm6, 0x4E
+    movdqu [rdi], xmm6
     ret
 
 ; rdi = Y, rsi = H, rdx = dati, rcx = lunghezza (l'ultimo blocco e' completato con zeri)
@@ -286,6 +387,24 @@ gcm256_seal:
 gcm256_open:
     mov eax, 3
 gcm_core:
+    cmp dword [gcm_hw], -1
+    jne .det
+    push rax
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    push r8
+    push r9
+    call gcm_detect
+    pop r9
+    pop r8
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rax
+.det:
     push rbx
     push rbp
     push r12

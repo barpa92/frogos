@@ -25,6 +25,7 @@ O_PROPS     equ 16              ; coppie (chiave interna, valore), 16 byte ciasc
 O_COUNT     equ 24              ; dword
 O_CAP       equ 28              ; dword
 O_X         equ 32              ; array: elementi; funzione: nodo; nativa: codice; elemento DOM: nodo
+ARR_LIMIT   equ 1 << 24         ; massimo numero di elementi di un array
 O_LENGTH    equ 40              ; dword: lunghezza dell'array
 O_ACAP      equ 44              ; dword: capacita' dell'array
 O_SCOPE     equ 48              ; funzione: ambiente di definizione
@@ -47,7 +48,8 @@ SC_CAP      equ 12              ; dword
 SC_VARS     equ 16              ; coppie (nome | 1 se const, valore)
 SC_THIS     equ 24
 SC_KIND     equ 32              ; 1 = ambiente di funzione (o globale): li' vanno le var
-SC_SIZEOF   equ 40
+SC_HASH     equ 40              ; indice a hash dei nomi (ambienti grandi), o 0
+SC_SIZEOF   equ 48
 
 ; nodo dell'albero
 JN_TYPE     equ 0               ; dword
