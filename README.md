@@ -243,3 +243,27 @@ ne chiede circa 20 e 400 MiB di RAM, quasi tutti di Mesa/LLVM. La causa e'
 nota: Frog copia in memoria per intero ogni libreria che un programma
 mappa. Caricarle a richiesta, pagina per pagina, e' il prossimo lavoro
 sulla leggerezza.
+
+## Girino: il browser (0.16)
+
+`girino` e' un browser web scritto interamente in assembly (NASM, nessuna libreria C,
+solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
+
+    girino [URL|file]          apre la finestra (about:home, file, http://)
+    girino --js FILE           esegue uno script con il solo motore JavaScript
+    girino --run PAGINA [L]    esegue la pagina senza finestra e stampa l'impaginazione
+
+- **HTML**: parser tollerante, ~90 tag, attributi, entita'.
+- **CSS**: selettori (tag, id, classe, discendente, figlio...), colori, margini, bordi, display, larghezze.
+- **JavaScript**: interprete ad albero con valori NaN-boxed, stringhe internalizzate, chiusure,
+  let/const, destrutturazione, arrow, spread/rest, template, try/catch, for-of/in, eccezioni.
+  Solo poche primitive sono native; il resto della libreria standard (`girino/prelude.js`)
+  e' JavaScript interpretato da Girino stesso.
+- **DOM**: getElementById, querySelector(All) con selettori completi, createElement, appendChild,
+  innerHTML, textContent, attributi, classList, style, eventi (bubbling, preventDefault),
+  setTimeout/setInterval, location, history. Ogni modifica reimpagina la pagina.
+- **Rete**: HTTP/1.1 con DNS, redirect e chunked. HTTPS (TLS) non ancora.
+
+Limiti: font monospazio, niente immagini, niente classi/regex/generatori/async/Map/Set,
+niente GC (arena azzerata a ogni navigazione), niente eventi da tastiera nelle pagine.
+Pagina di prova: `girino /usr/share/girino/js.html`. Test: `python3 tools/test.py girino`.

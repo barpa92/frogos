@@ -206,6 +206,21 @@ def normalize(text):
     return [l.rstrip() for l in text.strip().splitlines() if not l.startswith(skip)]
 
 
+def girino_tests():
+    """Girino: motore JavaScript e DOM (senza interfaccia, con --run)."""
+    if not os.path.exists("build/rootfs/bin/girino"):
+        return
+    print("\n--- Girino (JavaScript + DOM) ---")
+    vm = VM(append="")
+    vm.read_until("~ # ", 60)
+    vm.send("girino --run /usr/share/girino/js.html 600; echo FAT''TO")
+    out, _ = vm.read_until("FATTO", 30)
+    check("Girino: il JavaScript della pagina gira", "pronto: 1 voce" in out)
+    check("Girino: il DOM modifica l'impaginazione", '"Aggiungi voce"' in out and '"prima voce"' in out)
+    check("Girino: i timer scattano", "secondi: 0" in out or "secondi: 1" in out)
+    vm.kill()
+
+
 def gui_tests():
     """Grafica: il compositore Wayland nel kernel."""
     if os.path.exists("build/rootfs/bin/busybox") and os.path.exists("build/rootfs/bin/wlraw"):
@@ -1371,6 +1386,7 @@ def main():
     gui_tests()
     sys_tests()
     desktop_tests()
+    girino_tests()
 
     # --- spegnimento ---
     vm = VM()
@@ -1389,8 +1405,8 @@ def main():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] and sys.argv[1] in ("gui", "sys", "desktop"):   # una sola parte: python3 tools/test.py gui
-        {"gui": gui_tests, "sys": sys_tests, "desktop": desktop_tests}[sys.argv[1]]()
+    if sys.argv[1:] and sys.argv[1] in ("gui", "sys", "desktop", "girino"):   # una sola parte: python3 tools/test.py gui
+        {"girino": girino_tests, "gui": gui_tests, "sys": sys_tests, "desktop": desktop_tests}[sys.argv[1]]()
         print(f"\nRISULTATO: {sum(results)}/{len(results)} test passati")
         sys.exit(0 if all(results) else 1)
     sys.exit(main())
