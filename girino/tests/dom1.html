@@ -19,3 +19,8 @@ console.log('dom: matchMedia ' + [matchMedia('(min-width: 700px)').matches, matc
   matchMedia('(prefers-color-scheme: dark)').matches, matchMedia('screen and (max-width: 50em)').matches,
   matchMedia('(prefers-reduced-motion: reduce)').matches, matchMedia('').matches].join(' '));
 </script>
+<script>
+performance.mark('m1');
+console.log('dom: performance ' + [performance.mark('m2').name, performance.getEntriesByName('m1').length,
+  typeof performance.measure('ms', 'm1', 'm2').duration, performance.getEntriesByType('mark').length].join(' '));
+</script>

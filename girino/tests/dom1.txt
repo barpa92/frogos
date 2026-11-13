@@ -8,3 +8,4 @@ dom: beforeend e beforebegin 0ab12
 dom: after con il successivo abxc
 dom: prepend di piu nodi cab
 dom: matchMedia true false false true false true
+dom: performance m2 1 number 2

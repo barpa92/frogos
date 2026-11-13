@@ -1797,12 +1797,32 @@ function __loadModule(url) {
   if (text === null) throw new TypeError("Failed to fetch module " + url);
   return __evalModule(text, url);
 }
+// specificatori dei moduli: relativi/assoluti come URL, gli altri ("react-dom/client") dalla import map
+var __importMap = [];   // coppie [chiave, URL] in ordine di lunghezza decrescente della chiave
+function __addImportMap(src, base) {
+  var m, k;
+  try { m = JSON.parse(src); } catch (e) { console.error("Uncaught SyntaxError: import map non valida"); return; }
+  if (!m || typeof m.imports !== "object" || m.imports === null) return;
+  for (k in m.imports) if (typeof m.imports[k] === "string") __importMap.push([k, __urlJoin(base, m.imports[k])]);
+  __importMap.sort(function (a, b) { return b[0].length - a[0].length; });
+}
+function __resolveSpec(base, spec) {
+  var i, k, rel = /^(\/|\.\/|\.\.\/|[a-zA-Z][a-zA-Z0-9+.-]*:)/.test(spec), url = rel ? __urlJoin(base, spec) : null;
+  for (i = 0; i < __importMap.length; i++) {
+    k = __importMap[i][0];
+    if (spec === k || (url !== null && url === k)) return __importMap[i][1];
+    if (k.charAt(k.length - 1) === "/" && (spec.indexOf(k) === 0 || (url !== null && url.indexOf(k) === 0)))
+      return __importMap[i][1] + (spec.indexOf(k) === 0 ? spec : url).slice(k.length);
+  }
+  if (url === null) throw new TypeError('Failed to resolve module specifier "' + spec + '". Relative references must start with either "/", "./", or "../".');
+  return url;
+}
 function __evalModule(text, url) {
   var exports = {}, code = __modTransform(text), a = text.indexOf("await ") >= 0 ? "async " : "", fn, res;
   __modules[url] = { exports: exports };
   __runScript("var __modfn = " + a + "function (__exports, __import, __meta) {" + code + "\n};");
   fn = __modfn;
-  res = fn(exports, function (spec) { return __loadModule(__urlJoin(url, spec)); }, { url: url });
+  res = fn(exports, function (spec) { return __loadModule(__resolveSpec(url, spec)); }, { url: url });
   return exports;
 }
 function __runModule(src, url) {
@@ -1811,7 +1831,7 @@ function __runModule(src, url) {
 }
 function __dynimport(base, spec) {
   return new Promise(function (resolve, reject) {
-    try { resolve(__loadModule(__urlJoin(base, String(spec)))); } catch (e) { reject(e); }
+    try { resolve(__loadModule(__resolveSpec(base, String(spec)))); } catch (e) { reject(e); }
   });
 }
 // Function(...) costruisce una funzione da testo

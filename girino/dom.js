@@ -360,7 +360,29 @@ function matchMedia(q) {
   return { matches: __media(q), media: q, onchange: null, addListener: f, removeListener: f,
            addEventListener: f, removeEventListener: f, dispatchEvent: function () { return true; } };
 }
-var performance = { now: function () { return Date.now() - __t0; } };
+var performance = {
+  timeOrigin: __t0, __e: [],
+  now: function () { return Date.now() - __t0; },
+  mark: function (n, o) {
+    var e = { name: String(n), entryType: 'mark', startTime: o && o.startTime !== undefined ? o.startTime : this.now(), duration: 0, detail: o && o.detail !== undefined ? o.detail : null };
+    this.__e.push(e); return e;
+  },
+  measure: function (n, a, b) {
+    var t = this, f = function (x, d) { var i; if (typeof x === 'number') return x; if (typeof x === 'string') for (i = t.__e.length - 1; i >= 0; i--) if (t.__e[i].name === x && t.__e[i].entryType === 'mark') return t.__e[i].startTime; return d; },
+        s, e;
+    if (a && typeof a === 'object') { s = f(a.start, 0); e = a.end !== undefined ? f(a.end, t.now()) : (a.duration !== undefined ? s + a.duration : t.now()); }
+    else { s = f(a, 0); e = f(b, t.now()); }
+    var m = { name: String(n), entryType: 'measure', startTime: s, duration: e - s, detail: a && a.detail !== undefined ? a.detail : null };
+    t.__e.push(m); return m;
+  },
+  getEntries: function () { return this.__e.slice(); },
+  getEntriesByName: function (n, ty) { return this.__e.filter(function (e) { return e.name === n && (ty === undefined || e.entryType === ty); }); },
+  getEntriesByType: function (ty) { return this.__e.filter(function (e) { return e.entryType === ty; }); },
+  clearMarks: function (n) { this.__e = this.__e.filter(function (e) { return e.entryType !== 'mark' || (n !== undefined && e.name !== n); }); },
+  clearMeasures: function (n) { this.__e = this.__e.filter(function (e) { return e.entryType !== 'measure' || (n !== undefined && e.name !== n); }); },
+  clearResourceTimings: function () {}, setResourceTimingBufferSize: function () {},
+  toJSON: function () { return { timeOrigin: this.timeOrigin }; }
+};
 var navigator = { userAgent: 'Mozilla/5.0 (Frog OS; x86_64) Girino/0.1', language: 'it', languages: ['it'], platform: 'Frog', onLine: true, cookieEnabled: false };
 var screen = { width: innerWidth, height: innerHeight, availWidth: innerWidth, availHeight: innerHeight, colorDepth: 24 };
 var history = { length: 1, back: function () { __back(); }, forward: function () {}, go: function () {}, pushState: function () {}, replaceState: function () {} };

@@ -895,7 +895,13 @@ parse_for:
 .settarget:
     mov [rbx + JN_A], r8
     call next_token             ; oltre of / in
+    test r14d, r14d             ; for-in: Expression (anche "a, b");
+    jnz .ofrhs                  ; for-of: AssignmentExpression
+    call parse_expression
+    jmp .rhs
+.ofrhs:
     call parse_assign
+.rhs:
     mov [rbx + JN_B], rax
     mov edi, ')'
     call expect

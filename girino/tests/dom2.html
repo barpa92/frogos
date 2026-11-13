@@ -1,0 +1,9 @@
+<!-- Import map: specificatori nudi dei moduli (github.com). run.sh confronta le righe "dom:" con dom2.txt -->
+<script type="importmap">{ "imports": { "lib": "./domlib.js", "pkg/": "./" } }</script>
+<script type="module">
+import doppio, { nome } from "lib";
+import { nome as n2 } from "pkg/domlib.js";
+console.log("dom: mappa " + nome + " " + doppio(21) + " " + n2);
+import("sconosciuto").then(function () { console.log("dom: sconosciuto risolto?!"); },
+  function (e) { console.log("dom: sconosciuto " + e.name); });
+</script>

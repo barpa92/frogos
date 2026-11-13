@@ -49,6 +49,8 @@ c_modsrc: db "__modsrc", 0
 c_modurl: db "__modurl", 0
 modcall: db "__runModule(__modsrc, __modurl);"
 modcall_len equ $ - modcall
+mapcall: db "__addImportMap(__modsrc, __modurl);"
+mapcall_len equ $ - mapcall
 c_type: db "type", 0
 c_style: db "style", 0
 c_id: db "id", 0
@@ -2315,6 +2317,16 @@ run_script_node:
     mov r12d, 1
     jmp .typeok
 .notmod:
+    cmp rdx, 9                  ; importmap: specificatori nudi dei moduli
+    jne .notmap
+    mov rcx, 'importma'
+    cmp [rax], rcx
+    jne .notmap
+    cmp byte [rax + 8], 'p'
+    jne .notmap
+    mov r12d, 2
+    jmp .typeok
+.notmap:
     mov rdi, rax
     call has_js
     test eax, eax
@@ -2356,13 +2368,14 @@ run_script_node:
     pop rbx
     ret
 
-; run_text: rdi = testo, rsi = lunghezza, rdx = URL (C), ecx = 1 se e' un modulo
+; run_text: rdi = testo, rsi = lunghezza, rdx = URL (C), ecx = 1 modulo, 2 import map
 run_text:
     test ecx, ecx
     jnz .mod
     jmp js_run_script
 .mod:
     push rbx
+    push rcx
     mov rbx, rdx
     call str_new
     mov rcx, STR_TAG
@@ -2377,8 +2390,14 @@ run_text:
     mov rsi, rax
     lea rdi, [c_modurl]
     call global_def
+    pop rcx
     lea rdi, [modcall]
     mov esi, modcall_len
+    cmp ecx, 2
+    jne .run
+    lea rdi, [mapcall]
+    mov esi, mapcall_len
+.run:
     pop rbx
     jmp js_run_script
 

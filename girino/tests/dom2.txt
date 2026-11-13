@@ -1,0 +1,2 @@
+dom: mappa domlib 42 domlib
+dom: sconosciuto TypeError

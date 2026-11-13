@@ -28,3 +28,6 @@ for (const t of ['Object.keys(undefined)', 'Object.defineProperty(1, "x", {})', 
   try { new Function(t)(); console.log("nessun errore:", t) } catch (e) { console.log(t, "->", e.name) }
 const big = {}; for (let i = 0; i < 70000; i++) big["k" + i] = i; console.log(Object.keys(big).length, big.k69999);
 console.log(Reflect.ownKeys({ a: 1, b: 2 }), Reflect.has({ c: 1 }, "c"));
+// for-in con un'espressione con la virgola a destra (github.com)
+for (var fk in 0, { x: 1, y: 2 }) console.log("for-in virgola", fk);
+(async function () { const o = { s: { a: 1 } }; for (let t in await 0, o.s) console.log("for-in await", t); })();
