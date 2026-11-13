@@ -275,11 +275,21 @@ __SP.indexOf = function (s, from) {
   from = __clampIdx(from, this.length, 0);
   return __indexOf(this, String(s), from);
 };
-__SP.lastIndexOf = function (s) {
+__SP.lastIndexOf = function (s, from) {
+  // in avanti da un'occorrenza all'altra: lineare (prima: quadratico e senza fromIndex,
+  // 110 s di calcolo su un modulo minificato di github)
+  var str = String(this), f = Number(from), last = -1, p;
   s = String(s);
-  var i;
-  for (i = this.length - s.length; i >= 0; i--) if (__indexOf(this, s, i) === i) return i;
-  return -1;
+  f = from === undefined || f !== f ? str.length : Math.min(Math.max(Math.trunc(f), 0), str.length);
+  if (s.length === 0) return f;
+  var q = 0;
+  while (q <= f) {
+    p = __indexOf(str, s, q);
+    if (p < 0 || p > f) break;
+    if (p <= last) { q++; continue; }   // partenza a meta' di una coppia surrogata: si riprende dopo
+    last = p; q = p + 1;
+  }
+  return last;
 };
 __SP.includes = function (s, from) { return this.indexOf(s, from) >= 0; };
 __SP.startsWith = function (s, pos) {
@@ -363,9 +373,10 @@ __SP.trimEnd = function () {
 };
 __SP.concat = function () { var s = this, i; for (i = 0; i < arguments.length; i++) s += arguments[i]; return s; };
 __SP.repeat = function (n) {
-  var s = '', i;
-  if (n < 0) throw new RangeError('Invalid count value: ' + n);
-  for (i = 0; i < n; i++) s += this;
+  var s = '', p = String(this);
+  n = Math.trunc(Number(n)) || 0;
+  if (n < 0 || n === Infinity) throw new RangeError('Invalid count value: ' + n);
+  while (n > 0) { if (n & 1) s += p; n = Math.floor(n / 2); if (n) p += p; }   // per raddoppi: log2(n) concatenazioni
   return s;
 };
 __SP.padStart = function (n, p) {
@@ -373,7 +384,7 @@ __SP.padStart = function (n, p) {
   p = p === undefined ? ' ' : String(p);
   n = Math.trunc(Number(n)) || 0;
   if (p === '' || n <= s.length) return s;
-  while (fill.length + s.length < n) fill += p;
+  fill = p.repeat(Math.ceil((n - s.length) / p.length));
   return fill.slice(0, n - s.length) + s;
 };
 __SP.padEnd = function (n, p) {
@@ -381,7 +392,7 @@ __SP.padEnd = function (n, p) {
   p = p === undefined ? ' ' : String(p);
   n = Math.trunc(Number(n)) || 0;
   if (p === '' || n <= s.length) return s;
-  while (fill.length + s.length < n) fill += p;
+  fill = p.repeat(Math.ceil((n - s.length) / p.length));
   return s + fill.slice(0, n - s.length);
 };
 __SP.split = function (sep, limit) {
@@ -1794,9 +1805,12 @@ function __splitList(t) {
 }
 function __nl(t) { var n = 0, i = -1; while ((i = t.indexOf("\n", i + 1)) >= 0) n++; return "\n".repeat(n); }
 function __modTransform(S) {
-  var out = '', pos = 0, imports = '', exps = [], mn = 0, ia, ib, k, w, wl, j, q, spec, clause, end, e, nm, inner, d, r, tail;
+  var out = '', pos = 0, imports = '', exps = [], mn = 0, ia = -2, ib = -2, k, w, wl, j, q, spec, clause, end, e, nm, inner, d, r, tail;
   while (true) {
-    ia = S.indexOf("import", pos); ib = S.indexOf("export", pos);
+    // si cerca di nuovo solo la parola gia' superata (prima: due ricerche fino in fondo a ogni giro,
+    // quadratico sui moduli minificati da centinaia di KB: github 110 s di calcolo)
+    if (ia !== -1 && ia < pos) ia = S.indexOf("import", pos);
+    if (ib !== -1 && ib < pos) ib = S.indexOf("export", pos);
     if (ia < 0 && ib < 0) break;
     if (ib < 0 || (ia >= 0 && ia < ib)) { k = ia; w = "import"; } else { k = ib; w = "export"; }
     wl = k + 6;

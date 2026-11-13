@@ -158,3 +158,12 @@ console.log(typeof G, sloppy(), strict(), K.s(), (0, new K().m)(), sloppy.call(n
 var S = (function () { "use strict"; return function () { return this; }; })();
 console.log(S(), [1].map(function () { return typeof this; })[0]);
 })();
+// lastIndexOf con fromIndex (prima ignorato) e in tempo lineare
+(function () {
+  const s = "abcabcabc", big = "x".repeat(300000) + "\n" + "y".repeat(300000);
+  console.log(s.lastIndexOf("abc"), s.lastIndexOf("abc", 5), s.lastIndexOf("abc", 2), s.lastIndexOf("abc", -3), s.lastIndexOf("c", NaN),
+    s.lastIndexOf("", 4), s.lastIndexOf("", 99), s.lastIndexOf("z"), "".lastIndexOf(""), s.lastIndexOf("abc", 6), "àèì".lastIndexOf("è"));
+  let n = 0; for (let k = 0; k < 50; k++) n += big.lastIndexOf("\n", 400000) + big.lastIndexOf("z");
+  console.log(n);
+})();
+console.log("ab".repeat(0), "ab".repeat(1), "ab".repeat(5), "ab".repeat(2.7), "x".repeat(NaN), "".repeat(9), "5".padStart(3, "0"), "abc".padEnd(8, "xy"), "a".padStart(6, "123"), "x".repeat(1000000).length); try { "a".repeat(-1) } catch (e) { console.log(e.name) } try { "a".repeat(Infinity) } catch (e) { console.log(e.name) }
