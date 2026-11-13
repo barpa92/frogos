@@ -252,7 +252,7 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
 
     girino [URL|file]          apre la finestra (about:home, file, http://)
     girino --js FILE           esegue uno script con il solo motore JavaScript
-    girino --run PAGINA [L]    esegue la pagina senza finestra e stampa l'impaginazione
+    girino --run PAGINA [L]    esegue la pagina (file o URL) senza finestra e stampa l'impaginazione
 
 - **HTML**: parser tollerante, ~90 tag, attributi, entita'.
 - **CSS**: selettori (tag, id, classe, discendente, figlio...), colori, margini, bordi, display, larghezze.
@@ -261,10 +261,15 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
 - **JavaScript**: interprete ad albero con valori NaN-boxed, stringhe internalizzate, chiusure,
   let/const, destrutturazione, arrow, spread/rest, template, try/catch, for-of/in, eccezioni.
   Solo poche primitive sono native; il resto della libreria standard (`girino/prelude.js`)
-  e' JavaScript interpretato da Girino stesso.
+  e' JavaScript interpretato da Girino stesso. Codice strict e non strict (this globale nelle
+  chiamate semplici), moduli ES con import map, Date completo (ora locale = UTC), Intl e toLocale*
+  (en, it, de, fr, es), URL/URLSearchParams, btoa/atob, crypto.getRandomValues/randomUUID,
+  structuredClone, Object.getOwnPropertyDescriptor(s). Mancano Proxy, eval, BigInt, array tipizzati.
 - **DOM**: getElementById, querySelector(All) con selettori completi, createElement, appendChild,
-  innerHTML, textContent, attributi, classList, style, eventi (bubbling, preventDefault),
-  setTimeout/setInterval, location, history. Ogni modifica reimpagina la pagina.
+  innerHTML, textContent, attributi, classList (DOMTokenList), dataset, style, eventi (bubbling,
+  preventDefault, createEvent), setTimeout/setInterval, location, history, document.currentScript,
+  window.x per le variabili globali, matchMedia, performance.mark/measure/timing,
+  Intersection/Mutation/ResizeObserver (il primo dice sempre "visibile"). Ogni modifica reimpagina la pagina.
 - **Rete**: HTTP/1.1 con DNS, redirect e chunked; **HTTPS** con TLS 1.3 scritto in assembly
   (X25519; cifrari ChaCha20-Poly1305, AES-128-GCM/SHA-256 e AES-256-GCM/SHA-384; HMAC/HKDF con SHA-256 o SHA-384: `sha256.asm`, `sha512.asm`, `x25519.asm`, `chacha.asm`, `gcm.asm`, `tls.asm`).
   Le primitive sono confrontate con hashlib/cryptography e il TLS con `openssl s_server`
