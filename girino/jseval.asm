@@ -829,8 +829,21 @@ call_function:
     mov r15, rax
     mov qword [r15 + SC_KIND], 1
     test dword [rbx + JN_FLAGS], JF_ARROW
-    jz .this
+    jz .sloppy
     mov rbp, [r12 + O_Y]
+    jmp .this
+.sloppy:                        ; non strict: f() ha this = l'oggetto globale
+    test dword [rbx + JN_FLAGS], JF_STRICT
+    jnz .this
+    mov rax, V_UNDEF
+    cmp rbp, rax
+    je .glob
+    mov rax, V_NULL
+    cmp rbp, rax
+    jne .this
+.glob:
+    mov rbp, OBJ_TAG
+    or rbp, [global_obj]
 .this:
     mov [r15 + SC_THIS], rbp
     ; il nome della funzione, visibile dentro di lei

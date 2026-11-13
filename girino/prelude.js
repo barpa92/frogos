@@ -1924,7 +1924,7 @@ function __resolveSpec(base, spec) {
 function __evalModule(text, url) {
   var exports = {}, code = __modTransform(text), a = text.indexOf("await ") >= 0 ? "async " : "", fn, res;
   __modules[url] = { exports: exports };
-  __runScript("var __modfn = " + a + "function (__exports, __import, __meta) {" + code + "\n};");
+  __runScript("var __modfn = " + a + "function (__exports, __import, __meta) {\"use strict\";" + code + "\n};");   // i moduli sono strict
   fn = __modfn;
   res = fn(exports, function (spec) { return __loadModule(__resolveSpec(url, spec)); }, { url: url });
   return exports;

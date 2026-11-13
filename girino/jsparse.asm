@@ -87,6 +87,7 @@ catch_name:     resq 1
 func_count:     resq 1
 uses_args:      resq 1
 in_gen:         resq 1
+in_strict:      resq 1          ; dentro codice strict ("use strict", classi)
 in_async:       resq 1
 pending_async:  resq 1
 pending_gen:    resq 1
@@ -181,13 +182,31 @@ consume_semi:
 ; ============================================================================
 ; js_parse_program: rdi = testo, rsi = byte -> rax = nodo S_BLOCK con le istruzioni (a)
 ; e le variabili dichiarate con var (d)
+; use_strict: il token corrente e' la stringa "use strict"? (una direttiva) -> se si', in_strict = 1
+use_strict:
+    cmp dword [tok_type], TK_STR
+    jne .r
+    mov rax, [tok_val]
+    cmp dword [rax + JS_LEN], 10
+    jne .r
+    mov rcx, 'use stri'
+    cmp [rax + JS_DATA], rcx
+    jne .r
+    cmp word [rax + JS_DATA + 8], 'ct'
+    jne .r
+    mov qword [in_strict], 1
+.r:
+    ret
+
 js_parse_program:
     push rbx
     push r12
     mov qword [var_list], 0
     mov qword [decl_count], 0
     mov qword [func_count], 0
+    mov qword [in_strict], 0
     call lex_set
+    call use_strict
     mov edi, S_BLOCK
     call node_new
     mov rbx, rax
@@ -1181,6 +1200,7 @@ parse_func_body:
     mov qword [rbx + JN_D], 0
     push r12
     push r13
+    push qword [in_strict]
     push qword [in_gen]
     push qword [in_async]
     mov rax, [pending_async]
@@ -1203,6 +1223,11 @@ parse_func_body:
     mov qword [uses_args], 0
     mov edi, '{'
     call expect
+    call use_strict             ; "use strict" in testa al corpo
+    cmp qword [in_strict], 0
+    je .sl
+    or dword [rbx + JN_FLAGS], JF_STRICT
+.sl:
     xor esi, esi
     call parse_list
     mov [rbx + JN_B], rax
@@ -1218,6 +1243,7 @@ parse_func_body:
     mov [uses_args], r13
     pop qword [in_async]
     pop qword [in_gen]
+    pop qword [in_strict]
     pop r13
     pop r12
     pop rdi
@@ -2231,6 +2257,12 @@ parse_class_stmt:
 ;   OP = 0 metodo / 1 get / 2 set / 3 campo, FLAGS bit0 = chiave calcolata, bit1 = static),
 ;   c = costruttore (E_FUNC)
 parse_class:
+    push qword [in_strict]      ; il corpo di una classe e' sempre strict
+    mov qword [in_strict], 1
+    call .cls
+    pop qword [in_strict]
+    ret
+.cls:
     push rbx
     push r12
     push r13

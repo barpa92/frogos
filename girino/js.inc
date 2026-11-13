@@ -73,6 +73,7 @@ JF_CONST    equ 16
 JF_LET      equ 32
 JF_GEN      equ 64              ; function* (anche async: e' un generatore pilotato da una Promise)
 JF_ASYNC    equ 128
+JF_STRICT   equ 256             ; codice strict: this resta undefined nelle chiamate semplici
 
 ; tipi di nodo: espressioni
 E_NUM       equ 1

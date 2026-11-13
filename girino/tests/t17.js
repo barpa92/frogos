@@ -147,3 +147,14 @@ for (const l of L) console.log(l, "|", d.toLocaleDateString(l), "|", d.toLocaleT
   new Intl.NumberFormat(l, { style: "percent" }).format(0.256), "|", (0.5).toLocaleString(l, { minimumFractionDigits: 2 }));
 console.log(new Intl.PluralRules("en-US").select(1), new Intl.PluralRules("it").select(2), new Intl.RelativeTimeFormat("en", { numeric: "auto" }).format(-1, "day"), new Intl.RelativeTimeFormat("it").format(3, "hour"), new Intl.DateTimeFormat().resolvedOptions().timeZone);
 })();
+(function () {
+// non strict: this delle chiamate semplici = oggetto globale (Modernizr, librerie UMD); strict: undefined
+var G = (function () { return this; })();
+function sloppy() { return this === G; }
+function strict() { "use strict"; return this; }
+class K { m() { return this; } static s() { return (function () { return this; })(); } }
+var lib = (function (root) { return typeof root; })(this === undefined ? G : this);
+console.log(typeof G, sloppy(), strict(), K.s(), (0, new K().m)(), sloppy.call(null), lib);
+var S = (function () { "use strict"; return function () { return this; }; })();
+console.log(S(), [1].map(function () { return typeof this; })[0]);
+})();
