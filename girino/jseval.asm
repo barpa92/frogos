@@ -41,7 +41,10 @@ c_syntaxerror: db "SyntaxError", 0
 c_rangeerror: db "RangeError", 0
 c_error:    db "Error", 0
 m_readprops: db "Cannot read properties of ", 0
+m_setprops: db "Cannot set properties of ", 0
+m_setting:  db " (setting '", 0
 m_reading:  db " (reading '", 0
+m_instproto: db "Function has non-object prototype in instanceof check", 0
 m_close:    db "')", 0
 m_undefined: db "undefined", 0
 m_null:     db "null", 0
@@ -65,7 +68,7 @@ global js_stack_top, stack_saved, cur_gen, gen_reg, scope_free, js_throw, throw_
 global make_error, scope_new, scope_define, get_var, set_var, call_function, run_protected
 global eval, exec, exec_list, report_exception
 global to_str_hook_native, make_closure, lookup_this, iterate_to_array, has_property, to_int32
-global scope_find_local
+global scope_find_local, fn_prototype_get, throw_type_set
 global collect_keys, parse_index, fmod_d, copy_props, js_run_script, js_call_safe, js_page_init, instance_of, throw_not_function_str, pow_d, fn_prototype, binop_apply, new_flag, scope_find, get_var_soft
 
 ; ============================================================================
@@ -276,6 +279,22 @@ put_dec:
     ret
 
 ; throw_type_key: rdi = chiave (stringa), il valore letto era undefined/null (rdx non serve)
+; throw_type_set: come throw_type_key, per una scrittura ("Cannot set properties of ...")
+throw_type_set:
+    push rbx
+    mov rbx, rdi
+    lea rdi, [msgbuf]
+    lea rsi, [m_setprops]
+    call copy_c
+    lea rsi, [m_undefined]
+    mov rax, V_NULL
+    cmp rdx, rax
+    jne .cp
+    lea rsi, [m_null]
+.cp:
+    call copy_c
+    lea rsi, [m_setting]
+    jmp throw_type_key.key
 throw_type_key:
     push rbx
     mov rbx, rdi
@@ -290,6 +309,7 @@ throw_type_key:
 .cp:
     call copy_c
     lea rsi, [m_reading]
+.key:
     call copy_c
     mov rcx, [rbx + JS_LEN]
     mov ecx, [rbx + JS_LEN]
@@ -1841,7 +1861,24 @@ lassign_skip:
 ;  Oggetti e prototipi
 ; ============================================================================
 ; fn_prototype: rdi = funzione (puntatore) -> rax = prototipo (puntatore), lo crea se manca
+; fn_prototype: rdi = funzione -> rax = il suo prototype (puntatore). Se e' stato
+; messo un valore che non e' un oggetto (F.prototype = undefined), Object.prototype,
+; come fa new; fn_prototype_get da' invece il valore com'e'.
 fn_prototype:
+    call fn_prototype_get
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .obj
+    mov rcx, PTR_MASK
+    and rax, rcx
+    ret
+.obj:
+    mov rax, [proto_object]
+    ret
+
+; fn_prototype_get: rdi = funzione -> rax = valore di F.prototype (creato al primo uso)
+fn_prototype_get:
     push rbx
     mov rbx, rdi
     mov rsi, [k_prototype]
@@ -1849,8 +1886,6 @@ fn_prototype:
     test rax, rax
     jz .mk
     mov rax, [rax + 8]
-    mov rcx, PTR_MASK
-    and rax, rcx
     pop rbx
     ret
 .mk:
@@ -1868,6 +1903,8 @@ fn_prototype:
     mov rsi, [k_prototype]
     call obj_put
     pop rax
+    mov rcx, OBJ_TAG
+    or rax, rcx
     pop rbx
     ret
 
@@ -1893,8 +1930,13 @@ instance_of:
     cmp eax, 0xFFFB
     jne .no
     mov rdi, r12
-    call fn_prototype
+    call fn_prototype_get
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .badproto
     mov rcx, PTR_MASK
+    and rax, rcx
     and rbx, rcx
     mov rbx, [rbx + O_PROTO]
 .l:
@@ -1915,6 +1957,9 @@ instance_of:
     ret
 .bad:
     lea rdi, [m_instof]
+    call throw_type
+.badproto:
+    lea rdi, [m_instproto]
     call throw_type
 
 ; parse_index: rdi = stringa -> rax = indice, o -1
@@ -3259,10 +3304,7 @@ super_proto:
     jne .u
     mov rdi, PTR_MASK
     and rdi, rax
-    call fn_prototype
-    mov rcx, OBJ_TAG
-    or rax, rcx
-    ret
+    jmp fn_prototype_get
 .u:
     mov rax, V_UNDEF
     ret

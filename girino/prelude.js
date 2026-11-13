@@ -40,7 +40,7 @@ Object.fromEntries = function (a) { var o = {}, i; for (i = 0; i < a.length; i++
 Object.defineProperty = function (o, k, d) {
   if (d.get) __defacc(o, k, d.get, 1);
   if (d.set) __defacc(o, k, d.set, 2);
-  if (!d.get && !d.set) o[k] = d.value;
+  if (!d.get && !d.set && ('value' in d || !__hasOwn(o, k))) o[k] = d.value;   // {writable:false} da solo non cancella il valore
   return o;
 };
 Object.getOwnPropertyDescriptor = function (o, k) {

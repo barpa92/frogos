@@ -39,3 +39,14 @@ var t1 = el.toggleAttribute('hidden'), t2 = el.hasAttribute('hidden'), t3 = el.t
 console.log('dom: api ' + [self === window, el instanceof HTMLElement, el instanceof Node, Node.ELEMENT_NODE,
   t1, t2, t3, t4, got, new Image(3, 4).tagName, new Image(3, 4).getAttribute('width'), typeof customElements.define].join(' '));
 </script>
+<div id=dsx data-foo-bar="1" data-x="a" class="a b"></div>
+<script>
+var dx = document.getElementById('dsx'), ds = dx.dataset;
+var r1 = [ds.fooBar, ds.x, Object.keys(ds).join('+')];
+ds.x = 'b'; r1.push(dx.getAttribute('data-x'));
+dx.dataset.nuova = 5; r1.push(dx.dataset.nuova, dx.getAttribute('data-nuova'));
+dx.removeAttribute('data-foo-bar'); r1.push(dx.dataset.fooBar);
+var cl = dx.classList; cl.add('c', 'a'); cl.remove('b'); var rp = cl.replace('c', 'd');
+r1.push(cl.length, cl.value, rp, cl.contains('d'), [...cl].join('/'), cl instanceof DOMTokenList, cl.toggle('e', false), cl.item(5));
+console.log('dom: dataset ' + r1.join(' '));
+</script>

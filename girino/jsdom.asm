@@ -1139,6 +1139,7 @@ js_with_self:                   ; rdi = nodo, rsi = nome globale
 JSCALL g_innerhtml, "__innerHTML"
 JSCALL g_outerhtml, "__outerHTML"
 JSCALL g_classlist, "__classList"
+JSCALL g_dataset, "__dataset"
 
 g_offw:
     mov eax, [rdi + N_W]
@@ -2576,6 +2577,7 @@ getter_tab:
     G "childNodes", g_childnodes
     G "style", g_style
     G "classList", g_classlist
+    G "dataset", g_dataset
     G "href", g_href
     G "src", g_src
     G "value", g_value

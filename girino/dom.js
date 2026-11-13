@@ -228,29 +228,69 @@ function __innerHTML(el) {
   while (n) { s += __outerHTML(n); n = n.nextSibling; }
   return s;
 }
-function __classList(el) {
-  return {
-    add: function () {
-      var l = __words(el.className), i;
-      for (i = 0; i < arguments.length; i++) if (l.indexOf(arguments[i]) < 0) l.push(arguments[i]);
-      el.className = l.join(' ');
-    },
-    remove: function () {
-      var l = __words(el.className), i, k;
-      for (i = 0; i < arguments.length; i++) { k = l.indexOf(arguments[i]); if (k >= 0) l.splice(k, 1); }
-      el.className = l.join(' ');
-    },
-    toggle: function (c, force) {
-      var l = __words(el.className), k = l.indexOf(c), on = force === undefined ? k < 0 : !!force;
-      if (on && k < 0) l.push(c);
-      if (!on && k >= 0) l.splice(k, 1);
-      el.className = l.join(' ');
-      return on;
-    },
-    contains: function (c) { return __words(el.className).indexOf(c) >= 0; },
-    item: function (i) { return __words(el.className)[i]; },
-    toString: function () { return el.className; }
-  };
+// classList: un DOMTokenList legato all'elemento (className resta la verita')
+function DOMTokenList() { throw new TypeError("Illegal constructor"); }
+DOMTokenList.prototype = {
+  add: function () {
+    var l = __words(this.__el.className), i;
+    for (i = 0; i < arguments.length; i++) if (l.indexOf(String(arguments[i])) < 0) l.push(String(arguments[i]));
+    this.__el.className = l.join(' ');
+  },
+  remove: function () {
+    var l = __words(this.__el.className), i, k;
+    for (i = 0; i < arguments.length; i++) while ((k = l.indexOf(String(arguments[i]))) >= 0) l.splice(k, 1);
+    this.__el.className = l.join(' ');
+  },
+  toggle: function (c, force) {
+    var l = __words(this.__el.className), k = l.indexOf(String(c)), on = force === undefined ? k < 0 : !!force;
+    if (on && k < 0) l.push(String(c));
+    if (!on && k >= 0) l.splice(k, 1);
+    this.__el.className = l.join(' ');
+    return on;
+  },
+  replace: function (a, b) {
+    var l = __words(this.__el.className), k = l.indexOf(String(a));
+    if (k < 0) return false;
+    if (l.indexOf(String(b)) >= 0) l.splice(k, 1); else l[k] = String(b);
+    this.__el.className = l.join(' ');
+    return true;
+  },
+  contains: function (c) { return __words(this.__el.className).indexOf(String(c)) >= 0; },
+  item: function (i) { var l = __words(this.__el.className); return i < l.length ? l[i] : null; },
+  supports: function () { return true; },
+  forEach: function (f, t) { var l = __words(this.__el.className), i; for (i = 0; i < l.length; i++) f.call(t, l[i], i, this); },
+  keys: function () { return __words(this.__el.className).keys(); },
+  values: function () { return __words(this.__el.className)[Symbol.iterator](); },
+  entries: function () { return __words(this.__el.className).entries(); },
+  toString: function () { return this.__el.className; }
+};
+DOMTokenList.prototype[Symbol.iterator] = DOMTokenList.prototype.values;
+Object.defineProperty(DOMTokenList.prototype, 'length', { get: function () { return __words(this.__el.className).length; } });
+Object.defineProperty(DOMTokenList.prototype, 'value', { get: function () { return this.__el.className; }, set: function (v) { this.__el.className = String(v); } });
+function __classList(el) { var o = Object.create(DOMTokenList.prototype); o.__el = el; return o; }
+
+// dataset: un oggetto per elemento; gli attributi data-* diventano accessori (lettura e scrittura vanno
+// sull'attributo). Senza Proxy una chiave nuova (el.dataset.nuova = v) diventa attributo al prossimo accesso.
+function __dataset(el) {
+  var d = el.__ds, a = el.__attrs(), have = {}, k, i, r;
+  function camel(n) { return n.replace(/-([a-z])/g, function (m, c) { return c.toUpperCase(); }); }
+  function kebab(n) { return n.replace(/[A-Z]/g, function (c) { return '-' + c.toLowerCase(); }); }
+  function acc(name) {
+    return { get: function () { return el.getAttribute(name); }, set: function (v) { el.setAttribute(name, String(v)); },
+             enumerable: true, configurable: true };
+  }
+  if (!d) { d = {}; el.__ds = d; }
+  for (k of Object.keys(d)) {
+    r = __getacc(d, k);
+    if (r && r.length === 1) { delete d[k]; el.setAttribute('data-' + kebab(k), String(r[0])); a = el.__attrs(); }
+  }
+  for (i = 0; i < a.length; i += 2) if (a[i].slice(0, 5) === 'data-') {
+    k = camel(a[i].slice(5)); have[k] = 1;
+    r = __getacc(d, k);
+    if (!r || r.length !== 2) Object.defineProperty(d, k, acc(a[i]));
+  }
+  for (k of Object.keys(d)) if (!have[k]) delete d[k];
+  return d;
 }
 
 // ---- eventi ------------------------------------------------------------------------------------------------

@@ -9,7 +9,7 @@ bits 64
 %include "g.inc"
 %include "js.inc"
 
-extern fn_prototype
+extern fn_prototype, fn_prototype_get, throw_type_set
 extern global_scope, scope_find_local
 extern u16_len, str_slice_u, concat_needs_merge, concat_merge, galloc_str, galloc, palloc, call_function, throw_type, throw_type_key, to_str_hook_native
 
@@ -814,10 +814,7 @@ get_member:
     jne .nf
     cmp rsi, [k_prototype]
     jne .nf
-    call fn_prototype           ; il prototipo di una funzione nasce al primo uso
-    mov rcx, OBJ_TAG
-    or rax, rcx
-    ret
+    jmp fn_prototype_get        ; il prototipo di una funzione nasce al primo uso
 .nf:
     cmp eax, C_ELEMENT
     jb .plain
@@ -1005,7 +1002,17 @@ set_member:
     pop rsi
     pop rdi
     jmp obj_put
-.nobj:
+.nobj:                          ; numeri, stringhe...: niente; undefined e null: TypeError
+    mov rax, V_UNDEF
+    cmp rdi, rax
+    je .nothrow
+    mov rax, V_NULL
+    cmp rdi, rax
+    jne .ret
+.nothrow:
+    mov rdx, rdi
+    mov rdi, rsi
+    jmp throw_type_set
 .ret:
     ret
 

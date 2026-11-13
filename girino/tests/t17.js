@@ -86,3 +86,17 @@ riga2 ${ `
 annidata` }`;
 console.log(n.split("\n").length);
 })();
+// F.prototype non oggetto (mozilla.org: crash); scrittura su undefined/null: TypeError
+(function () {
+function F(){}; F.prototype = undefined; console.log(F.prototype); try { F.prototype.x = 1 } catch (e) { console.log(e.message) }; var o = new F(); console.log(Object.getPrototypeOf(o) === Object.prototype, o instanceof Object); F.prototype = 5; console.log(F.prototype); try { console.log({} instanceof F) } catch (e) { console.log(e.name) }
+var u; try { u.x = 1 } catch (e) { console.log(e.message) }
+try { null["k"] = 1 } catch (e) { console.log(e.message) }
+var n = 5; n.x = 1; "s".y = 2; console.log("ok")
+})();
+// defineProperty senza value non cancella il valore (Babel _inherits: mozilla.org)
+(function () {
+  function F() {} F.prototype = { m: 1 };
+  Object.defineProperty(F, "prototype", { writable: false });
+  const o = { a: 1 }; Object.defineProperty(o, "a", { enumerable: true }); Object.defineProperty(o, "b", {});
+  console.log(F.prototype.m, o.a, "b" in o, o.b);
+})();
