@@ -1276,12 +1276,77 @@ cs_kw:      resq 1
 self_kw:    resq 1
 def_ctor_base:    resq 1
 def_ctor_derived: resq 1
+wd_start:   resq 1              ; ms (monotono) all'ingresso dello script corrente
+wd_count:   resd 2              ; giri di ciclo prima del prossimo controllo
 
 section .text
+; ---- cane da guardia: uno script che non finisce (while (true) {}) bloccava Girino per sempre ----
+WD_EVERY    equ 65536           ; giri di ciclo tra due letture dell'orologio
+WD_LIMIT    equ 20000           ; ms per uno script, un timer o un evento (TCG compreso)
+%macro WATCHDOG 0
+    dec dword [wd_count]
+    jnz %%ok
+    call wd_check
+%%ok:
+%endmacro
+now_ms:                         ; -> rax = millisecondi dell'orologio monotono
+    sub rsp, 24
+    mov edi, 1                  ; CLOCK_MONOTONIC
+    mov rsi, rsp
+    SYS 228
+    mov rax, [rsp]
+    imul rax, rax, 1000
+    mov rcx, [rsp + 8]
+    push rax
+    mov rax, rcx
+    xor edx, edx
+    mov ecx, 1000000
+    div rcx
+    pop rcx
+    add rax, rcx
+    add rsp, 24
+    ret
+wd_check:
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    mov dword [wd_count], WD_EVERY
+    call now_ms
+    sub rax, [wd_start]
+    cmp rax, WD_LIMIT
+    ja .stop
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    ret
+.stop:
+    mov dword [wd_count], 1     ; se viene preso da un catch, si riferma subito
+    lea rdi, [c_error]
+    lea rsi, [m_wd]
+    jmp throw_error_msg
+m_wd:       db "Script interrotto: gira da piu' di 20 secondi", 0
+
 ; ---- esecuzione sulla pila grande -----------------------------------------------
 on_stack:                       ; rdi = funzione senza argomenti
     cmp qword [stack_saved], 0
     jne .direct
+    push rdi
+    call now_ms                 ; il cane da guardia conta da qui
+    mov [wd_start], rax
+    mov dword [wd_count], WD_EVERY
+    pop rdi
     mov [stack_saved], rsp
     mov rsp, [js_stack_top]
     call rdi
@@ -4435,6 +4500,7 @@ ex_if:
 
 ex_while:
 .l:
+    WATCHDOG
     mov rdi, [rbx + JN_A]
     mov rsi, r12
     call eval
@@ -4450,6 +4516,7 @@ ex_while:
 
 ex_dowhile:
 .l:
+    WATCHDOG
     mov rdi, [rbx + JN_B]
     mov rsi, r12
     call exec
@@ -4478,6 +4545,7 @@ ex_for:
     mov rsi, r13
     call exec
 .l:
+    WATCHDOG
     mov rdi, [rbx + JN_B]
     test rdi, rdi
     jz .body
@@ -4551,6 +4619,7 @@ ex_forin:
 .go:
     xor ebp, ebp
 .l:
+    WATCHDOG
     test rbp, rbp
     js .iter
     cmp ebp, [r13 + O_LENGTH]
@@ -4562,6 +4631,7 @@ ex_forin:
     inc ebp
     jmp .have
 .iter:
+    WATCHDOG
     mov rdi, r13
     call iter_step
     test edx, edx

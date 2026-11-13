@@ -74,6 +74,11 @@ s_class:    db "class", 0
 
 MAXDEPTH    equ 512             ; profondita' massima dell'albero
 
+section .rodata
+s_html:     db "html"
+s_head:     db "head"
+s_body:     db "body"
+
 section .text
 global html_parse, node_new, node_append, node_remove, get_attr, set_attr, tag_lookup, entity_decode
 global text_node_new
@@ -467,10 +472,199 @@ in_list:
 .ret:
     ret
 
+; ============================================================================
+; html_fix: rdi = documento. Come il parser dei browser: c'e' sempre <html> con <head> e <body>
+; (prima, senza <body> nel sorgente, document.body era null e il body non aveva il suo margine).
+; ============================================================================
+html_fix:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    mov esi, T_HTML
+    call hf_child
+    mov r12, rax                ; <html>
+    test r12, r12
+    jnz .haveh
+    mov esi, T_HTML
+    lea rdi, [s_html]
+    mov edx, 4
+    call hf_elem
+    mov r12, rax
+    mov rdi, rbx                ; tutti i figli del documento dentro <html>
+    mov rsi, r12
+    call hf_moveall
+    mov rdi, rbx
+    mov rsi, r12
+    call node_append
+.haveh:
+    mov rdi, r12
+    mov esi, T_BODY
+    call hf_child
+    test rax, rax
+    jnz .out                    ; il body c'e' gia'
+    mov rdi, r12
+    mov esi, T_HEAD
+    call hf_child
+    mov r13, rax                ; <head>
+    test r13, r13
+    jnz .havehead
+    mov esi, T_HEAD
+    lea rdi, [s_head]
+    mov edx, 4
+    call hf_elem
+    mov r13, rax
+    mov [r13 + N_PARENT], r12   ; in testa a <html>
+    mov rax, [r12 + N_FIRST]
+    mov [r13 + N_NEXT], rax
+    mov [r12 + N_FIRST], r13
+    test rax, rax
+    jz .nolast
+    mov [rax + N_PREV], r13
+    jmp .havehead
+.nolast:
+    mov [r12 + N_LAST], r13
+.havehead:
+    mov esi, T_BODY
+    lea rdi, [s_body]
+    mov edx, 4
+    call hf_elem
+    mov r14, rax                ; <body>
+    xor ebp, ebp                ; 1 = e' cominciato il contenuto
+    mov r15, [r12 + N_FIRST]
+.l:
+    test r15, r15
+    jz .fine
+    mov rbx, r15
+    mov r15, [r15 + N_NEXT]
+    cmp rbx, r13
+    je .l
+    test ebp, ebp
+    jnz .tobody
+    cmp dword [rbx + N_TYPE], NT_TEXT
+    je .txt
+    cmp dword [rbx + N_TYPE], NT_ELEMENT
+    jne .l
+    mov eax, [rbx + N_TAG]
+    cmp eax, T_TITLE
+    je .tohead
+    cmp eax, T_META
+    je .tohead
+    cmp eax, T_LINK
+    je .tohead
+    cmp eax, T_STYLE
+    je .tohead
+    cmp eax, T_SCRIPT
+    je .tohead
+    cmp eax, T_NOSCRIPT
+    je .tohead
+    jmp .tobody
+.txt:                           ; spazi prima del contenuto: restano dove sono
+    mov rsi, [rbx + N_TEXT]
+    mov rcx, [rbx + N_TLEN]
+.ws:
+    test rcx, rcx
+    jz .l
+    cmp byte [rsi], ' '
+    ja .tobody
+    inc rsi
+    dec rcx
+    jmp .ws
+.tohead:
+    mov rdi, rbx
+    call node_remove
+    mov rdi, r13
+    mov rsi, rbx
+    call node_append
+    jmp .l
+.tobody:
+    mov ebp, 1
+    mov rdi, rbx
+    call node_remove
+    mov rdi, r14
+    mov rsi, rbx
+    call node_append
+    jmp .l
+.fine:
+    mov rdi, r12
+    mov rsi, r14
+    call node_append
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; hf_child: rdi = nodo, esi = tag -> rax = primo figlio elemento con quel tag (0 se manca)
+hf_child:
+    mov rax, [rdi + N_FIRST]
+.l:
+    test rax, rax
+    jz .r
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    jne .n
+    cmp [rax + N_TAG], esi
+    je .r
+.n:
+    mov rax, [rax + N_NEXT]
+    jmp .l
+.r:
+    ret
+
+; hf_elem: esi = tag, rdi = nome, edx = lunghezza -> rax = elemento nuovo
+hf_elem:
+    push rdi
+    push rdx
+    mov edi, NT_ELEMENT
+    call node_new
+    pop rdx
+    pop rdi
+    mov [rax + N_TEXT], rdi
+    mov [rax + N_TLEN], rdx
+    ret
+
+; hf_moveall: rdi = da, rsi = a: sposta tutti i figli
+hf_moveall:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov r13, rsi
+.l:
+    mov rbx, [r12 + N_FIRST]
+    test rbx, rbx
+    jz .r
+    mov rdi, rbx
+    call node_remove
+    mov rdi, r13
+    mov rsi, rbx
+    call node_append
+    jmp .l
+.r:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 ; html_parse: rsi = sorgente (modificabile), rdx = lunghezza, rdi = nodo in cui
 ; mettere i figli (0 = un documento nuovo) -> rax = quel nodo
 ; r12 = cursore, r13 = fine, r14 = elemento aperto, r15 = radice
 html_parse:
+    test rdi, rdi               ; un documento nuovo: poi html/head/body impliciti
+    jnz html_parse_raw
+    call html_parse_raw
+    push rax
+    mov rdi, rax
+    call html_fix
+    pop rax
+    ret
+html_parse_raw:
     push rbx
     push rbp
     push r12
