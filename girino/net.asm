@@ -29,7 +29,7 @@ err_tail:
     db "</p></body></html>", 0
 
 section .text
-global fetch, url_resolve, copy_cstr, err_page, err_tail, err_mid
+global fetch, url_resolve, copy_cstr, err_page, err_tail, err_mid, has_scheme
 
 ; copy_cstr: rdi = dest, rsi = sorgente -> rdi dopo il terminatore scritto (0 incluso, rdi punta al 0)
 copy_cstr:

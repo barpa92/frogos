@@ -36,7 +36,7 @@ s_text:     db "#text ", 0
 
 section .text
 extern img_decode, ui_shot, font_load, x509_set_ca, tls_insecure
-extern net_msg, fetch, cur_url, copy_cstr
+extern net_msg, fetch, cur_url, copy_cstr, has_scheme, final_url
 global _start
 extern os_stack_top
 _start:
@@ -193,6 +193,28 @@ _start:
     mov edi, 1
     SYS 60
 .mode2:
+    mov rdi, [r13 + 16]         ; un indirizzo (https://...) si scarica,
+    call cstr_len               ; cosi' script e fogli relativi lo seguono
+    mov rcx, rax
+    mov rsi, [r13 + 16]
+    call has_scheme
+    test eax, eax
+    jz .file
+    mov rdi, [r13 + 16]
+    call fetch
+    test rax, rax
+    jz .getfail
+    push rax
+    lea rdi, [cur_url]
+    mov rsi, [final_url]        ; dopo i reindirizzamenti
+    test rsi, rsi
+    jnz .cpurl
+    mov rsi, [r13 + 16]
+.cpurl:
+    call copy_cstr
+    pop rax
+    jmp .parse2
+.file:
     mov rdi, [r13 + 16]
     call read_file
     test rax, rax
@@ -202,6 +224,7 @@ _start:
     mov rsi, [r13 + 16]
     call copy_cstr
     pop rax
+.parse2:
     mov rsi, rax
     xor edi, edi
     call html_parse

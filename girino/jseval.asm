@@ -17,6 +17,7 @@ extern get_index, set_index, to_string, to_number, to_bool, js_typeof, strict_eq
 extern js_cmp, js_add, num_to_str, key_from_value, obj_delete, native_new, arr_get, num_is_int
 extern global_obj, proto_object, proto_function, proto_array, proto_string, proto_error
 extern k_length, k_prototype, k_constructor, k_name, k_message, str_undefined, str_empty, k_next, k_done, k_value, sym_iterator
+extern lx_beg, lx_end, tok_start
 extern js_parse_program, js_parse_init, kw, lx_line, js_val_init, str_eq_js
 extern console_write, hook_get, page_ptr
 
@@ -55,6 +56,8 @@ m_inop:     db "Cannot use 'in' operator on a non-object", 0
 m_uncaught: db "Uncaught ", 0
 m_atline:   db " (riga ", 0
 m_paren:    db ")", 0
+m_near:     db ", vicino a: ", 0
+m_near2:    db ")", 0
 c_this:     db "this", 0
 
 section .text
@@ -201,7 +204,33 @@ throw_syntax:
     call copy_c
     mov rax, [lx_line]
     call put_dec
-    lea rsi, [m_paren]
+    lea rsi, [m_near]           ; il testo intorno: con il codice minificato
+    call copy_c                 ; la riga sola non basta
+    mov rsi, [tok_start]
+    sub rsi, 40
+    cmp rsi, [lx_beg]
+    jae .s1
+    mov rsi, [lx_beg]
+.s1:
+    mov rcx, [tok_start]
+    add rcx, 40
+    cmp rcx, [lx_end]
+    jbe .s2
+    mov rcx, [lx_end]
+.s2:
+    cmp rsi, rcx
+    jae .s4
+    mov al, [rsi]
+    inc rsi
+    cmp al, ' '
+    jae .s3
+    mov al, ' '
+.s3:
+    mov [rdi], al
+    inc rdi
+    jmp .s2
+.s4:
+    lea rsi, [m_near2]
     call copy_c
     lea rdi, [c_syntaxerror]
     lea rsi, [msgbuf]
