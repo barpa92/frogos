@@ -18,7 +18,10 @@ build()
 check("SHA-512 e SHA-384 (0..400 byte)", all(
     run("h", b"\0" + d).stdout == hashlib.sha512(d).digest() and run("h", b"\1" + d).stdout == hashlib.sha384(d).digest()
     for d in (os.urandom(n) for n in list(range(0, 300, 13)) + [111, 112, 113, 127, 128, 129, 239, 240, 255, 256, 400])))
-import random
+import random, hmac
+check("HMAC-SHA384 (chiavi 0..128 byte, dati 0..500 byte)", all(
+    (lambda kk, dd: run("M", bytes([len(kk)]) + kk + dd).stdout == hmac.new(kk, dd, "sha384").digest())(os.urandom(k), os.urandom(n))
+    for k in (0, 1, 32, 48, 100, 128) for n in (0, 1, 47, 48, 111, 112, 128, 300, 500)))
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import rsa, ec, padding, utils
 HS = {0: hashes.SHA256(), 1: hashes.SHA384(), 2: hashes.SHA512()}
@@ -79,7 +82,7 @@ def cmsg(*cs):
 CVCTX = b" " * 64 + b"TLS 1.3, server CertificateVerify\0"
 def chk(roots, msg, host, sigalg=0, sig=b"", th=b"\0" * 32):
     pf = os.path.join(T, "roots.pem"); open(pf, "wb").write(roots)
-    r = run("c", bytes([len(pf)]) + pf.encode() + b"\0" + bytes([len(host)]) + host.encode() + b"\0" + sigalg.to_bytes(2, "big") + len(sig).to_bytes(2, "big") + sig + th + msg).stdout
+    r = run("c", bytes([len(pf)]) + pf.encode() + b"\0" + bytes([len(host)]) + host.encode() + b"\0" + sigalg.to_bytes(2, "big") + len(sig).to_bytes(2, "big") + sig + bytes([len(th)]) + th + msg).stdout
     return (r[0] - 256 if r[0] > 127 else r[0]), r[1]
 def sign_cv(key, th, sigalg):
     m = CVCTX + th
@@ -97,10 +100,10 @@ for kr, ki, kl, sa, h in (("rsa", "rsa", "rsa", 0x0804, hashes.SHA256()), ("rsa"
                           ("p256", "p256", "p256", 0x0403, hashes.SHA256()), ("p384", "p384", "p384", 0x0503, hashes.SHA384()),
                           ("rsa", "p256", "p384", 0x0503, hashes.SHA512()), ("p384", "rsa", "rsa", 0x0804, hashes.SHA384())):
     rk, ik, lk, root, inter, leaf = chain(kr, ki, kl, hs=h)
-    th = os.urandom(32); sig = sign_cv(lk, th, sa)
+    th = os.urandom(random.choice((32, 48))); sig = sign_cv(lk, th, sa)
     r = chk(pem(root), cmsg(leaf, inter), "example.test", sa, sig, th)
     ok &= r == (0, 1)
-    ok &= chk(pem(root), cmsg(leaf, inter), "example.test", sa, sig, os.urandom(32)) == (0, 0)
+    ok &= chk(pem(root), cmsg(leaf, inter), "example.test", sa, sig, os.urandom(len(th))) == (0, 0)
 check("catena foglia/intermedio/radice + CertificateVerify (RSA, P-256, P-384, firme miste)", ok)
 rk, ik, lk, root, inter, leaf = chain("rsa", "rsa", "rsa")
 other = mkcert("Root", mkkey("rsa"), "Root", mkkey("rsa"), ca=True)

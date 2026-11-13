@@ -36,7 +36,7 @@ H384:
     dq 0x67332667ffc00b31,0x8eb44a8768581511,0xdb0c2e0d64f98fa7,0x47b5481dbefa4fa4
 
 section .text
-global sha512
+global sha512, hmac_sha384
 
 ; sha512_block: rdi = stato (8 qword), rsi = blocco (128 byte)
 sha512_block:
@@ -214,6 +214,10 @@ sha512:
     cmp r12, rbp
     jb .t
     mov ecx, 8
+    test r15d, r15d
+    jz .o8
+    mov ecx, 6                  ; SHA-384: solo 48 byte
+.o8:
     mov rdi, r14
     xor esi, esi
 .o:
@@ -229,5 +233,57 @@ sha512:
     pop r13
     pop r12
     pop rbp
+    pop rbx
+    ret
+
+; HMAC-SHA384 (RFC 2104): rdi = chiave (<= 128 byte), esi = lunghezza chiave, rdx = dati, ecx = lunghezza dati (<= 512),
+;                          r8 = 48 byte in uscita
+hmac_sha384:
+    push rbx
+    push r12
+    push r13
+    push r14
+    sub rsp, 832
+    mov rbx, rdi
+    mov r9d, esi
+    mov r12, rdx
+    mov r13, rcx
+    mov r14, r8
+    mov rdi, rsp
+    xor eax, eax
+    mov ecx, 16
+    rep stosq
+    mov rdi, rsp
+    mov rsi, rbx
+    mov ecx, r9d
+    rep movsb
+    xor ecx, ecx
+.k: mov al, [rsp + rcx]
+    mov dl, al
+    xor al, 0x36
+    mov [rsp + rcx], al
+    xor dl, 0x5c
+    mov [rsp + 640 + rcx], dl
+    inc ecx
+    cmp ecx, 128
+    jb .k
+    lea rdi, [rsp + 128]
+    mov rsi, r12
+    mov rcx, r13
+    rep movsb
+    mov rdi, rsp
+    lea rsi, [r13 + 128]
+    lea rdx, [rsp + 768]
+    mov ecx, 1
+    call sha512
+    lea rdi, [rsp + 640]
+    mov esi, 176
+    mov rdx, r14
+    mov ecx, 1
+    call sha512
+    add rsp, 832
+    pop r14
+    pop r13
+    pop r12
     pop rbx
     ret

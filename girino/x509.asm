@@ -1263,12 +1263,14 @@ x509_check:
     pop rbx
     ret
 
-; x509_cv: edi = algoritmo di firma TLS, rsi = firma, edx = lunghezza, rcx = hash della trascrizione (32 byte) -> eax = 1
+; x509_cv: edi = algoritmo di firma TLS, rsi = firma, edx = lunghezza, rcx = hash della trascrizione, r8d = sua lunghezza (32 o 48) -> eax = 1
 x509_cv:
     push rbx
     push r12
+    push r13
     mov r12d, edi
     mov rbx, rsi
+    mov r13d, r8d
     mov r8d, edx
     lea rdi, [cvmsg]
     mov r9, rcx
@@ -1281,7 +1283,7 @@ x509_cv:
     mov byte [rdi], 0
     inc rdi
     mov rsi, r9
-    mov ecx, 32
+    mov ecx, r13d
     rep movsb
     mov rax, [leaf_kt]
     xor ecx, ecx                ; hash
@@ -1329,13 +1331,15 @@ x509_cv:
     mov [req + 64], rax
     lea rax, [cvmsg]
     mov [req + 72], rax
-    mov qword [req + 80], 64 + cv_ctx_len + 1 + 32
+    lea rax, [r13 + 64 + cv_ctx_len + 1]
+    mov [req + 80], rax
     lea rdi, [req]
     call pk_verify
     jmp .out
 .no:
     xor eax, eax
 .out:
+    pop r13
     pop r12
     pop rbx
     ret

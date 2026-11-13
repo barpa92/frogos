@@ -67,6 +67,18 @@ for n in (0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 1000, 16385):
             bad = bytearray(ref); bad[pos] ^= 1
             ok &= run("D", key + bytes(16) + nc + bytes([al]) + aad + bytes(bad)).returncode != 0
 check("AES-128-GCM: cifra, decifra, manomissione (contro la libreria)", ok)
+ok = True
+for n in (0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 1000, 16385):
+    for al in (0, 5, 16, 17, 29):
+        key, nc, aad, d = os.urandom(32), os.urandom(12), os.urandom(al), os.urandom(n)
+        ref = AESGCM(key).encrypt(nc, d, aad)
+        ok &= run("F", key + nc + bytes([al]) + aad + d).stdout == ref
+        p = run("G", key + nc + bytes([al]) + aad + ref)
+        ok &= p.returncode == 0 and p.stdout == d
+        for pos in (n // 2, n + 3):
+            bad = bytearray(ref); bad[pos] ^= 1
+            ok &= run("G", key + nc + bytes([al]) + aad + bytes(bad)).returncode != 0
+check("AES-256-GCM: cifra, decifra, manomissione (contro la libreria)", ok)
 
 print("--- TLS 1.3 contro openssl s_server ---")
 if subprocess.run(["which", "openssl"], capture_output=True).returncode:
@@ -114,8 +126,8 @@ else:
         o = tt("/grande.bin")
         body = o.stdout.split(b"\r\n\r\n", 1)[-1] if b"\r\n\r\n" in o.stdout else o.stdout.split(b"\n\n", 1)[-1]
         check("300 KB in molti record, identici", body == big)
-        # stesso server, solo AES-128-GCM (e poi solo AES-256-GCM, che Girino non offre: deve fallire con -3 o -7)
-        for suite, want in (("TLS_AES_128_GCM_SHA256", 0), ("TLS_AES_256_GCM_SHA384", None)):
+        # stesso server, solo AES-128-GCM e poi solo AES-256-GCM (SHA-384)
+        for suite, want in (("TLS_AES_128_GCM_SHA256", 0), ("TLS_AES_256_GCM_SHA384", 1)):
             s2 = socket.socket(); s2.bind(("127.0.0.1", 0)); p2 = s2.getsockname()[1]; s2.close()
             sv = subprocess.Popen(["openssl", "s_server", "-accept", str(p2), "-cert", f"{T}/c.pem", "-key", f"{T}/k.pem",
                                    "-ciphersuites", suite, "-tls1_3", "-WWW", "-quiet"], cwd=www,
@@ -130,7 +142,11 @@ else:
                     body = o.stdout.split(b"\r\n\r\n", 1)[-1] if b"\r\n\r\n" in o.stdout else o.stdout.split(b"\n\n", 1)[-1]
                     check("AES-128-GCM: 300 KB in molti record, identici", body == big)
                 else:
-                    check("server solo AES-256-GCM: rifiuto pulito (nessun cifrario in comune)", a("/index.html").returncode != 0)
+                    o = a("/index.html")
+                    check("AES-256-GCM + SHA-384: handshake (HKDF/HMAC/trascrizione SHA-384) e pagina piccola", o.returncode == 0 and b"ciao dal server TLS" in o.stdout)
+                    o = a("/grande.bin")
+                    body = o.stdout.split(b"\r\n\r\n", 1)[-1] if b"\r\n\r\n" in o.stdout else o.stdout.split(b"\n\n", 1)[-1]
+                    check("AES-256-GCM + SHA-384: 300 KB in molti record, identici", body == big)
             finally:
                 sv.kill()
     finally:

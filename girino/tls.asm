@@ -15,12 +15,13 @@ bits 64
 default rel
 %include "g.inc"
 
-extern sha256, sha256_init, sha256_update, sha256_final, hmac_sha256
+extern sha256, hmac_sha256, sha512, hmac_sha384
 extern x25519, x25519_base, aead_seal, aead_open
-extern x509_check, x509_cv, gcm_seal, gcm_open
+extern x509_check, x509_cv, gcm_seal, gcm_open, gcm256_seal, gcm256_open
 
 TLS_TIMEOUT equ 10000
 HS_MAX      equ 65536
+TRMAX       equ 131072
 REC_MAX     equ 16384 + 256
 
 section .rodata
@@ -40,8 +41,11 @@ section .bss
 global tls_verified, tls_insecure
 tls_verified: resd 1
 tls_insecure: resd 1
-t_cipher:   resd 1             ; 0 = ChaCha20-Poly1305, 1 = AES-128-GCM
+t_cipher:   resd 1             ; 0 = ChaCha20-Poly1305, 1 = AES-128-GCM, 2 = AES-256-GCM
 t_klen:     resd 1             ; lunghezza della chiave: 32 o 16
+t_hl:       resd 1             ; lunghezza dell'hash: 32 (SHA-256) o 48 (SHA-384)
+tr_len:     resd 1
+tr_over:    resd 1
 cert_ok:    resd 1
 cv_ok:      resd 1
 srv_name:   resq 1
@@ -60,23 +64,23 @@ rnd:        resb 96             ; chiave privata | random | session id
 pubkey:     resb 32
 srvkey:     resb 32
 shared:     resb 32
-early:      resb 32
-hs_secret:  resb 32
-c_hs:       resb 32
-s_hs:       resb 32
-master:     resb 32
-c_ap:       resb 32
-s_ap:       resb 32
-tmp32:      resb 32
-thash:      resb 32
-empty_hash: resb 32
-zeros:      resb 32
+early:      resb 48
+hs_secret:  resb 48
+c_hs:       resb 48
+s_hs:       resb 48
+master:     resb 48
+c_ap:       resb 48
+s_ap:       resb 48
+tmp32:      resb 48
+thash:      resb 48
+empty_hash: resb 48
+zeros:      resb 48
 wkey:       resb 32
 rkey:       resb 32
 wiv:        resb 16
 riv:        resb 16
 nonce:      resb 16
-tr:         resb 112
+trbuf:      resb TRMAX
 ch_buf:     resb 1024
 recbuf:     resb REC_MAX + 16
 outbuf:     resb 16400 + 64
@@ -154,26 +158,40 @@ write_all:                      ; rdi = dati, rsi = lunghezza -> eax = 0 / -1
     ret
 
 ; --- trascrizione e derivazione delle chiavi ------------------------------------------
-tr_update:                      ; rdi = dati, rsi = lunghezza
-    mov rdx, rsi
-    mov rsi, rdi
-    lea rdi, [tr]
-    jmp sha256_update
-
-tr_hash:                        ; rdi = 32 byte in uscita
-    push rbx
-    sub rsp, 112
-    mov rbx, rdi
-    lea rsi, [tr]
-    mov rdi, rsp
-    mov ecx, 14
-    rep movsq
-    mov rdi, rsp
-    mov rsi, rbx
-    call sha256_final
-    add rsp, 112
-    pop rbx
+tr_update:                      ; rdi = dati, rsi = lunghezza: accoda alla trascrizione (grezza)
+    mov eax, [tr_len]
+    lea rdx, [rax + rsi]
+    cmp rdx, TRMAX
+    jbe .ok
+    mov dword [tr_over], 1
     ret
+.ok:
+    mov [tr_len], edx
+    mov rcx, rsi
+    mov rsi, rdi
+    lea rdi, [trbuf]
+    add rdi, rax
+    rep movsb
+    ret
+
+hash_h:                         ; rdi = dati, rsi = lunghezza, rdx = uscita (hash scelto dal cifrario)
+    cmp dword [t_hl], 48
+    je .h384
+    jmp sha256
+.h384:
+    mov ecx, 1
+    jmp sha512
+
+tr_hash:                        ; rdi = uscita ([t_hl] byte): hash della trascrizione fin qui
+    mov rdx, rdi
+    lea rdi, [trbuf]
+    mov esi, [tr_len]
+    jmp hash_h
+
+hmac_h:                         ; come hmac_sha256, con l'hash scelto
+    cmp dword [t_hl], 48
+    je hmac_sha384
+    jmp hmac_sha256
 
 ; HKDF-Expand-Label: rdi = segreto (32), rsi = etichetta, rdx = contesto, rcx = lung. contesto,
 ;                    r8 = uscita, r9d = lunghezza richiesta (<= 32)
@@ -215,9 +233,9 @@ expand_label:
     sub rcx, rsp
     mov rdx, rsp
     mov rdi, r12
-    mov esi, 32
+    mov esi, [t_hl]
     lea r8, [rsp + 128]
-    call hmac_sha256
+    call hmac_h
     lea rsi, [rsp + 128]
     mov rdi, r13
     mov ecx, r14d
@@ -259,13 +277,19 @@ traffic_keys:
     ret
 
 tls_open:                       ; stessa interfaccia di aead_open
-    cmp dword [t_cipher], 0
-    je aead_open
-    jmp gcm_open
+    mov eax, [t_cipher]
+    test eax, eax
+    jz aead_open
+    cmp eax, 1
+    je gcm_open
+    jmp gcm256_open
 tls_seal:
-    cmp dword [t_cipher], 0
-    je aead_seal
-    jmp gcm_seal
+    mov eax, [t_cipher]
+    test eax, eax
+    jz aead_seal
+    cmp eax, 1
+    je gcm_seal
+    jmp gcm256_seal
 
 make_nonce:                     ; rdi = uscita (12), rsi = iv, rdx = numero di sequenza
     mov rax, [rsi]
@@ -277,54 +301,58 @@ make_nonce:                     ; rdi = uscita (12), rsi = iv, rdx = numero di s
     ret
 
 key_schedule_hs:
+    lea rdi, [zeros]            ; hash della stringa vuota, con l'hash del cifrario
+    xor esi, esi
+    lea rdx, [empty_hash]
+    call hash_h
     lea rdi, [zeros]
     xor esi, esi
     lea rdx, [zeros]
-    mov ecx, 32
+    mov ecx, [t_hl]
     lea r8, [early]
-    call hmac_sha256
+    call hmac_h
     lea rdi, [early]
     lea rsi, [l_derived]
     lea rdx, [empty_hash]
-    mov ecx, 32
+    mov ecx, [t_hl]
     lea r8, [tmp32]
-    mov r9d, 32
+    mov r9d, [t_hl]
     call expand_label
     lea rdi, [tmp32]
-    mov esi, 32
+    mov esi, [t_hl]
     lea rdx, [shared]
-    mov ecx, 32
+    mov ecx, 32                 ; il segreto X25519 e' sempre di 32 byte
     lea r8, [hs_secret]
-    call hmac_sha256
+    call hmac_h
     lea rdi, [thash]
     call tr_hash
     lea rdi, [hs_secret]
     lea rsi, [l_chs]
     lea rdx, [thash]
-    mov ecx, 32
+    mov ecx, [t_hl]
     lea r8, [c_hs]
-    mov r9d, 32
+    mov r9d, [t_hl]
     call expand_label
     lea rdi, [hs_secret]
     lea rsi, [l_shs]
     lea rdx, [thash]
-    mov ecx, 32
+    mov ecx, [t_hl]
     lea r8, [s_hs]
-    mov r9d, 32
+    mov r9d, [t_hl]
     call expand_label
     lea rdi, [hs_secret]
     lea rsi, [l_derived]
     lea rdx, [empty_hash]
-    mov ecx, 32
+    mov ecx, [t_hl]
     lea r8, [tmp32]
-    mov r9d, 32
+    mov r9d, [t_hl]
     call expand_label
     lea rdi, [tmp32]
-    mov esi, 32
+    mov esi, [t_hl]
     lea rdx, [zeros]
-    mov ecx, 32
+    mov ecx, [t_hl]
     lea r8, [master]
-    call hmac_sha256
+    call hmac_h
     lea rdi, [c_hs]
     lea rsi, [wkey]
     lea rdx, [wiv]
@@ -480,9 +508,10 @@ build_hello:
     lea rsi, [rnd + 64]
     mov ecx, 32
     rep movsb
-    PUT16 4                     ; cifrari: TLS_CHACHA20_POLY1305_SHA256 e TLS_AES_128_GCM_SHA256
+    PUT16 6                     ; cifrari: ChaCha20-Poly1305, AES-128-GCM (SHA-256), AES-256-GCM (SHA-384)
     PUT16 0x1303
     PUT16 0x1301
+    PUT16 0x1302
     PUT8 1                      ; compressione: nessuna
     PUT8 0
     mov rbx, rdi                ; qui va la lunghezza delle estensioni
@@ -602,10 +631,17 @@ parse_sh:
     lea rdi, [rsi + 39 + rax]
     mov dword [t_cipher], 0
     mov dword [t_klen], 32
+    mov dword [t_hl], 32
     cmp word [rdi], 0x0313
     je .cipher_ok
     cmp word [rdi], 0x0113
+    je .c128
+    cmp word [rdi], 0x0213
     jne .unsup
+    mov dword [t_cipher], 2
+    mov dword [t_hl], 48
+    jmp .cipher_ok
+.c128:
     mov dword [t_cipher], 1
     mov dword [t_klen], 16
 .cipher_ok:
@@ -733,6 +769,7 @@ hs_feed:
     or edi, eax
     lea rsi, [hs_buf + 8]
     lea rcx, [thash]
+    mov r8d, [t_hl]
     call x509_cv
     test eax, eax
     jz .cv_fail
@@ -746,7 +783,7 @@ hs_feed:
 .ret_eax:
     jmp .r
 .fin:
-    cmp ecx, 32
+    cmp ecx, [t_hl]
     jne .bad
     cmp dword [tls_insecure], 0
     jne .fin_go
@@ -760,29 +797,28 @@ hs_feed:
     xor edx, edx
     xor ecx, ecx
     lea r8, [tmp32]
-    mov r9d, 32
+    mov r9d, [t_hl]
     call expand_label
     lea rdi, [thash]
     call tr_hash
     lea rdi, [tmp32]
-    mov esi, 32
+    mov esi, [t_hl]
     lea rdx, [thash]
-    mov ecx, 32
-    sub rsp, 32
+    mov ecx, [t_hl]
+    sub rsp, 48
     mov r8, rsp
-    call hmac_sha256
-    mov rax, [rsp]
-    xor rax, [hs_buf + 4]
-    mov rcx, [rsp + 8]
-    xor rcx, [hs_buf + 12]
-    or rax, rcx
-    mov rcx, [rsp + 16]
-    xor rcx, [hs_buf + 20]
-    or rax, rcx
-    mov rcx, [rsp + 24]
-    xor rcx, [hs_buf + 28]
-    or rax, rcx
-    lea rsp, [rsp + 32]         ; (lea: non tocca i flag del confronto)
+    call hmac_h
+    xor eax, eax
+    xor ecx, ecx
+.cmpf:
+    movzx edx, byte [rsp + rcx]
+    xor dl, [hs_buf + 4 + rcx]
+    or al, dl
+    inc ecx
+    cmp ecx, [t_hl]
+    jb .cmpf
+    lea rsp, [rsp + 48]
+    test al, al
     jnz .badfin
     mov r12d, 1
     mov eax, [cert_ok]
@@ -792,6 +828,8 @@ hs_feed:
     lea rdi, [hs_buf]
     mov esi, ebx
     call tr_update
+    cmp dword [tr_over], 0
+    jne .bad
     lea rsi, [hs_buf]
     add rsi, rbx
     lea rdi, [hs_buf]
@@ -839,12 +877,9 @@ tls_connect:
     mov dword [tls_verified], 0
     mov qword [rseq], 0
     mov qword [wseq], 0
-    lea rdi, [tr]
-    call sha256_init
-    lea rdi, [zeros]
-    xor esi, esi
-    lea rdx, [empty_hash]
-    call sha256
+    mov dword [tr_len], 0
+    mov dword [tr_over], 0
+    mov dword [t_hl], 32
     lea rdi, [rnd]
     mov esi, 96
     xor edx, edx
@@ -903,42 +938,46 @@ tls_connect:
     xor edx, edx
     xor ecx, ecx
     lea r8, [tmp32]
-    mov r9d, 32
+    mov r9d, [t_hl]
     call expand_label
-    sub rsp, 48
-    mov dword [rsp], 0x20000014 ; Finished: tipo 20, lunghezza 32
+    sub rsp, 64
+    mov eax, [t_hl]
+    shl eax, 24
+    or eax, 0x14                ; Finished: tipo 20, lunghezza = lunghezza dell'hash
+    mov [rsp], eax
     lea rdi, [tmp32]
-    mov esi, 32
+    mov esi, [t_hl]
     lea rdx, [thash]
-    mov ecx, 32
+    mov ecx, [t_hl]
     lea r8, [rsp + 4]
-    call hmac_sha256
+    call hmac_h
     lea rdi, [ccs_rec]
     mov esi, 6
     call write_all
     test eax, eax
     jnz .finerr
     mov rdi, rsp
-    mov esi, 36
+    mov esi, [t_hl]
+    add esi, 4
     mov edx, 22
     call send_rec
 .finerr:
-    add rsp, 48
+    add rsp, 64
     test eax, eax
     jnz .ret
     lea rdi, [master]
     lea rsi, [l_cap]
     lea rdx, [thash]
-    mov ecx, 32
+    mov ecx, [t_hl]
     lea r8, [c_ap]
-    mov r9d, 32
+    mov r9d, [t_hl]
     call expand_label
     lea rdi, [master]
     lea rsi, [l_sap]
     lea rdx, [thash]
-    mov ecx, 32
+    mov ecx, [t_hl]
     lea r8, [s_ap]
-    mov r9d, 32
+    mov r9d, [t_hl]
     call expand_label
     lea rdi, [c_ap]
     lea rsi, [wkey]
@@ -1027,7 +1066,7 @@ tls_recv:                       ; rdi = buffer, rsi = massimo
     xor edx, edx
     xor ecx, ecx
     lea r8, [s_ap]
-    mov r9d, 32
+    mov r9d, [t_hl]
     call expand_label
     lea rdi, [s_ap]
     lea rsi, [rkey]

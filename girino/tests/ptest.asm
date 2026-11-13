@@ -3,7 +3,7 @@
 ;   h: 1 byte (0 = SHA-512, 1 = SHA-384) + dati -> digest
 bits 64
 default rel
-extern sha512, mc_init, mc_exp, bn_from_be, bn_to_be, pk_verify, x509_set_ca, x509_check, x509_cv
+extern sha512, hmac_sha384, mc_init, mc_exp, bn_from_be, bn_to_be, pk_verify, x509_set_ca, x509_check, x509_cv
 section .bss
 buf: resb 1<<20
 out: resb 4096
@@ -40,6 +40,18 @@ _start:
     mov edx, 48
     jmp .w
 .n1:
+    cmp al, 'M'                 ; M: klen(1) chiave dati -> HMAC-SHA384
+    jne .n1b
+    movzx esi, byte [buf]
+    lea rdi, [buf + 1]
+    lea rdx, [rdi + rsi]
+    lea rcx, [r12 - 1]
+    sub rcx, rsi
+    lea r8, [out]
+    call hmac_sha384
+    mov edx, 48
+    jmp .w
+.n1b:
     cmp al, 'm'
     jne .n2
     movzx r13d, byte [buf]
@@ -121,7 +133,7 @@ _start:
 .n3:
     cmp al, 'c'
     jne .n4
-    ; c: lpath(1) path\0 | lhost(1) host\0 | sigalg(2) lsig(2) sig | thash(32) | messaggio Certificate
+    ; c: lpath(1) path\0 | lhost(1) host\0 | sigalg(2) lsig(2) sig | lhash(1) thash | messaggio Certificate
     lea rbx, [buf]
     movzx eax, byte [rbx]
     lea rdi, [rbx + 1]
@@ -137,7 +149,10 @@ _start:
     movzx r14d, word [rbx + 2]
     rol r14w, 8
     lea r15, [rbx + 4]          ; firma
-    lea rbx, [r15 + r14 + 32]   ; messaggio
+    movzx ecx, byte [r15 + r14] ; lunghezza dell'hash (32 o 48)
+    mov [out + 8], ecx
+    lea rbx, [r15 + r14 + 1]
+    add rbx, rcx                ; messaggio
     lea rax, [buf]
     add rax, r12
     sub rax, rbx
@@ -152,7 +167,8 @@ _start:
     mov edi, r13d
     mov rsi, r15
     mov edx, r14d
-    lea rcx, [r15 + r14]
+    lea rcx, [r15 + r14 + 1]
+    mov r8d, [out + 8]
     call x509_cv
     mov [out + 1], al
 .cdone:

@@ -1,9 +1,9 @@
 ; =============================================================================
-;  Girino - gcm.asm: AES-128-GCM (NIST SP 800-38D), la seconda cifratura del TLS 1.3.
+;  Girino - gcm.asm: AES-128-GCM e AES-256-GCM (NIST SP 800-38D), cifrature del TLS 1.3.
 ;  AES a byte con S-box (senza tabelle T, ne' istruzioni AES-NI), GHASH bit a bit
 ;  con maschere (nessun salto dipendente dai dati).
 ;
-;  Stessa interfaccia di chacha.asm, ma con chiave di 16 byte:
+;  Stessa interfaccia di chacha.asm, ma con chiave di 16 byte (gcm_seal/gcm_open) o di 32 (gcm256_seal/gcm256_open):
 ;    gcm_seal(rdi = chiave 16, rsi = nonce 12, rdx = aad, rcx = lung. aad, r8 = buffer, r9 = lung.)
 ;             cifra sul posto e scrive il tag di 16 byte dopo il testo
 ;    gcm_open(stessi argomenti, r9 = lung. senza tag)  eax = 0 se il tag e' valido (e decifra sul posto), -1 altrimenti
@@ -32,48 +32,70 @@ sbox:
 shiftidx: db 0, 5, 10, 15, 4, 9, 14, 3, 8, 13, 2, 7, 12, 1, 6, 11
 
 section .text
-global gcm_seal, gcm_open
+section .bss
+nrounds: resd 1
+section .text
+global gcm_seal, gcm_open, gcm256_seal, gcm256_open
 
-; espansione della chiave: rdi = chiave (16), rsi = chiavi di round (176 byte)
-aes_expand:
-    mov rax, [rdi]
-    mov [rsi], rax
-    mov rax, [rdi + 8]
-    mov [rsi + 8], rax
-    mov ecx, 4
-    mov r8d, 1
-    lea r9, [sbox]
-.l: mov eax, [rsi + rcx * 4 - 4]
-    test ecx, 3
-    jnz .nos
-    ror eax, 8
+%macro SUBW 0                   ; eax = SubWord(eax) (usa edx, edi; r9 = sbox)
     movzx edx, al
-    movzx r10d, byte [r9 + rdx]
+    movzx edi, byte [r9 + rdx]
     movzx edx, ah
     movzx edx, byte [r9 + rdx]
     shl edx, 8
-    or r10d, edx
+    or edi, edx
     shr eax, 16
     movzx edx, al
     movzx edx, byte [r9 + rdx]
     shl edx, 16
-    or r10d, edx
+    or edi, edx
     movzx edx, ah
     movzx edx, byte [r9 + rdx]
     shl edx, 24
-    or r10d, edx
-    mov eax, r10d
+    or edi, edx
+    mov eax, edi
+%endmacro
+
+; espansione della chiave: rdi = chiave, rsi = chiavi di round, edx = parole della chiave (4 o 8)
+aes_expand:
+    mov r11d, edx
+    xor ecx, ecx
+.cp:
+    mov eax, [rdi + rcx * 4]
+    mov [rsi + rcx * 4], eax
+    inc ecx
+    cmp ecx, r11d
+    jb .cp
+    lea r10d, [r11 + 7]
+    shl r10d, 2                 ; parole totali: 44 o 60
+    mov r8d, 1
+    lea r9, [sbox]
+.l: mov eax, [rsi + rcx * 4 - 4]
+    mov edx, r11d
+    dec edx
+    and edx, ecx
+    test edx, edx
+    jnz .m
+    ror eax, 8
+    SUBW
     xor eax, r8d
     shl r8d, 1
     mov edx, r8d
     shr edx, 8
     imul edx, edx, 0x11b
     xor r8d, edx
-.nos:
-    xor eax, [rsi + rcx * 4 - 16]
+    jmp .x
+.m: cmp edx, 4
+    jne .x
+    cmp r11d, 8
+    jne .x
+    SUBW
+.x: mov edx, ecx
+    sub edx, r11d
+    xor eax, [rsi + rdx * 4]
     mov [rsi + rcx * 4], eax
     inc ecx
-    cmp ecx, 44
+    cmp ecx, r10d
     jb .l
     ret
 
@@ -116,7 +138,7 @@ aes_enc:
     mov rsi, rbp
     shl rsi, 4
     add rsi, rdi
-    cmp ebp, 10
+    cmp ebp, [nrounds]
     je .last
     xor ecx, ecx
 .col:
@@ -244,19 +266,25 @@ ghash_data:
 ; CTR sul posto: rbx = dati, rbp = lunghezza; contatore a [rsp + 208 + 8]
 ; (chiamata con la cornice di gcm_core: rsp = base)
 %define RK    0
-%define HH    176
-%define YY    192
-%define CTR   208
-%define KS    224
-%define TMP   240
-%define EJ0   256
-%define MODE  288
+%define HH    240
+%define YY    256
+%define CTR   272
+%define KS    288
+%define TMP   304
+%define EJ0   320
+%define MODE  352
 
 gcm_seal:
     xor eax, eax
     jmp gcm_core
 gcm_open:
     mov eax, 1
+    jmp gcm_core
+gcm256_seal:
+    mov eax, 2
+    jmp gcm_core
+gcm256_open:
+    mov eax, 3
 gcm_core:
     push rbx
     push rbp
@@ -264,7 +292,7 @@ gcm_core:
     push r13
     push r14
     push r15
-    sub rsp, 304
+    sub rsp, 368
     mov [rsp + MODE], eax
     mov rbx, r8
     mov rbp, r9
@@ -276,6 +304,13 @@ gcm_core:
     mov [rsp + CTR + 8], eax
     mov dword [rsp + CTR + 12], 0x01000000
     lea rsi, [rsp + RK]
+    mov dword [nrounds], 10
+    mov edx, 4
+    test dword [rsp + MODE], 2
+    jz .k128
+    mov dword [nrounds], 14
+    mov edx, 8
+.k128:
     call aes_expand
     xor eax, eax
     mov [rsp + TMP], rax
@@ -301,8 +336,8 @@ gcm_core:
     mov rdx, r12
     mov rcx, r13
     call ghash_data
-    cmp dword [rsp + MODE], 0
-    jne .gh
+    test dword [rsp + MODE], 1
+    jnz .gh
     call .ctr
 .gh:
     lea rdi, [rsp + YY]
@@ -327,8 +362,8 @@ gcm_core:
     mov rdx, [rsp + YY + 8]
     bswap rdx
     xor rdx, [rsp + EJ0 + 8]
-    cmp dword [rsp + MODE], 0
-    jne .chk
+    test dword [rsp + MODE], 1
+    jnz .chk
     mov [rbx + rbp], rax
     mov [rbx + rbp + 8], rdx
     xor eax, eax
@@ -346,7 +381,7 @@ gcm_core:
 .bad:
     mov eax, -1
 .out:
-    add rsp, 304
+    add rsp, 368
     pop r15
     pop r14
     pop r13
