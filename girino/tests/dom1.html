@@ -52,3 +52,12 @@ console.log('dom: dataset ' + r1.join(' '));
 </script>
 <script id=cs>console.log('dom: currentScript ' + document.currentScript.id + ' ' + typeof performance.timing.navigationStart);</script>
 <script>setTimeout(function () { console.log('dom: dopo ' + document.currentScript); }, 0);</script>
+<div id=io>osservato</div>
+<script>
+var vis = [];
+var io = new IntersectionObserver(function (es, o) { vis.push(es[0].target.id, es[0].isIntersecting, o === io); });
+io.observe(document.getElementById('io'));
+var mo = new MutationObserver(function () {}); mo.observe(document.body, { childList: true }); mo.disconnect();
+new ResizeObserver(function (es) { vis.push(typeof es[0].contentRect.width); }).observe(document.getElementById('io'));
+setTimeout(function () { console.log('dom: osservatori ' + vis.join(' ')); }, 5);
+</script>

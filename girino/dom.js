@@ -200,7 +200,7 @@ __EP.insertAdjacentHTML = function (pos, html) {
   }
 };
 __EP.getBoundingClientRect = function () {
-  var x = this.offsetLeft, y = this.offsetTop, w = this.offsetWidth, h = this.offsetHeight;
+  var x = this.offsetLeft || 0, y = this.offsetTop || 0, w = this.offsetWidth || 0, h = this.offsetHeight || 0;   // 0 prima dell'impaginazione
   return { x: x, y: y, left: x, top: y, width: w, height: h, right: x + w, bottom: y + h };
 };
 __EP.scrollIntoView = function () {};
@@ -823,3 +823,50 @@ var HTMLVideoElement = Node, HTMLAudioElement = Node, HTMLMediaElement = Node, H
     HTMLHeadElement = Node, HTMLHtmlElement = Node, HTMLSpanElement = Node, HTMLParagraphElement = Node,
     HTMLUListElement = Node, HTMLLIElement = Node, HTMLTableElement = Node, Document = Node, HTMLDocument = Node,
     CharacterData = Node, Comment = Node, ShadowRoot = Node;
+// ---- osservatori ----
+// IntersectionObserver: ogni elemento osservato si considera visibile (cosi' il contenuto "pigro" compare)
+function IntersectionObserver(cb, o) {
+  if (!(this instanceof IntersectionObserver)) throw new TypeError("Failed to construct 'IntersectionObserver': Please use the 'new' operator");
+  this.__cb = cb; this.__t = []; this.root = o && o.root || null; this.rootMargin = o && o.rootMargin || '0px';
+  this.thresholds = o && o.threshold !== undefined ? [].concat(o.threshold) : [0];
+}
+IntersectionObserver.prototype.observe = function (el) {
+  var self = this;
+  if (this.__t.indexOf(el) >= 0) return;
+  this.__t.push(el);
+  setTimeout(function () {
+    if (self.__t.indexOf(el) < 0) return;
+    var r = el.getBoundingClientRect();
+    self.__cb([{ target: el, isIntersecting: true, intersectionRatio: 1, boundingClientRect: r, intersectionRect: r,
+                 rootBounds: { x: 0, y: 0, top: 0, left: 0, width: innerWidth, height: innerHeight, right: innerWidth, bottom: innerHeight },
+                 time: performance.now() }], self);
+  }, 0);
+};
+IntersectionObserver.prototype.unobserve = function (el) { var k = this.__t.indexOf(el); if (k >= 0) this.__t.splice(k, 1); };
+IntersectionObserver.prototype.disconnect = function () { this.__t = []; };
+IntersectionObserver.prototype.takeRecords = function () { return []; };
+// MutationObserver: Girino non registra le mutazioni; si osserva senza notifiche
+function MutationObserver(cb) {
+  if (!(this instanceof MutationObserver)) throw new TypeError("Failed to construct 'MutationObserver': Please use the 'new' operator");
+  this.__cb = cb;
+}
+MutationObserver.prototype.observe = function () {};
+MutationObserver.prototype.disconnect = function () {};
+MutationObserver.prototype.takeRecords = function () { return []; };
+var WebKitMutationObserver = MutationObserver;
+// ResizeObserver: una notifica con le dimensioni dell'impaginazione
+function ResizeObserver(cb) {
+  if (!(this instanceof ResizeObserver)) throw new TypeError("Failed to construct 'ResizeObserver': Please use the 'new' operator");
+  this.__cb = cb; this.__t = [];
+}
+ResizeObserver.prototype.observe = function (el) {
+  var self = this;
+  this.__t.push(el);
+  setTimeout(function () {
+    if (self.__t.indexOf(el) < 0) return;
+    var r = el.getBoundingClientRect(), s = [{ inlineSize: r.width, blockSize: r.height }];
+    self.__cb([{ target: el, contentRect: r, borderBoxSize: s, contentBoxSize: s }], self);
+  }, 0);
+};
+ResizeObserver.prototype.unobserve = function (el) { var k = this.__t.indexOf(el); if (k >= 0) this.__t.splice(k, 1); };
+ResizeObserver.prototype.disconnect = function () { this.__t = []; };
