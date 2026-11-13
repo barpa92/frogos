@@ -129,7 +129,7 @@ __AP.concat = function () {
   }
   return r;
 };
-__AP.join = function (sep) {
+var __oldJoin = function (sep) {
   var s = '', i, v;
   if (sep === undefined) sep = ',';
   for (i = 0; i < this.length; i++) {
@@ -138,6 +138,10 @@ __AP.join = function (sep) {
     if (v !== null && v !== undefined) s += String(v);
   }
   return s;
+};
+__AP.join = function (sep) {
+  if (!__isArray(this)) return __oldJoin.call(this, sep);
+  return __join(this, sep === undefined ? ',' : String(sep));
 };
 __AP.toString = function () { return this.join(','); };
 __AP.indexOf = function (x, from) {
@@ -965,3 +969,485 @@ function __asyncRun(g) {
     step("next", undefined);
   });
 }
+
+// ---- RegExp: motore a backtracking (continuazioni), compilato in funzioni --------------------------
+function __rxCompile(src, flags) {
+  var S = "", N = 0, C = [], pos = 0, plen = src.length, ng = 0, names = [];
+  var ic = flags.indexOf("i") >= 0, ml = flags.indexOf("m") >= 0, da = flags.indexOf("s") >= 0;
+  var total = 0, q;
+  for (q = 0; q < plen; q++) {              // quanti gruppi di cattura ci sono (serve per \1)
+    var ch = src.charCodeAt(q);
+    if (ch === 92) { q++; continue; }
+    if (ch === 91) { while (q < plen && src.charCodeAt(q) !== 93) { if (src.charCodeAt(q) === 92) q++; q++; } continue; }
+    if (ch === 40) {
+      if (src.charCodeAt(q + 1) !== 63) total++;
+      else if (src.charCodeAt(q + 2) === 60 && src.charCodeAt(q + 3) !== 61 && src.charCodeAt(q + 3) !== 33) total++;
+    }
+  }
+  function fail(m) { throw new SyntaxError("Invalid regular expression: /" + src + "/: " + m); }
+  function clen(c) { return c < 128 ? 1 : c < 2048 ? 2 : c < 65536 ? 3 : 4; }
+  function fold(c) { return (c >= 65 && c <= 90) || (c >= 192 && c <= 222 && c !== 215) ? c + 32 : c; }
+  function isWord(c) { return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || c === 95 || (c >= 97 && c <= 122); }
+  function isDigit(c) { return c >= 48 && c <= 57; }
+  function isSpace(c) {
+    return c === 32 || (c >= 9 && c <= 13) || c === 160 || c === 5760 || (c >= 8192 && c <= 8202) || c === 8232 || c === 8233 || c === 8239 || c === 8287 || c === 12288 || c === 65279;
+  }
+  function isLT(c) { return c === 10 || c === 13 || c === 8232 || c === 8233; }
+  function more() { return pos < plen; }
+  function peek() { return src.charCodeAt(pos); }
+  function eat(c) { if (pos < plen && src.charCodeAt(pos) === c) { pos++; return true; } return false; }
+  function hexv(c) { return c >= 48 && c <= 57 ? c - 48 : c >= 97 && c <= 102 ? c - 87 : c >= 65 && c <= 70 ? c - 55 : -1; }
+
+  // atomo a un carattere: { s: function (i) -> indice dopo, oppure -1 }
+  function one(pred) {
+    return { s: function (i) { if (i >= N) return -1; var c = S.charCodeAt(i); return pred(c) ? i + clen(c) : -1; } };
+  }
+  function lit(c) {
+    var f = ic ? fold(c) : c;
+    return one(ic ? function (x) { return fold(x) === f; } : function (x) { return x === c; });
+  }
+  function classEsc(c) {          // \d \D \w \W \s \S -> predicato, oppure null
+    switch (c) {
+      case 100: return isDigit;
+      case 68: return function (x) { return !isDigit(x); };
+      case 119: return isWord;
+      case 87: return function (x) { return !isWord(x); };
+      case 115: return isSpace;
+      case 83: return function (x) { return !isSpace(x); };
+    }
+    return null;
+  }
+  function escChar() {            // dopo il backslash: un carattere letterale (codice) oppure -1
+    var c = src.charCodeAt(pos++);
+    switch (c) {
+      case 110: return 10; case 114: return 13; case 116: return 9; case 118: return 11; case 102: return 12;
+      case 48: return 0;
+      case 120: { var a = hexv(src.charCodeAt(pos)), b = hexv(src.charCodeAt(pos + 1)); if (a < 0 || b < 0) return 120; pos += 2; return a * 16 + b; }
+      case 117: {
+        if (src.charCodeAt(pos) === 123) {
+          var e = src.indexOf("}", pos), v = parseInt(src.slice(pos + 1, e), 16); pos = e + 1; return v;
+        }
+        var h = 0, k;
+        for (k = 0; k < 4; k++) { var d = hexv(src.charCodeAt(pos + k)); if (d < 0) return 117; h = h * 16 + d; }
+        pos += 4; return h;
+      }
+      case 99: { var l = src.charCodeAt(pos); pos++; return l % 32; }
+    }
+    return c;
+  }
+  function parseSet() {           // dopo '['
+    var neg = eat(94), ranges = [], subs = [];
+    while (true) {
+      if (!more()) fail("Unterminated character class");
+      var c = src.charCodeAt(pos);
+      if (c === 93) { pos++; break; }
+      var lo;
+      pos += clen(c);
+      if (c === 92) {
+        var e = src.charCodeAt(pos), ce = classEsc(e);
+        if (ce) { pos++; subs.push(ce); continue; }
+        if (e === 98) { pos++; lo = 8; } else lo = escChar();
+      } else lo = c;
+      if (src.charCodeAt(pos) === 45 && pos + 1 < plen && src.charCodeAt(pos + 1) !== 93) {
+        var save = pos; pos++;
+        var h = src.charCodeAt(pos), hi;
+        pos += clen(h);
+        if (h === 92) {
+          var e2 = src.charCodeAt(pos);
+          if (classEsc(e2)) { pos = save; ranges.push(lo, lo); continue; }
+          hi = escChar();
+        } else hi = h;
+        if (hi < lo) fail("Range out of order in character class");
+        ranges.push(lo, hi);
+      } else ranges.push(lo, lo);
+    }
+    var nr = ranges.length, ns = subs.length;
+    function inSet(c) {
+      var j;
+      for (j = 0; j < nr; j += 2) if (c >= ranges[j] && c <= ranges[j + 1]) return true;
+      for (j = 0; j < ns; j++) if (subs[j](c)) return true;
+      return false;
+    }
+    var test = ic ? function (c) { return inSet(c) || inSet(fold(c)) || (c >= 97 && c <= 122 && inSet(c - 32)) || (c >= 224 && c <= 254 && inSet(c - 32)); } : inSet;
+    return one(neg ? function (c) { return !test(c); } : test);
+  }
+  function anyAtom() { return one(da ? function () { return true; } : function (c) { return !isLT(c); }); }
+
+  function asM(a) {               // atomo -> matcher (i, k)
+    if (a.m) return a.m;
+    var st = a.s;
+    return function (i, k) { var j = st(i); return j >= 0 && k(j); };
+  }
+  function seq(ms) {
+    if (ms.length === 0) return function (i, k) { return k(i); };
+    if (ms.length === 1) return ms[0];
+    var a = ms[0], b = seq(ms.slice(1));
+    return function (i, k) { return a(i, function (j) { return b(j, k); }); };
+  }
+  function alt(ms) {
+    if (ms.length === 1) return ms[0];
+    return function (i, k) { var j; for (j = 0; j < ms.length; j++) if (ms[j](i, k)) return true; return false; };
+  }
+  function quant(a, min, max, greedy, g0) {
+    if (a.s) {                    // un solo carattere: ciclo senza ricorsione
+      var st = a.s;
+      if (greedy) return function (i, k) {
+        var ps = [i], j = i, n = 0, nx;
+        while (n < max && (nx = st(j)) >= 0) { j = nx; n++; ps.push(j); }
+        while (n >= min) { if (k(ps[n])) return true; n--; }
+        return false;
+      };
+      return function (i, k) {
+        var j = i, n = 0, nx;
+        while (n < min) { nx = st(j); if (nx < 0) return false; j = nx; n++; }
+        while (true) {
+          if (k(j)) return true;
+          if (n >= max) return false;
+          nx = st(j); if (nx < 0) return false;
+          j = nx; n++;
+        }
+      };
+    }
+    var m = a.m, gs = g0 + 1, ge = ng;
+    if (ge >= gs) {                 // i gruppi dentro il ciclo ripartono vuoti a ogni giro
+      var inner0 = m;
+      m = function (i, k) {
+        var sv = C.slice(2 * gs, 2 * ge + 2), t;
+        for (t = 2 * gs; t < 2 * ge + 2; t++) C[t] = undefined;
+        if (inner0(i, k)) return true;
+        for (t = 0; t < sv.length; t++) C[2 * gs + t] = sv[t];
+        return false;
+      };
+    }
+    return function (i, k) {
+      function loop(n, i0) {
+        if (greedy) {
+          if (n < max && m(i0, function (j) { return (j === i0 && n >= min) ? false : loop(n + 1, j); })) return true;
+          return n >= min ? k(i0) : false;
+        }
+        if (n >= min && k(i0)) return true;
+        return n < max ? m(i0, function (j) { return (j === i0 && n >= min) ? false : loop(n + 1, j); }) : false;
+      }
+      return loop(0, i);
+    };
+  }
+  function parseDisj() {
+    var alts = [parseSeq()];
+    while (eat(124)) alts.push(parseSeq());
+    return alt(alts);
+  }
+  function parseSeq() {
+    var ms = [];
+    while (more()) {
+      var c = peek();
+      if (c === 124 || c === 41) break;
+      ms.push(parseTerm());
+    }
+    return seq(ms);
+  }
+  function parseCount() {         // {n}, {n,}, {n,m}: restituisce [min, max] o null (non e' una quantita')
+    var e = src.indexOf("}", pos);
+    if (e < 0) return null;
+    var body = src.slice(pos + 1, e), c = body.indexOf(",");
+    var a = c < 0 ? body : body.slice(0, c), b = c < 0 ? body : body.slice(c + 1);
+    if (a === "" || !/^[0-9]+$/.test(a) || (c >= 0 && b !== "" && !/^[0-9]+$/.test(b))) return null;
+    pos = e + 1;
+    return [parseInt(a, 10), c < 0 ? parseInt(a, 10) : b === "" ? Infinity : parseInt(b, 10)];
+  }
+  function parseTerm() {
+    var c = peek(), atom, g0 = ng;
+    if (c === 94) { pos++; return function (i, k) { return (i === 0 || (ml && isLT(S.charCodeAt(i - 1)))) && k(i); }; }
+    if (c === 36) { pos++; return function (i, k) { return (i === N || (ml && isLT(S.charCodeAt(i)))) && k(i); }; }
+    if (c === 40) {
+      pos++;
+      if (eat(63)) {
+        var t = src.charCodeAt(pos);
+        if (t === 58) { pos++; atom = { m: parseDisj() }; if (!eat(41)) fail("Unterminated group"); }
+        else if (t === 61 || t === 33) {
+          pos++;
+          var inner = parseDisj(), neg = t === 33;
+          if (!eat(41)) fail("Unterminated group");
+          atom = { m: function (i, k) {
+            var saved = C.slice(), ok = inner(i, function () { return true; });
+            if (neg) { C = saved; return ok ? false : k(i); }
+            if (!ok) { C = saved; return false; }
+            if (k(i)) return true;
+            C = saved; return false;
+          } };
+          if (peek() === 42 || peek() === 43 || peek() === 63) { /* quantificatore su lookahead: ignorato */ }
+          return finishQuant(atom, g0);
+        } else if (t === 60 && (src.charCodeAt(pos + 1) === 61 || src.charCodeAt(pos + 1) === 33)) {
+          var nb = src.charCodeAt(pos + 1) === 33; pos += 2;
+          var inb = parseDisj();
+          if (!eat(41)) fail("Unterminated group");
+          return function (i, k) {
+            var saved = C.slice(), found = false, j;
+            for (j = i; j >= 0 && !found; j--) found = inb(j, function (e) { return e === i; });
+            if (nb) { C = saved; return found ? false : k(i); }
+            if (!found) { C = saved; return false; }
+            if (k(i)) return true;
+            C = saved; return false;
+          };
+        } else if (t === 60) {
+          var e = src.indexOf(">", pos), name = src.slice(pos + 1, e);
+          pos = e + 1;
+          var gi = ++ng; names.push({ name: name, idx: gi });
+          atom = { m: group(gi, parseDisj()) };
+          if (!eat(41)) fail("Unterminated group");
+        } else fail("Invalid group");
+      } else {
+        var gi2 = ++ng;
+        atom = { m: group(gi2, parseDisj()) };
+        if (!eat(41)) fail("Unterminated group");
+      }
+      return finishQuant(atom, g0);
+    }
+    if (c === 46) { pos++; return finishQuant(anyAtom(), g0); }
+    if (c === 91) { pos++; return finishQuant(parseSet(), g0); }
+    if (c === 92) {
+      pos++;
+      var e1 = src.charCodeAt(pos);
+      if (e1 === 98) { pos++; return function (i, k) { var a = i > 0 && isWord(S.charCodeAt(i - 1)), b = i < N && isWord(S.charCodeAt(i)); return a !== b && k(i); }; }
+      if (e1 === 66) { pos++; return function (i, k) { var a = i > 0 && isWord(S.charCodeAt(i - 1)), b = i < N && isWord(S.charCodeAt(i)); return a === b && k(i); }; }
+      var ce = classEsc(e1);
+      if (ce) { pos++; return finishQuant(one(ce), g0); }
+      if (e1 >= 49 && e1 <= 57) {
+        var st = pos, num = 0;
+        while (pos < plen && src.charCodeAt(pos) >= 48 && src.charCodeAt(pos) <= 57) { num = num * 10 + src.charCodeAt(pos) - 48; pos++; }
+        if (num <= total) return finishQuant({ m: backref(num) }, g0);
+        pos = st;
+      }
+      if (e1 === 107 && src.charCodeAt(pos + 1) === 60) {
+        var e2 = src.indexOf(">", pos), nm = src.slice(pos + 2, e2);
+        pos = e2 + 1;
+        return finishQuant({ m: function (i, k) {
+          var j, idx = -1;
+          for (j = 0; j < names.length; j++) if (names[j].name === nm) idx = names[j].idx;
+          return backref(idx)(i, k);
+        } }, g0);
+      }
+      return finishQuant(lit(escChar()), g0);
+    }
+    if (c === 42 || c === 43 || c === 63) fail("Nothing to repeat");
+    if (c === 123) { var save = pos, qq = parseCount(); if (qq) fail("Nothing to repeat"); pos = save; }
+    pos += clen(c);
+    return finishQuant(lit(c), g0);
+  }
+  function finishQuant(atom, g0) {
+    var c = more() ? peek() : -1, min, max;
+    if (c === 42) { min = 0; max = Infinity; pos++; }
+    else if (c === 43) { min = 1; max = Infinity; pos++; }
+    else if (c === 63) { min = 0; max = 1; pos++; }
+    else if (c === 123) {
+      var qq = parseCount();
+      if (!qq) return asM(atom);
+      min = qq[0]; max = qq[1];
+    } else return asM(atom);
+    var greedy = !eat(63);
+    return quant(atom, min, max, greedy, g0);
+  }
+  function group(g, inner) {
+    return function (i, k) {
+      return inner(i, function (j) {
+        var ps = C[2 * g], pe = C[2 * g + 1];
+        C[2 * g] = i; C[2 * g + 1] = j;
+        if (k(j)) return true;
+        C[2 * g] = ps; C[2 * g + 1] = pe;
+        return false;
+      });
+    };
+  }
+  function backref(g) {
+    return function (i, k) {
+      var s = C[2 * g], e = C[2 * g + 1];
+      if (s === undefined || e === undefined) return k(i);
+      var len = e - s;
+      if (i + len > N) return false;
+      var a = S.slice(s, e), b = S.slice(i, i + len);
+      if (ic) { a = a.toLowerCase(); b = b.toLowerCase(); }
+      return a === b && k(i + len);
+    };
+  }
+
+  var root = parseDisj();
+  if (pos < plen) fail("Unmatched ')'");
+  var endpos = 0, first = "";
+  var fin = function (j) { endpos = j; return true; };
+  if (!ic && src.indexOf("|") < 0 && plen > 0) {         // se comincia con una lettera fissa si salta con indexOf
+    var f0 = src.charAt(0), f1 = src.charAt(1);
+    if ("\\^$.*+?()[]{}|".indexOf(f0) < 0 && f1 !== "*" && f1 !== "?" && f1 !== "{") first = f0;
+  }
+  return {
+    groups: ng, names: names,
+    exec: function (s, start, sticky) {
+      S = s; N = s.length;
+      var st = start;
+      while (st <= N) {
+        if (first !== "") { st = S.indexOf(first, st); if (st < 0) return null; }
+        C = [];
+        if (root(st, fin)) return { index: st, end: endpos, caps: C };
+        if (sticky) return null;
+        st += st < N ? clen(S.charCodeAt(st)) : 1;
+      }
+      return null;
+    }
+  };
+}
+function RegExp(p, f) {
+  if (p instanceof RegExp) { if (f === undefined) f = p.flags; p = p.source; }
+  p = p === undefined ? "(?:)" : String(p);
+  f = f === undefined ? "" : String(f);
+  var o = this instanceof RegExp ? this : Object.create(RegExp.prototype);
+  var esc = "", ci = 0, incls = false;
+  while (ci < p.length) {
+    var cc = p.charAt(ci);
+    if (cc === "\\") { esc += cc + p.charAt(ci + 1); ci += 2; continue; }
+    if (cc === "[") incls = true; else if (cc === "]") incls = false;
+    esc += (cc === "/" && !incls) ? "\\/" : cc;
+    ci++;
+  }
+  o.source = esc === "" ? "(?:)" : esc; o.flags = f; o.lastIndex = 0;
+  o.global = f.indexOf("g") >= 0; o.ignoreCase = f.indexOf("i") >= 0; o.multiline = f.indexOf("m") >= 0;
+  o.sticky = f.indexOf("y") >= 0; o.unicode = f.indexOf("u") >= 0; o.dotAll = f.indexOf("s") >= 0; o.hasIndices = f.indexOf("d") >= 0;
+  Object.defineProperty(o, "_c", { value: __rxCompile(p, f) });
+  return o;
+}
+RegExp.prototype.exec = function (str) {
+  str = String(str);
+  var useLast = this.global || this.sticky, start = useLast ? this.lastIndex : 0;
+  if (start > str.length) { this.lastIndex = 0; return null; }
+  var r = this._c.exec(str, start, this.sticky);
+  if (!r) { if (useLast) this.lastIndex = 0; return null; }
+  if (useLast) this.lastIndex = r.end;
+  var a = [str.slice(r.index, r.end)], g, nm = this._c.names;
+  for (g = 1; g <= this._c.groups; g++) a.push(r.caps[2 * g] === undefined || r.caps[2 * g + 1] === undefined ? undefined : str.slice(r.caps[2 * g], r.caps[2 * g + 1]));
+  a.index = r.index; a.input = str;
+  if (nm.length) { a.groups = {}; for (g = 0; g < nm.length; g++) a.groups[nm[g].name] = a[nm[g].idx]; } else a.groups = undefined;
+  return a;
+};
+RegExp.prototype.test = function (str) { return this.exec(str) !== null; };
+RegExp.prototype.toString = function () { return "/" + this.source + "/" + this.flags; };
+function __regex(lit) { var i = lit.lastIndexOf("/"); return new RegExp(lit.slice(1, i), lit.slice(i + 1)); }
+
+function __rxExpand(rep, m, str) {      // $1 $& $` $' $$ $<nome>
+  var out = "", i = 0, n = rep.length;
+  while (i < n) {
+    var c = rep.charAt(i);
+    if (c !== "$" || i + 1 >= n) { out += c; i++; continue; }
+    var d = rep.charAt(i + 1);
+    if (d === "$") { out += "$"; i += 2; }
+    else if (d === "&") { out += m[0]; i += 2; }
+    else if (d === "`") { out += str.slice(0, m.index); i += 2; }
+    else if (d === "'") { out += str.slice(m.index + m[0].length); i += 2; }
+    else if (d >= "0" && d <= "9") {
+      var num = d.charCodeAt(0) - 48, len = 2;
+      var d2 = rep.charAt(i + 2);
+      if (d2 >= "0" && d2 <= "9" && num * 10 + d2.charCodeAt(0) - 48 < m.length) { num = num * 10 + d2.charCodeAt(0) - 48; len = 3; }
+      if (num >= 1 && num < m.length) { out += m[num] === undefined ? "" : m[num]; i += len; } else { out += "$"; i++; }
+    }
+    else if (d === "<" && m.groups) {
+      var e = rep.indexOf(">", i);
+      if (e < 0) { out += "$"; i++; } else { var v = m.groups[rep.slice(i + 2, e)]; out += v === undefined ? "" : v; i = e + 1; }
+    }
+    else { out += "$"; i++; }
+  }
+  return out;
+}
+function __rxAll(re, str) {             // tutte le corrispondenze di una regex globale
+  var res = [], m, last = re.lastIndex;
+  re.lastIndex = 0;
+  while ((m = re.exec(str)) !== null) {
+    res.push(m);
+    if (m[0].length === 0) re.lastIndex = m.index + 1 > str.length ? str.length + 1 : m.index + 1;
+  }
+  re.lastIndex = last;
+  return res;
+}
+var __oldReplace = __SP.replace, __oldReplaceAll = __SP.replaceAll, __oldSplit = __SP.split;
+function __rxReplace(str, re, rep, all) {
+  var ms = re.global ? __rxAll(re, str) : (function () { re.lastIndex = 0; var m = re.exec(str); return m ? [m] : []; })();
+  if (all && !re.global) throw new TypeError("replaceAll must be called with a global RegExp");
+  var out = [], pos = 0, i, m;
+  for (i = 0; i < ms.length; i++) {
+    m = ms[i];
+    out.push(str.slice(pos, m.index));
+    if (typeof rep === "function") {
+      var args = m.slice(0); args.push(m.index, str);
+      if (m.groups) args.push(m.groups);
+      out.push(String(rep.apply(undefined, args)));
+    } else out.push(__rxExpand(String(rep), m, str));
+    pos = m.index + m[0].length;
+  }
+  out.push(str.slice(pos));
+  return out.join("");
+}
+__SP.replace = function (pat, rep) {
+  if (pat instanceof RegExp) return __rxReplace(String(this), pat, rep, false);
+  if (typeof rep === "function") {
+    var s = String(this), p = String(pat), i = s.indexOf(p);
+    if (i < 0) return s;
+    return s.slice(0, i) + String(rep(p, i, s)) + s.slice(i + p.length);
+  }
+  if (String(rep).indexOf("$") >= 0) {
+    var s2 = String(this), p2 = String(pat), j = s2.indexOf(p2);
+    if (j < 0) return s2;
+    var mm = [p2]; mm.index = j;
+    return s2.slice(0, j) + __rxExpand(String(rep), mm, s2) + s2.slice(j + p2.length);
+  }
+  return __oldReplace.call(this, pat, rep);
+};
+__SP.replaceAll = function (pat, rep) {
+  if (pat instanceof RegExp) return __rxReplace(String(this), pat, rep, true);
+  if (typeof rep === "function") {
+    var s = String(this), p = String(pat), out = "", pos = 0, i;
+    if (p === "") return __oldReplaceAll.call(this, pat, rep);
+    while ((i = s.indexOf(p, pos)) >= 0) { out += s.slice(pos, i) + String(rep(p, i, s)); pos = i + p.length; }
+    return out + s.slice(pos);
+  }
+  return __oldReplaceAll.call(this, pat, rep);
+};
+__SP.match = function (re) {
+  var s = String(this);
+  if (!(re instanceof RegExp)) re = new RegExp(re);
+  if (!re.global) return re.exec(s);
+  var ms = __rxAll(re, s), r = [], i;
+  if (ms.length === 0) return null;
+  for (i = 0; i < ms.length; i++) r.push(ms[i][0]);
+  return r;
+};
+__SP.matchAll = function (re) {
+  var s = String(this);
+  if (!(re instanceof RegExp)) re = new RegExp(re, "g");
+  if (!re.global) throw new TypeError("String.prototype.matchAll called with a non-global RegExp argument");
+  return __arrIter(__rxAll(re, s), 0);
+};
+__SP.search = function (re) {
+  if (!(re instanceof RegExp)) re = new RegExp(re);
+  var c = new RegExp(re.source, re.flags.replace("g", "").replace("y", "")), m = c.exec(String(this));
+  return m ? m.index : -1;
+};
+__SP.split = function (sep, limit) {
+  if (!(sep instanceof RegExp)) return __oldSplit.call(this, sep, limit);
+  var s = String(this), out = [], lim = limit === undefined ? 4294967295 : limit >>> 0;
+  if (lim === 0) return out;
+  var c = new RegExp(sep.source, sep.flags.replace("g", "") + "y"), p = 0, q = 0, m;
+  if (s.length === 0) return c.exec(s) ? out : [s];
+  while (q < s.length) {
+    c.lastIndex = q;
+    m = c.exec(s);
+    if (m === null || c.lastIndex === p || (m[0].length === 0 && c.lastIndex === q && q === p)) {
+      if (m !== null && m[0].length === 0 && c.lastIndex === p) { q++; continue; }
+      q++; continue;
+    }
+    var e = c.lastIndex;
+    if (e === p) { q++; continue; }
+    out.push(s.slice(p, q));
+    if (out.length === lim) return out;
+    p = e;
+    var g;
+    for (g = 1; g < m.length; g++) { out.push(m[g]); if (out.length === lim) return out; }
+    q = p;
+  }
+  out.push(s.slice(p));
+  return out;
+};

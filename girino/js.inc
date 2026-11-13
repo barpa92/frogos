@@ -102,6 +102,7 @@ E_SPREAD    equ 27
 E_CLASS     equ 28              ; nome (NAME), extends (a), membri E_PROP (b), costruttore (c)
 E_SUPER     equ 29
 E_YIELD     equ 30              ; operando (a), flag 1 = yield*
+E_REGEX     equ 31              ; letterale /.../flags: testo completo (a)
 ; istruzioni
 S_EXPR      equ 40
 S_VAR       equ 41
@@ -162,6 +163,7 @@ TK_STR      equ 2
 TK_IDENT    equ 3
 TK_PUNCT    equ 4
 TK_TEMPLATE equ 5
+TK_REGEX    equ 6
 
 ; esiti di un'istruzione
 X_NORMAL    equ 0

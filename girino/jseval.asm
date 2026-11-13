@@ -621,7 +621,7 @@ call_function:
     mov dword [gen_starting], 0
 .normal:
     inc qword [call_depth]
-    cmp qword [call_depth], 2500
+    cmp qword [call_depth], MAXDEPTH
     jb .depthok
     mov qword [call_depth], 0
     lea rdi, [m_stack]
@@ -981,6 +981,9 @@ js_page_init:
     lea rdi, [s_asyncrun]
     call intern_c
     mov [asyncrun_kw], rax
+    lea rdi, [s_regexf]
+    call intern_c
+    mov [regex_kw], rax
     lea rdi, [src_dbase]        ; costruttori predefiniti delle classi, scritti in JavaScript
     mov esi, src_dbase_len
     call js_parse_program
@@ -1001,6 +1004,7 @@ s_classk:   db "%class", 0
 s_csk:      db "%cs", 0
 s_selfk:    db "%self", 0
 s_drain:    db "__drain", 0
+s_regexf:   db "__regex", 0
 s_asyncrun: db "__asyncRun", 0
 m_genrun:   db "il generatore e' gia' in esecuzione", 0
 m_genout:   db "yield fuori da un generatore", 0
@@ -1012,6 +1016,7 @@ src_dderiv_len equ $ - src_dderiv
 section .text
 
 STACK_SIZE equ 40*1024*1024
+MAXDEPTH equ 9000
 section .bss
 js_stack_top: resq 1
 stack_saved: resq 1
@@ -1029,6 +1034,7 @@ jump_label: resq 1
 draining:   resq 1
 drain_kw:   resq 1
 asyncrun_kw: resq 1
+regex_kw:   resq 1
 cur_gen:    resq 1
 gen_proto:  resq 1
 gen_starting: resd 2
@@ -2024,7 +2030,7 @@ eval:                           ; rdi = nodo, rsi = ambiente -> rax
     mov rbx, rdi
     mov r12, rsi
     mov eax, [rbx]
-    cmp eax, E_YIELD
+    cmp eax, E_REGEX
     ja ev_bad
     lea rcx, [rel ev_tab]
     jmp [rcx + rax*8]
@@ -3230,7 +3236,7 @@ gen_create:
     mov [r15 + G_FN], rcx
     mov [r15 + G_THIS], r12
     mov [r15 + G_ARGC], r14
-    mov qword [r15 + G_DEPTH], 2250
+    mov qword [r15 + G_DEPTH], MAXDEPTH - 250
     lea rdi, [r14*8 + 8]
     call palloc
     mov [r15 + G_ARGS], rax
@@ -3498,6 +3504,23 @@ nat_ret_this:
     mov rax, rdi
     ret
 global nat_gen_next, nat_gen_throw, nat_gen_return, nat_ret_this, gen_proto
+
+ev_regex:                       ; /testo/flags -> __regex("/testo/flags")
+    mov rdi, [global_scope]
+    mov rsi, [regex_kw]
+    call scope_find
+    test rax, rax
+    jz ev_bad
+    mov rdi, [rax + 8]
+    mov rax, STR_TAG
+    or rax, [rbx + JN_A]
+    push rax
+    mov rsi, V_UNDEF
+    mov rdx, rsp
+    mov ecx, 1
+    call call_function
+    add rsp, 8
+    jmp ev_ret
 
 ev_yield:
     push r13
@@ -4232,7 +4255,7 @@ ev_tab:
     dq ev_bad, ev_num, ev_str, ev_ident, ev_true, ev_false, ev_null, ev_undef, ev_this
     dq ev_array, ev_object, ev_func, ev_unary, ev_binary, ev_logical, ev_assign, ev_update
     dq ev_cond, ev_call, ev_new, ev_member, ev_index, ev_seq, ev_template, ev_bad
-    dq ev_typeof, ev_delete, ev_spread, ev_class, ev_super, ev_yield
+    dq ev_typeof, ev_delete, ev_spread, ev_class, ev_super, ev_yield, ev_regex
 ex_tab:
     dq ex_expr, ex_var, ex_if, ex_for, ex_forin, ex_while, ex_dowhile, ex_return
     dq ex_break, ex_continue, ex_block, ex_zero, ex_try, ex_throw, ex_switch, ex_zero

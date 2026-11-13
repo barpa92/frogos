@@ -1841,6 +1841,8 @@ parse_primary:
     je .str
     cmp eax, TK_TEMPLATE
     je .tmpl
+    cmp eax, TK_REGEX
+    je .regex
     cmp eax, TK_IDENT
     je .ident
     cmp eax, TK_PUNCT
@@ -1863,6 +1865,12 @@ parse_primary:
     jmp .adv
 .str:
     mov edi, E_STR
+    call node_new
+    mov rcx, [tok_val]
+    mov [rax + JN_A], rcx
+    jmp .adv
+.regex:
+    mov edi, E_REGEX
     call node_new
     mov rcx, [tok_val]
     mov [rax + JN_A], rcx

@@ -702,6 +702,92 @@ nat_id:                         ; __id(o): un numero che identifica l'oggetto (i
     cvtsi2sd xmm0, rax
     movq rax, xmm0
     ret
+nat_join:                       ; __join(array, separatore) -> stringa, in un solo passaggio
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    mov rbx, [rsi]
+    mov rax, PTR_MASK
+    and rbx, rax                ; array
+    mov rbp, [rsi + 8]
+    and rbp, rax                ; separatore
+    mov r12d, [rbx + O_LENGTH]
+    lea rdi, [r12*8 + 8]
+    call palloc
+    mov r13, rax                ; vettore delle stringhe
+    xor r14d, r14d              ; lunghezza totale
+    xor r15d, r15d
+.p1:
+    cmp r15d, r12d
+    jae .alloc
+    mov rax, [rbx + O_X]
+    mov rdi, [rax + r15*8]
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFA
+    jne .nstr
+    mov rcx, PTR_MASK
+    and rdi, rcx
+    mov rax, rdi
+    jmp .have
+.nstr:
+    mov rax, [str_empty]
+    mov rcx, V_UNDEF
+    cmp rdi, rcx
+    je .have
+    mov rcx, V_NULL
+    cmp rdi, rcx
+    je .have
+    call to_string
+.have:
+    mov [r13 + r15*8], rax
+    mov ecx, [rax + JS_LEN]
+    add r14, rcx
+    inc r15d
+    jmp .p1
+.alloc:
+    test r12d, r12d
+    jz .nosep
+    lea ecx, [r12d - 1]
+    mov eax, [rbp + JS_LEN]
+    imul rax, rcx
+    add r14, rax
+.nosep:
+    lea rdi, [r14 + 9]
+    call palloc
+    mov [rax + JS_LEN], r14d
+    lea rdi, [rax + JS_DATA]
+    mov r14, rax
+    xor r15d, r15d
+.p2:
+    cmp r15d, r12d
+    jae .done
+    test r15d, r15d
+    jz .nos
+    lea rsi, [rbp + JS_DATA]
+    mov ecx, [rbp + JS_LEN]
+    rep movsb
+.nos:
+    mov rax, [r13 + r15*8]
+    lea rsi, [rax + JS_DATA]
+    mov ecx, [rax + JS_LEN]
+    rep movsb
+    inc r15d
+    jmp .p2
+.done:
+    mov rax, STR_TAG
+    or rax, r14
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 nat_hasown:                     ; __hasOwn(o, k)
     push rbx
     push r12
@@ -1152,6 +1238,7 @@ js_lib_init:
     DEF [global_obj], "__lower", nat_lower
     DEF [global_obj], "__keys", nat_keys
     DEF [global_obj], "__hasOwn", nat_hasown
+    DEF [global_obj], "__join", nat_join
     DEF [global_obj], "__id", nat_id
     DEF [global_obj], "__defacc", nat_defacc
     DEF [global_obj], "__getProto", nat_getproto

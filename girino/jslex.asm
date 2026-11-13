@@ -257,6 +257,89 @@ str_escape:
     clc
     ret
 
+
+; regex_allowed: il token precedente (ancora in tok_type/tok_val) ammette una regex? -> eax
+regex_allowed:
+    mov eax, [tok_type]
+    cmp eax, TK_PUNCT
+    je .p
+    cmp eax, TK_IDENT
+    je .id
+    cmp eax, TK_EOF
+    sete al
+    movzx eax, al
+    ret
+.p:
+    mov rax, [tok_val]
+    cmp eax, ')'
+    je .no
+    cmp eax, ']'
+    je .no
+    cmp eax, '}'
+    je .no
+    cmp eax, P_INC
+    je .no
+    cmp eax, P_DEC
+    je .no
+    mov eax, 1
+    ret
+.id:                             ; dopo return, typeof... e' una regex; dopo un nome e' una divisione
+    push rsi
+    push rdx
+    mov rdi, [tok_val]
+    lea r8, [rdi + JS_DATA]
+    mov r9d, [rdi + JS_LEN]
+    lea r10, [rel rx_words]
+.w:
+    movzx ecx, byte [r10]
+    test ecx, ecx
+    jz .nw
+    cmp ecx, r9d
+    jne .skip
+    lea r11, [r10 + 1]
+    xor edx, edx
+.cmp:
+    mov al, [r11 + rdx]
+    cmp al, [r8 + rdx]
+    jne .skip
+    inc edx
+    cmp edx, ecx
+    jb .cmp
+    mov eax, 1
+    jmp .wd
+.skip:
+    movzx ecx, byte [r10]
+    lea r10, [r10 + rcx + 1]
+    jmp .w
+.nw:
+    xor eax, eax
+.wd:
+    pop rdx
+    pop rsi
+    ret
+.no:
+    xor eax, eax
+    ret
+
+section .rodata
+rx_words:
+    db 6, "return"
+    db 6, "typeof"
+    db 10, "instanceof"
+    db 2, "in"
+    db 2, "of"
+    db 3, "new"
+    db 6, "delete"
+    db 4, "void"
+    db 5, "throw"
+    db 4, "case"
+    db 2, "do"
+    db 4, "else"
+    db 5, "yield"
+    db 5, "await"
+    db 0
+section .text
+
 next_token:
     push rbx
     push r12
@@ -339,6 +422,70 @@ next_token:
     cmp ecx, 9
     jbe .number
 .notdot:
+    cmp al, '/'
+    jne .noslash
+    call regex_allowed           ; "/" dopo un operatore o all'inizio: e' un'espressione regolare
+    test eax, eax
+    jz .noslash
+    mov rdx, [lx_end]
+    mov rbx, rsi
+    lea rsi, [rsi + 1]
+    xor ecx, ecx                 ; ecx = 1 dentro [ ... ]
+.rl:
+    cmp rsi, rdx
+    jae .rbad
+    movzx eax, byte [rsi]
+    cmp al, 10
+    je .rbad
+    cmp al, '\'
+    jne .r1
+    add rsi, 2
+    jmp .rl
+.r1:
+    test ecx, ecx
+    jnz .rin
+    cmp al, '['
+    jne .r2
+    mov ecx, 1
+    jmp .rn
+.r2:
+    cmp al, '/'
+    je .rend
+    jmp .rn
+.rin:
+    cmp al, ']'
+    jne .rn
+    xor ecx, ecx
+.rn:
+    inc rsi
+    jmp .rl
+.rend:
+    inc rsi
+.rf:                             ; i flag: g i m s u y d
+    cmp rsi, rdx
+    jae .rdone
+    mov al, [rsi]
+    call ident_char
+    jz .rdone
+    inc rsi
+    mov rdx, [lx_end]
+    jmp .rf
+.rdone:
+    mov [lx_pos], rsi
+    mov rdi, rbx
+    mov rsi, rsi
+    mov rcx, rsi
+    sub rcx, rbx
+    mov rsi, rcx
+    call intern_bytes
+    mov [tok_val], rax
+    mov dword [tok_type], TK_REGEX
+    jmp .out
+.rbad:                           ; non e' una regex: resta la divisione
+    mov rsi, rbx
+    mov rdx, [lx_end]
+.noslash:
+    movzx eax, byte [rsi]
     cmp al, '#'
     jne .nohash
     mov rbx, rsi                ; nome privato #x: un identificatore come gli altri,
