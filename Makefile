@@ -78,8 +78,8 @@ build/rootfs/bin/%: user/%.asm
 GIRINO_SRC = $(wildcard girino/*.asm girino/*.inc)
 build/rootfs/bin/girino: $(GIRINO_SRC)
 	@mkdir -p $(dir $@) build/girino
-	cd girino && for f in rt html css layout net ui main; do $(ASM) -f elf64 -o ../build/girino/$$f.o $$f.asm || exit 1; done
-	$(LD) -o $@ $(addprefix build/girino/,rt.o html.o css.o layout.o net.o ui.o main.o)
+	cd girino && for f in rt html css layout net http ui main; do $(ASM) -f elf64 -o ../build/girino/$$f.o $$f.asm || exit 1; done
+	$(LD) -o $@ $(addprefix build/girino/,rt.o html.o css.o layout.o net.o http.o ui.o main.o)
 	strip $@
 
 # Albero dell'initramfs: programmi compilati + file fissi da rootfs/ + link

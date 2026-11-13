@@ -1,0 +1,868 @@
+; =============================================================================
+;  Girino - http.asm: DNS (UDP) e HTTP/1.1 (TCP)
+;  Nessuna libreria: socket, poll, read e write di Linux. Il nome si risolve
+;  chiedendo al server di /etc/resolv.conf; la pagina si scarica con
+;  "Connection: close", si decodificano le risposte "chunked" e si seguono
+;  i reindirizzamenti (fino a 6). HTTPS non c'e' ancora: lo dice la pagina.
+; =============================================================================
+bits 64
+%include "g.inc"
+
+extern palloc, read_file, url_resolve, copy_cstr, cstr_len, mem_eq
+
+RMAX        equ 8 << 20         ; massimo di una risposta (spazio di indirizzi: le pagine arrivano all'uso)
+TIMEOUT     equ 10000           ; ms senza dati
+
+section .bss
+global net_msg, final_url
+net_msg:    resq 1
+final_url:  resq 1
+http_url:   resb 2048
+tmp_url2:   resb 2048
+host_buf:   resb 256
+path_buf:   resb 2048
+req_buf:    resb 4096
+dns_buf:    resb 512
+sockaddr:   resb 16
+dns_ip:     resd 1
+port:       resd 1
+
+section .rodata
+m_https:    db "HTTPS non e' ancora supportato da Girino (c'e' solo HTTP).", 0
+m_dns:      db "Non riesco a trovare il server: nome non risolto.", 0
+m_conn:     db "Connessione rifiutata o server irraggiungibile.", 0
+m_time:     db "Il server non risponde (tempo scaduto).", 0
+m_bad:      db "Risposta non valida dal server.", 0
+m_loop:     db "Troppi reindirizzamenti.", 0
+m_big:      db "Indirizzo non valido.", 0
+s_http:     db "http://", 0
+s_https:    db "https://", 0
+r_get:      db "GET ", 0
+r_mid:      db " HTTP/1.1", 13, 10, "Host: ", 0
+r_tail:     db 13, 10, "User-Agent: Girino/0.1 (Frog)", 13, 10
+            db "Accept: text/html,text/plain;q=0.9,*/*;q=0.5", 13, 10
+            db "Accept-Encoding: identity", 13, 10
+            db "Connection: close", 13, 10, 13, 10, 0
+s_resolv:   db "/etc/resolv.conf", 0
+k_nameserver: db "nameserver", 0
+h_location: db "location:", 0
+h_te:       db "transfer-encoding:", 0
+k_chunked:  db "chunked", 0
+
+section .text
+global http_fetch
+
+; --- piccoli attrezzi -------------------------------------------------------------------
+; parse_ip: rsi = testo, rdx = fine -> eax = indirizzo (come va in rete), CF se non e' a.b.c.d
+parse_ip:
+    xor r8d, r8d                ; indirizzo costruito
+    xor r9d, r9d                ; quanti numeri
+.n:
+    xor eax, eax
+    xor ecx, ecx
+.d:
+    cmp rsi, rdx
+    jae .end
+    movzx r10d, byte [rsi]
+    sub r10d, '0'
+    cmp r10d, 9
+    ja .end
+    imul eax, eax, 10
+    add eax, r10d
+    cmp eax, 255
+    ja .bad
+    inc rsi
+    inc ecx
+    jmp .d
+.end:
+    test ecx, ecx
+    jz .bad
+    mov r10d, r9d               ; il numero va al byte r9 (ordine di rete: il primo e' il piu' basso)
+    shl r10d, 3
+    push rcx
+    mov ecx, r10d
+    shl eax, cl
+    pop rcx
+    or r8d, eax
+    inc r9d
+    cmp r9d, 4
+    je .four
+    cmp rsi, rdx
+    jae .bad
+    cmp byte [rsi], '.'
+    jne .bad
+    inc rsi
+    jmp .n
+.four:
+    cmp rsi, rdx
+    jne .bad
+    mov eax, r8d
+    clc
+    ret
+.bad:
+    stc
+    ret
+
+; poll_in: edi = fd, esi = ms -> eax > 0 se ci sono dati, 0 scaduto, < 0 errore
+poll_in:
+    sub rsp, 16
+    mov [rsp], edi
+    mov dword [rsp + 4], 1
+    mov rdi, rsp
+    mov edx, esi
+    mov esi, 1
+    SYS 7
+    add rsp, 16
+    ret
+
+; ============================================================================
+;  DNS
+; ============================================================================
+; nameserver: -> eax = indirizzo del server di /etc/resolv.conf (10.0.2.3 se manca)
+nameserver:
+    push rbx
+    push r12
+    mov rdi, s_resolv
+    call read_file
+    test rax, rax
+    jz .def
+    test rdx, rdx
+    jz .def
+    mov rsi, rax
+    lea r12, [rax + rdx]
+.line:
+    cmp rsi, r12
+    jae .def
+    mov rdi, rsi
+    mov ecx, 10
+    mov r8, k_nameserver
+.cmp:
+    mov al, [rdi]
+    cmp al, [r8]
+    jne .skip
+    inc rdi
+    inc r8
+    dec ecx
+    jnz .cmp
+.sp:
+    cmp byte [rdi], ' '
+    jne .got
+    inc rdi
+    jmp .sp
+.got:
+    mov rsi, rdi                ; fino a fine riga
+    mov rdx, rsi
+.e:
+    cmp rdx, r12
+    jae .p
+    cmp byte [rdx], ' '
+    jbe .p
+    inc rdx
+    jmp .e
+.p:
+    call parse_ip
+    jc .def
+    jmp .out
+.skip:
+    cmp rsi, r12
+    jae .def
+    cmp byte [rsi], 10
+    je .nl
+    inc rsi
+    jmp .skip
+.nl:
+    inc rsi
+    jmp .line
+.def:
+    mov eax, 0x0302000A
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; resolve: rdi = nome (stringa C) -> eax = indirizzo, CF se non si trova
+resolve_host:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rdi
+    call cstr_len
+    mov rdx, rax
+    add rdx, r12
+    mov rsi, r12
+    call parse_ip               ; gia' un numero?
+    jnc .ok
+    ; ---- richiesta DNS ----
+    lea rdi, [dns_buf]
+    mov dword [rdi], 0x00014752 ; id 0x5247, flags 0x0100 (ricorsione voluta)
+    mov word [rdi + 4], 0x0100  ; una domanda
+    mov dword [rdi + 6], 0
+    mov word [rdi + 10], 0
+    lea rdi, [dns_buf + 12]
+    mov rsi, r12
+.lab:
+    mov rdx, rdi                ; posizione della lunghezza
+    inc rdi
+    xor ecx, ecx
+.ch:
+    mov al, [rsi]
+    test al, al
+    jz .lend
+    cmp al, '.'
+    je .lend
+    mov [rdi], al
+    inc rdi
+    inc rsi
+    inc ecx
+    cmp ecx, 63
+    jb .ch
+.lend:
+    test ecx, ecx
+    jz .badname
+    mov [rdx], cl
+    cmp byte [rsi], '.'
+    jne .qend
+    inc rsi
+    jmp .lab
+.qend:
+    mov byte [rdi], 0
+    mov dword [rdi + 1], 0x01000100     ; tipo A, classe IN
+    add rdi, 5
+    lea rax, [dns_buf]
+    sub rdi, rax
+    mov r13, rdi                ; lunghezza del pacchetto
+    call nameserver
+    mov r14d, eax
+    mov edi, 2
+    mov esi, 2                  ; UDP
+    xor edx, edx
+    SYS 41
+    test eax, eax
+    js .fail
+    mov ebx, eax
+    lea rdx, [sockaddr]
+    mov word [rdx], 2
+    mov word [rdx + 2], 0x3500  ; porta 53
+    mov [rdx + 4], r14d
+    mov qword [rdx + 8], 0
+    mov r12d, 2                 ; due tentativi
+.try:
+    mov edi, ebx
+    lea rsi, [dns_buf]
+    mov rdx, r13
+    xor r10d, r10d
+    lea r8, [sockaddr]
+    mov r9d, 16
+    SYS 44
+    test rax, rax
+    js .close
+    mov edi, ebx
+    mov esi, 3000
+    call poll_in
+    test eax, eax
+    jg .recv
+    dec r12d
+    jnz .try
+    jmp .close
+.recv:
+    mov edi, ebx
+    lea rsi, [dns_buf + 256]
+    mov edx, 256
+    xor r10d, r10d
+    xor r8d, r8d
+    xor r9d, r9d
+    SYS 45
+    test rax, rax
+    jle .close
+    lea rsi, [dns_buf + 256]
+    lea rdx, [rsi + rax]
+    mov edi, ebx
+    push rdx
+    push rsi
+    SYS 3
+    pop rsi
+    pop rdx
+    call dns_answer
+    jc .fail
+    jmp .ok
+.close:
+    mov edi, ebx
+    SYS 3
+.fail:
+.badname:
+    stc
+    jmp .out
+.ok:
+    clc
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; dns_answer: rsi = risposta, rdx = fine -> eax = primo indirizzo A, CF se non ce n'e'
+dns_answer:
+    lea rax, [rsi + 12]
+    cmp rax, rdx
+    ja .no
+    cmp word [rsi], 0x4752
+    jne .no
+    movzx r8d, word [rsi + 6]   ; numero di risposte (ordine di rete)
+    rol r8w, 8
+    movzx r8d, r8w
+    movzx r9d, word [rsi + 4]   ; domande
+    rol r9w, 8
+    movzx r9d, r9w
+    mov rdi, rax
+.q:
+    test r9d, r9d
+    jz .a
+    call .skipname
+    jc .no
+    add rdi, 4
+    dec r9d
+    jmp .q
+.a:
+    test r8d, r8d
+    jz .no
+    call .skipname
+    jc .no
+    lea rax, [rdi + 10]
+    cmp rax, rdx
+    ja .no
+    movzx ecx, word [rdi]       ; tipo
+    rol cx, 8
+    movzx r10d, word [rdi + 8]  ; lunghezza dati
+    rol r10w, 8
+    movzx r10d, r10w
+    add rdi, 10
+    lea rax, [rdi + r10]
+    cmp rax, rdx
+    ja .no
+    cmp cx, 1
+    jne .next
+    cmp r10d, 4
+    jne .next
+    mov eax, [rdi]
+    clc
+    ret
+.next:
+    add rdi, r10
+    dec r8d
+    jmp .a
+.no:
+    stc
+    ret
+; .skipname: rdi = inizio del nome -> rdi dopo il nome (anche se compresso)
+.skipname:
+    cmp rdi, rdx
+    jae .sn_bad
+    movzx eax, byte [rdi]
+    test eax, eax
+    jz .sn_zero
+    cmp al, 0xC0
+    jae .sn_ptr
+    lea rdi, [rdi + rax + 1]
+    jmp .skipname
+.sn_ptr:
+    add rdi, 2
+    clc
+    ret
+.sn_zero:
+    inc rdi
+    clc
+    ret
+.sn_bad:
+    stc
+    ret
+
+; ============================================================================
+;  HTTP
+; ============================================================================
+; hdr_find: rsi = inizio intestazioni, rdx = fine, rdi = nome minuscolo con ':'
+; -> rax = valore (senza spazi iniziali), rcx = lunghezza; rax = 0 se non c'e'
+hdr_find:
+    push rbx
+    push r12
+    mov r12, rdi
+.line:
+    cmp rsi, rdx
+    jae .none
+    mov rbx, rsi
+    mov rdi, r12
+.cmp:
+    mov al, [rdi]
+    test al, al
+    jz .found
+    mov cl, [rsi]
+    or cl, 0x20
+    cmp cl, al
+    jne .skip
+    inc rsi
+    inc rdi
+    jmp .cmp
+.skip:
+    mov rsi, rbx
+.sk:
+    cmp rsi, rdx
+    jae .none
+    cmp byte [rsi], 10
+    je .nl
+    inc rsi
+    jmp .sk
+.nl:
+    inc rsi
+    jmp .line
+.found:
+.sp:
+    cmp rsi, rdx
+    jae .none
+    cmp byte [rsi], ' '
+    jne .v
+    inc rsi
+    jmp .sp
+.v:
+    mov rax, rsi
+.ve:
+    cmp rsi, rdx
+    jae .vend
+    cmp byte [rsi], 13
+    je .vend
+    cmp byte [rsi], 10
+    je .vend
+    inc rsi
+    jmp .ve
+.vend:
+    mov rcx, rsi
+    sub rcx, rax
+    jmp .out
+.none:
+    xor eax, eax
+    xor ecx, ecx
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; dechunk: rsi = corpo, rdx = fine -> rax = nuova lunghezza (decodifica sul posto)
+dechunk:
+    mov rdi, rsi                ; scrittura
+    mov r8, rsi                 ; inizio, per la lunghezza
+.l:
+    xor eax, eax                ; dimensione in esadecimale
+    xor ecx, ecx
+.h:
+    cmp rsi, rdx
+    jae .end
+    movzx r9d, byte [rsi]
+    mov r10d, r9d
+    sub r9d, '0'
+    cmp r9d, 9
+    jbe .dg
+    mov r9d, r10d
+    or r9d, 0x20
+    sub r9d, 'a' - 10
+    cmp r9d, 10
+    jb .hend
+    cmp r9d, 15
+    ja .hend
+.dg:
+    shl rax, 4
+    add rax, r9
+    inc rsi
+    inc ecx
+    jmp .h
+.hend:
+.eol:                           ; fino a fine riga (salta le estensioni)
+    cmp rsi, rdx
+    jae .end
+    cmp byte [rsi], 10
+    je .data
+    inc rsi
+    jmp .eol
+.data:
+    inc rsi
+    test ecx, ecx
+    jz .end
+    test rax, rax
+    jz .end                     ; ultimo pezzo
+    lea r9, [rsi + rax]
+    cmp r9, rdx
+    jbe .copy
+    mov rax, rdx
+    sub rax, rsi
+.copy:
+    mov rcx, rax
+    push rsi
+    rep movsb
+    pop rsi
+    add rsi, rax
+    ; dopo i dati: CRLF
+    cmp rsi, rdx
+    jae .end
+    cmp byte [rsi], 13
+    jne .nocr
+    inc rsi
+.nocr:
+    cmp rsi, rdx
+    jae .end
+    cmp byte [rsi], 10
+    jne .l
+    inc rsi
+    jmp .l
+.end:
+    mov byte [rdi], 0
+    mov rax, rdi
+    sub rax, r8
+    ret
+
+; http_fetch: rdi = indirizzo http(s) -> rax = corpo (nell'arena), rdx = byte; rax = 0 se fallisce
+; (net_msg dice perche'; final_url = indirizzo finale dopo i reindirizzamenti)
+http_fetch:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov qword [net_msg], 0
+    mov qword [final_url], 0
+    mov rsi, rdi
+    lea rdi, [http_url]
+    call copy_cstr
+    mov r15d, 6                 ; reindirizzamenti ancora permessi
+.again:
+    lea rdi, [http_url]
+    mov rsi, s_https
+    mov ecx, 8
+    call .prefix
+    test eax, eax
+    jz .plain
+    mov qword [net_msg], m_https
+    jmp .fail
+.plain:
+    lea rdi, [http_url]
+    mov rsi, s_http
+    mov ecx, 7
+    call .prefix
+    test eax, eax
+    jnz .parse
+    mov qword [net_msg], m_big
+    jmp .fail
+.parse:
+    lea rsi, [http_url + 7]
+    lea rdi, [host_buf]
+    xor ecx, ecx
+.h:
+    mov al, [rsi]
+    test al, al
+    jz .hend
+    cmp al, ':'
+    je .hend
+    cmp al, '/'
+    je .hend
+    cmp al, '?'
+    je .hend
+    cmp al, '#'
+    je .hend
+    cmp ecx, 250
+    jae .bigname
+    mov [rdi], al
+    inc rdi
+    inc rsi
+    inc ecx
+    jmp .h
+.bigname:
+    mov qword [net_msg], m_big
+    jmp .fail
+.hend:
+    mov byte [rdi], 0
+    test ecx, ecx
+    jz .bigname
+    mov dword [port], 80
+    cmp byte [rsi], ':'
+    jne .path
+    inc rsi
+    xor eax, eax
+.pn:
+    movzx ecx, byte [rsi]
+    sub ecx, '0'
+    cmp ecx, 9
+    ja .pend
+    imul eax, eax, 10
+    add eax, ecx
+    cmp eax, 65535
+    ja .bigname
+    inc rsi
+    jmp .pn
+.pend:
+    test eax, eax
+    jz .bigname
+    mov [port], eax
+.path:
+    lea rdi, [path_buf]
+    cmp byte [rsi], '/'
+    je .pcopy
+    mov byte [rdi], '/'
+    inc rdi
+.pcopy:
+    mov al, [rsi]
+    test al, al
+    jz .pend2
+    cmp al, '#'
+    je .pend2
+    mov [rdi], al
+    inc rdi
+    inc rsi
+    jmp .pcopy
+.pend2:
+    mov byte [rdi], 0
+    ; indirizzo del server
+    lea rdi, [host_buf]
+    call resolve_host
+    jnc .haveip
+    mov qword [net_msg], m_dns
+    jmp .fail
+.haveip:
+    mov r14d, eax
+    mov edi, 2
+    mov esi, 1                  ; TCP
+    xor edx, edx
+    SYS 41
+    test eax, eax
+    jns .sock
+    mov qword [net_msg], m_conn
+    jmp .fail
+.sock:
+    mov ebx, eax
+    lea rsi, [sockaddr]
+    mov word [rsi], 2
+    mov eax, [port]
+    xchg al, ah
+    mov [rsi + 2], ax
+    mov [rsi + 4], r14d
+    mov qword [rsi + 8], 0
+    mov edi, ebx
+    mov edx, 16
+    SYS 42
+    test eax, eax
+    jz .connected
+    mov qword [net_msg], m_conn
+    jmp .closefail
+.connected:
+    ; richiesta
+    lea rdi, [req_buf]
+    mov rsi, r_get
+    call copy_cstr
+    lea rsi, [path_buf]
+    call copy_cstr
+    mov rsi, r_mid
+    call copy_cstr
+    lea rsi, [host_buf]
+    call copy_cstr
+    cmp dword [port], 80
+    je .nop
+    mov byte [rdi], ':'
+    inc rdi
+    mov eax, [port]
+    call .put_num
+.nop:
+    mov rsi, r_tail
+    call copy_cstr
+    lea rsi, [req_buf]
+    mov rdx, rdi
+    sub rdx, rsi
+    mov edi, ebx
+    SYS 1
+    test rax, rax
+    jns .sent
+    mov qword [net_msg], m_conn
+    jmp .closefail
+.sent:
+    mov edi, RMAX
+    call palloc
+    mov r12, rax                ; buffer
+    xor r13d, r13d              ; byte ricevuti
+.recv:
+    mov edi, ebx
+    mov esi, TIMEOUT
+    call poll_in
+    test eax, eax
+    jg .read
+    jz .timeout
+    jmp .done
+.read:
+    mov edi, ebx
+    lea rsi, [r12 + r13]
+    mov edx, RMAX - 1
+    sub edx, r13d
+    jz .done
+    SYS 0
+    test rax, rax
+    jle .done
+    add r13, rax
+    jmp .recv
+.timeout:
+    test r13, r13
+    jnz .done
+    mov qword [net_msg], m_time
+    jmp .closefail
+.done:
+    mov edi, ebx
+    SYS 3
+    ; risposta: "HTTP/1.x NNN"
+    cmp r13, 12
+    jb .badresp
+    cmp dword [r12], 'HTTP'
+    jne .badresp
+    movzx eax, byte [r12 + 9]
+    sub eax, '0'
+    imul eax, eax, 10
+    movzx ecx, byte [r12 + 10]
+    sub ecx, '0'
+    add eax, ecx
+    imul eax, eax, 10
+    movzx ecx, byte [r12 + 11]
+    sub ecx, '0'
+    add eax, ecx
+    mov ebp, eax                ; codice di stato
+    ; fine delle intestazioni
+    mov rsi, r12
+    lea rdx, [r12 + r13]
+.hdr:
+    lea rax, [rsi + 4]
+    cmp rax, rdx
+    ja .badresp
+    cmp dword [rsi], 0x0A0D0A0D
+    je .hdrend
+    inc rsi
+    jmp .hdr
+.hdrend:
+    lea r14, [rsi + 4]          ; corpo
+    mov rdx, rsi                ; fine intestazioni
+    mov rsi, r12
+    ; reindirizzamento?
+    cmp ebp, 301
+    je .redir
+    cmp ebp, 302
+    je .redir
+    cmp ebp, 303
+    je .redir
+    cmp ebp, 307
+    je .redir
+    cmp ebp, 308
+    jne .body
+.redir:
+    push rdx
+    mov rsi, r12
+    mov rdi, h_location
+    call hdr_find
+    pop rdx
+    test rax, rax
+    jz .body
+    dec r15d
+    jz .loop
+    mov rdx, rax
+    mov rcx, rcx
+    lea rdi, [tmp_url2]
+    lea rsi, [http_url]
+    call url_resolve
+    lea rdi, [http_url]
+    lea rsi, [tmp_url2]
+    call copy_cstr
+    jmp .again
+.loop:
+    mov qword [net_msg], m_loop
+    jmp .fail
+.body:
+    push rdx
+    mov rsi, r12
+    mov rdi, h_te
+    call hdr_find
+    pop rdx
+    mov r8d, 0
+    test rax, rax
+    jz .nochunk
+    cmp rcx, 7
+    jb .nochunk
+    cmp dword [rax], 'chun'
+    je .ischunk
+    mov ecx, [rax]
+    or ecx, 0x20202020
+    cmp ecx, 'chun'
+    jne .nochunk
+.ischunk:
+    mov r8d, 1
+.nochunk:
+    lea rdx, [r12 + r13]        ; fine dei dati
+    mov rsi, r14
+    test r8d, r8d
+    jz .plainbody
+    call dechunk
+    mov rdx, rax
+    jmp .ret
+.plainbody:
+    mov rdx, rdx
+    sub rdx, rsi
+.ret:
+    mov rax, r14
+    lea rcx, [http_url]
+    mov [final_url], rcx
+    jmp .out
+.badresp:
+    mov qword [net_msg], m_bad
+    jmp .fail
+.closefail:
+    mov edi, ebx
+    SYS 3
+.fail:
+    xor eax, eax
+    xor edx, edx
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+; .prefix: rdi (stringa C) comincia con rsi (ecx byte)? -> eax
+.prefix:
+    xor eax, eax
+.pl:
+    mov dl, [rdi]
+    or dl, 0x20
+    mov r8b, [rsi]
+    or r8b, 0x20
+    cmp dl, r8b
+    jne .pnx
+    inc rdi
+    inc rsi
+    dec ecx
+    jnz .pl
+    mov eax, 1
+.pnx:
+    ret
+; .put_num: eax -> cifre decimali in rdi
+.put_num:
+    lea rsi, [req_buf + 4000]
+    mov ecx, 10
+    mov r8, rsi
+.pd:
+    xor edx, edx
+    div ecx
+    add dl, '0'
+    dec rsi
+    mov [rsi], dl
+    test eax, eax
+    jnz .pd
+.pc:
+    mov al, [rsi]
+    mov [rdi], al
+    inc rsi
+    inc rdi
+    cmp rsi, r8
+    jb .pc
+    ret

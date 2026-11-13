@@ -10,7 +10,7 @@ bits 64
 
 extern rt_init, palloc, page_reset, cstr_len, str_eq_c, utf8_next, memcpy_
 extern html_parse, get_attr, css_reset, css_collect, page_layout, page_h, page_bg, items_head
-extern fetch, url_resolve, copy_cstr, err_page, err_tail
+extern fetch, url_resolve, copy_cstr, err_page, err_tail, err_mid, net_msg, final_url
 
 TOOL_H      equ 32
 SB_W        equ 10
@@ -1313,12 +1313,31 @@ navigate:
     call copy_cstr
     lea rsi, [cur_url]
     call copy_cstr
+    mov rsi, [net_msg]
+    test rsi, rsi
+    jz .nomsg
+    push rsi
+    mov rsi, err_mid
+    call copy_cstr
+    pop rsi
+    call copy_cstr
+.nomsg:
     mov rsi, err_tail
     call copy_cstr
     mov rax, r13
     mov rdx, rdi
     sub rdx, r13
 .parse:
+    mov rsi, [final_url]        ; dopo i reindirizzamenti l'indirizzo e' un altro
+    test rsi, rsi
+    jz .noredir
+    push rax
+    push rdx
+    lea rdi, [cur_url]
+    call copy_cstr
+    pop rdx
+    pop rax
+.noredir:
     mov rsi, rax
     xor edi, edi
     call html_parse

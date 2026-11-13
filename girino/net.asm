@@ -5,7 +5,7 @@
 bits 64
 %include "g.inc"
 
-extern palloc, read_file, cstr_len, memcpy_
+extern palloc, read_file, cstr_len, memcpy_, http_fetch, net_msg, final_url
 
 section .rodata
 s_file:     db "file://", 0
@@ -24,11 +24,12 @@ home_page:
     db "</body></html>", 10, 0
 err_page:
     db "<html><head><title>Errore</title></head><body><h1>Impossibile aprire la pagina</h1><p>", 0
+err_mid:    db "<br>", 0
 err_tail:
     db "</p></body></html>", 0
 
 section .text
-global fetch, url_resolve, copy_cstr, err_page, err_tail
+global fetch, url_resolve, copy_cstr, err_page, err_tail, err_mid
 
 ; copy_cstr: rdi = dest, rsi = sorgente -> rdi dopo il terminatore scritto (0 incluso, rdi punta al 0)
 copy_cstr:
@@ -349,6 +350,8 @@ fetch:
     push rbx
     push r12
     mov rbx, rdi
+    mov qword [net_msg], 0
+    mov qword [final_url], 0
     mov rsi, s_about
     call .eq
     test eax, eax
@@ -362,13 +365,15 @@ fetch:
     add rbx, 7
 .plain:
     mov rdi, rbx
-    cmp dword [rbx], 'http'
-    je .none
+    mov eax, [rbx]
+    or eax, 0x20202020
+    cmp eax, 'http'
+    je .web
     call read_file
     jmp .out
-.none:
-    xor eax, eax
-    xor edx, edx
+.web:
+    mov rdi, rbx
+    call http_fetch
     jmp .out
 .home:
     mov rdi, home_page
