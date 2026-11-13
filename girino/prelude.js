@@ -35,7 +35,7 @@ Object.getPrototypeOf = function (o) { return __getProto(o); };
 Object.setPrototypeOf = function (o, p) { __setProto(o, p); return o; };
 Object.freeze = function (o) { return o; };
 Object.isFrozen = function (o) { return false; };
-Object.getOwnPropertyNames = function (o) { return __keys(o); };
+Object.getOwnPropertyNames = function (o) { return __allkeys(o); };
 Object.fromEntries = function (a) { var o = {}, i; for (i = 0; i < a.length; i++) o[a[i][0]] = a[i][1]; return o; };
 Object.defineProperty = function (o, k, d) {
   if (d.get) __defacc(o, k, d.get, 1);
@@ -54,7 +54,7 @@ Object.getOwnPropertyDescriptor = function (o, k) {
   return { value: o[k], writable: typeof o !== "string", enumerable: k !== "length", configurable: typeof o !== "string" };
 };
 Object.getOwnPropertyDescriptors = function (o) {
-  var r = {}, ks = __keys(o), i;
+  var r = {}, ks = __allkeys(o), i;
   for (i = 0; i < ks.length; i++) r[ks[i]] = Object.getOwnPropertyDescriptor(o, ks[i]);
   return r;
 };
@@ -2113,3 +2113,4 @@ Function.prototype = __F0.prototype;
     return c(v);
   };
 })();
+if (!Date.prototype.toGMTString) Date.prototype.toGMTString = Date.prototype.toUTCString;

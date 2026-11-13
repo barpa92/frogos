@@ -833,9 +833,7 @@ parse_for:
     call next_token
 .head:                          ; for-in/of ha la forma  nome of|in ...
     mov qword [rsp + 56], 0
-    cmp r12d, -1
-    je .hid
-    IFNP '[', .hb
+    IFNP '[', .hb                ; anche senza dichiarazione: for ([a, b] of m)
     jmp .hpat
 .hb:
     IFNP '{', .hid
@@ -2277,6 +2275,13 @@ parse_class:
     IFNP '=', .st2
     jmp .sname
 .st2:
+    IFNP '{', .st3
+    mov dword [r13 + JN_OP], 3      ; static { ... }: come un campo statico,
+    mov dword [r13 + JN_FLAGS], 10  ; ma si esegue un blocco (bit 8)
+    call parse_statement
+    mov [r13 + JN_B], rax
+    jmp .link
+.st3:
     or r14d, 2
     jmp .acc
 .sname:                         ; un membro che si chiama proprio "static"

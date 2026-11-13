@@ -804,3 +804,22 @@ var customElements = {
   whenDefined: function (n) { return Promise.resolve(this.__d[n]); },
   upgrade: function () {}
 };
+Object.defineProperty(document, 'currentScript', { get: function () { return globalThis.__curScript || null; } });
+// performance.timing e la voce "navigation" (lette dalle statistiche dei siti)
+performance.timing = (function () {
+  var t = performance.timeOrigin, k, o = {}, n = ['navigationStart', 'fetchStart', 'domainLookupStart', 'domainLookupEnd',
+    'connectStart', 'connectEnd', 'requestStart', 'responseStart', 'responseEnd', 'domLoading', 'domInteractive',
+    'domContentLoadedEventStart', 'domContentLoadedEventEnd', 'domComplete', 'loadEventStart', 'loadEventEnd'];
+  for (k = 0; k < n.length; k++) o[n[k]] = t;
+  o.unloadEventStart = o.unloadEventEnd = o.redirectStart = o.redirectEnd = o.secureConnectionStart = 0;
+  return o;
+})();
+performance.navigation = { type: 0, redirectCount: 0 };
+performance.__e.push({ name: location.href, entryType: 'navigation', startTime: 0, duration: 0, type: 'navigate',
+  fetchStart: 0, responseStart: 0, responseEnd: 0, domInteractive: 0, domContentLoadedEventEnd: 0, loadEventEnd: 0 });
+var HTMLVideoElement = Node, HTMLAudioElement = Node, HTMLMediaElement = Node, HTMLCanvasElement = Node,
+    HTMLIFrameElement = Node, HTMLButtonElement = Node, HTMLSelectElement = Node, HTMLTextAreaElement = Node,
+    HTMLLinkElement = Node, HTMLStyleElement = Node, HTMLTemplateElement = Node, HTMLBodyElement = Node,
+    HTMLHeadElement = Node, HTMLHtmlElement = Node, HTMLSpanElement = Node, HTMLParagraphElement = Node,
+    HTMLUListElement = Node, HTMLLIElement = Node, HTMLTableElement = Node, Document = Node, HTMLDocument = Node,
+    CharacterData = Node, Comment = Node, ShadowRoot = Node;

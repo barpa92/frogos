@@ -100,3 +100,24 @@ var n = 5; n.x = 1; "s".y = 2; console.log("ok")
   const o = { a: 1 }; Object.defineProperty(o, "a", { enumerable: true }); Object.defineProperty(o, "b", {});
   console.log(F.prototype.m, o.a, "b" in o, o.b);
 })();
+// prototype, constructor e metodi di classe non enumerabili (Object.assign tra classi)
+(function () {
+function F() {} F.s = 1; F.prototype.m = function () {};
+class C { static t = 2; meth() {} get g() { return 1; } }
+function G() {} Object.assign(G, F);
+console.log(Object.keys(F).join(), Object.keys(F.prototype).join(), Object.keys(C).join(), Object.keys(C.prototype).join(), G.prototype === F.prototype);
+console.log(Object.getOwnPropertyNames(C.prototype).sort().join(), Object.getOwnPropertyNames(F.prototype).sort().join(), JSON.stringify(new C()), Object.entries(F).join());
+var o = { constructor: 5, prototype: 6 }; console.log(Object.keys(o).join());
+})();
+// regex dopo } (fine di un blocco o di una funzione)
+(function () {
+function oL(e) { return 1 }/[1-9]/.test("5") && console.log("regex dopo }");
+{ let y = 2 } /re/.test("re") && console.log("regex dopo blocco");
+var t = `${1}/${2}`; var q = (function () { return 8 })() / 2; console.log(t, q);
+if (true) { } /x/g.exec("x") && console.log("dopo if");
+})();
+// escape unicode negli identificatori (Angular: \u0275prov)
+(function () {
+var o = { \u0061b: 1, \uFB01: 2, \u{62}c: 3 }; console.log(o.ab, o["\uFB01"], o.\u0061b, o.bc);
+var \u0275prov = 5; console.log(\u0275prov);
+})();

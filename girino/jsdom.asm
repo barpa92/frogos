@@ -46,6 +46,7 @@ c_location: db "location", 0
 c_click: db "click", 0
 c_src: db "src", 0
 c_modsrc: db "__modsrc", 0
+c_curscript: db "__curScript", 0
 c_modurl: db "__modurl", 0
 modcall: db "__runModule(__modsrc, __modurl);"
 modcall_len equ $ - modcall
@@ -2303,6 +2304,25 @@ run_script_node:
     push r12
     xor r12d, r12d
     mov rbx, rdi
+    call .cur                   ; document.currentScript durante lo script
+    call .body
+    mov rsi, V_NULL             ; e poi di nuovo null
+    lea rdi, [c_curscript]
+    call global_def
+    pop r12
+    pop rbx
+    ret
+.cur:
+    mov rdi, rbx
+    call wrap_node
+    mov rsi, rax
+    lea rdi, [c_curscript]
+    jmp global_def
+.body:
+    push rbx
+    push r12
+    xor r12d, r12d
+    mov rdi, rbx
     lea rsi, [c_type]
     call get_attr
     test rax, rax

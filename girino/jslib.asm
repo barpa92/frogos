@@ -15,6 +15,7 @@ extern obj_find, obj_put, obj_get, native_new, key_from_value, to_string, to_num
 extern global_obj, proto_object, proto_function, proto_array, proto_string, proto_number
 extern proto_boolean, proto_error, k_length, k_prototype, k_constructor, k_name, k_message
 extern str_empty, str_undefined, num_to_str, call_function, collect_keys, parse_index
+extern keys_all
 extern pow_d, fmod_d, fn_prototype, js_run_script, throw_type, make_error, js_throw
 extern num_is_int, str_to_num, js_typeof, get_member, arr_bad_len, arr_too_big
 
@@ -704,6 +705,11 @@ nat_classof:                    ; __classOf(v): classe dell'oggetto, -1 se non l
     ret
 
 ; ---- oggetti ----------------------------------------------------------------------------
+nat_allkeys:                    ; __allkeys(o): anche le non enumerabili (getOwnPropertyNames)
+    mov byte [keys_all], 1
+    call nat_keys
+    mov byte [keys_all], 0
+    ret
 nat_keys:
     push rbx
     mov rbx, [rsi]
@@ -1939,6 +1945,7 @@ js_lib_init:
     DEF [global_obj], "__upper", nat_upper
     DEF [global_obj], "__lower", nat_lower
     DEF [global_obj], "__keys", nat_keys
+    DEF [global_obj], "__allkeys", nat_allkeys
     DEF [global_obj], "__hasOwn", nat_hasown
     DEF [global_obj], "__join", nat_join
     DEF [global_obj], "__id", nat_id

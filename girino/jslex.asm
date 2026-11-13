@@ -397,11 +397,9 @@ regex_allowed:
     mov rax, [tok_val]
     cmp eax, ')'
     je .no
-    cmp eax, ']'
-    je .no
-    cmp eax, '}'
-    je .no
-    cmp eax, P_INC
+    cmp eax, ']'                ; dopo } si': fine di un blocco o di una funzione
+    je .no                      ; ({}/2 non ha senso; se non e' una regex valida
+    cmp eax, P_INC              ; si torna comunque alla divisione)
     je .no
     cmp eax, P_DEC
     je .no
@@ -624,27 +622,77 @@ next_token:
     je .string
     cmp al, '`'
     je .template
+    cmp al, '\'                ; \u0061bc: un identificatore con escape
+    je .ident
     call ident_char
     jnz .ident
     jmp .punct
 ; ---------------------------------------------------------------- identificatore
 .ident:
     mov rbx, rsi
+    xor r12d, r12d              ; 1 = contiene escape \uXXXX / \u{...}
 .il:
     cmp rsi, rdx
     jae .ie
     mov al, [rsi]
+    cmp al, '\'
+    je .iesc
     call ident_char
     jz .ie
     inc rsi
     mov rdx, [lx_end]
     jmp .il
+.iesc:
+    lea rcx, [rsi + 1]
+    cmp rcx, rdx
+    jae .ie
+    cmp byte [rcx], 'u'
+    jne .ie
+    mov r12d, 1
+    add rsi, 2
+    cmp rsi, rdx
+    jae .ie
+    cmp byte [rsi], '{'
+    jne .i4
+.ib:
+    inc rsi
+    cmp rsi, rdx
+    jae .ie
+    cmp byte [rsi], '}'
+    jne .ib
+    inc rsi
+    jmp .il
+.i4:
+    add rsi, 4
+    cmp rsi, rdx
+    jbe .il
+    mov rsi, rdx
+    jmp .il
 .ie:
     mov [lx_pos], rsi
+    test r12d, r12d
+    jnz .idec
     mov rdi, rbx
     mov rcx, rsi
     sub rcx, rbx
     mov rsi, rcx
+    call intern_bytes
+    mov [tok_val], rax
+    mov dword [tok_type], TK_IDENT
+    jmp .out
+.idec:                          ; si decodifica come una stringa (sempre piu' corto)
+    mov rdi, rsi
+    sub rdi, rbx
+    add rdi, 8
+    call palloc
+    push rax
+    mov rdi, rax
+    mov rsi, rbx
+    mov rdx, [lx_pos]
+    xor r8d, r8d
+    call str_escape
+    mov rsi, rax
+    pop rdi
     call intern_bytes
     mov [tok_val], rax
     mov dword [tok_type], TK_IDENT

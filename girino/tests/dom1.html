@@ -50,3 +50,5 @@ var cl = dx.classList; cl.add('c', 'a'); cl.remove('b'); var rp = cl.replace('c'
 r1.push(cl.length, cl.value, rp, cl.contains('d'), [...cl].join('/'), cl instanceof DOMTokenList, cl.toggle('e', false), cl.item(5));
 console.log('dom: dataset ' + r1.join(' '));
 </script>
+<script id=cs>console.log('dom: currentScript ' + document.currentScript.id + ' ' + typeof performance.timing.navigationStart);</script>
+<script>setTimeout(function () { console.log('dom: dopo ' + document.currentScript); }, 0);</script>

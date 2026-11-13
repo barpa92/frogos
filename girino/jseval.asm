@@ -29,6 +29,8 @@ ret_val:        resq 1
 call_depth:     resq 1
 global_scope:   resq 1
 cur_scope_hint: resq 1
+keys_all:       resb 1          ; collect_keys: 1 = anche le non enumerabili
+alignb 8
 disp_tab:       resq 64
 msgbuf:         resb 512
 
@@ -68,7 +70,7 @@ global js_stack_top, stack_saved, cur_gen, gen_reg, scope_free, js_throw, throw_
 global make_error, scope_new, scope_define, get_var, set_var, call_function, run_protected
 global eval, exec, exec_list, report_exception
 global to_str_hook_native, make_closure, lookup_this, iterate_to_array, has_property, to_int32
-global scope_find_local, fn_prototype_get, throw_type_set
+global scope_find_local, fn_prototype_get, throw_type_set, keys_all
 global collect_keys, parse_index, fmod_d, copy_props, js_run_script, js_call_safe, js_page_init, instance_of, throw_not_function_str, pow_d, fn_prototype, binop_apply, new_flag, scope_find, get_var_soft
 
 ; ============================================================================
@@ -2222,6 +2224,59 @@ iter_step:
     ret
 
 ; collect_keys: rdi = valore, rsi = array di destinazione: i nomi delle proprieta' (per for-in)
+; nonenum: rbx = oggetto, rsi = chiave, rdi = valore -> eax = 1 se non e' enumerabile.
+; Girino non ha attributi per proprieta': queste sono le regole che il JS rispetta sempre
+; (Object.assign(Figlio, Padre) non deve copiare prototype).
+nonenum:
+    xor eax, eax
+    cmp byte [keys_all], 0
+    jne .r
+    cmp rsi, [k_prototype]
+    jne .c
+    cmp dword [rbx + O_CLASS], C_FUNCTION
+    je .yes
+    cmp dword [rbx + O_CLASS], C_NATIVE
+    je .yes
+.c:
+    mov rcx, rdi
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .r
+    mov rcx, PTR_MASK
+    and rcx, rdi
+    cmp dword [rcx + O_CLASS], C_ACCESSOR
+    jne .f
+    mov rdx, [rcx + O_X]            ; get/set di classe: si guarda la funzione
+    mov r8, rdx
+    shr r8, 48
+    cmp r8d, 0xFFFB
+    jne .y2
+    mov rcx, PTR_MASK
+    and rcx, rdx
+    jmp .f
+.y2:
+    mov rdx, [rcx + O_Y]
+    mov r8, rdx
+    shr r8, 48
+    cmp r8d, 0xFFFB
+    jne .r
+    mov rcx, PTR_MASK
+    and rcx, rdx
+.f:
+    cmp dword [rcx + O_CLASS], C_FUNCTION
+    je .fn
+    cmp dword [rcx + O_CLASS], C_NATIVE
+    jne .r
+.fn:
+    cmp rsi, [k_constructor]
+    je .yes
+    test dword [rcx + O_FLAGS], OF_METHOD
+    jz .r
+.yes:
+    mov eax, 1
+.r:
+    ret
+
 collect_keys:
     push rbx
     push r12
@@ -2277,6 +2332,10 @@ collect_keys:
     mov rsi, [rax]
     cmp byte [rsi + JS_DATA], 2     ; campo privato (1) o simbolo (2): non si elenca
     jbe .pskip
+    mov rdi, [rax + 8]
+    call nonenum                    ; prototype, constructor, metodi di classe: nemmeno
+    test eax, eax
+    jnz .pskip
     mov rcx, STR_TAG
     or rsi, rcx
     mov rdi, r12
@@ -3402,6 +3461,9 @@ ev_class:
     mov rsi, r15
     call make_closure
     pop rsi
+    mov rcx, PTR_MASK           ; metodo di classe: non enumerabile (collect_keys)
+    and rcx, rax
+    or dword [rcx + O_FLAGS], OF_METHOD
     mov rdx, rax
     mov rdi, r14
     test dword [rbp + JN_FLAGS], 2
@@ -3440,6 +3502,8 @@ ev_class:
     mov [rax + SC_THIS], rcx
     mov rsi, rax
     mov rdi, [rbp + JN_B]
+    test dword [rbp + JN_FLAGS], 8  ; static { ... }: si esegue, nessuna proprieta'
+    jnz .sblock
     mov rax, V_UNDEF
     test rdi, rdi
     jz .sv
@@ -3449,6 +3513,10 @@ ev_class:
     pop rsi
     mov rdi, r13
     call obj_put
+    jmp .next
+.sblock:
+    call exec
+    pop rsi
 .next:
     mov rbp, [rbp + JN_NEXT]
     jmp .ml
