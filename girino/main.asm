@@ -1,0 +1,276 @@
+; =============================================================================
+;  Girino - main.asm: punto d'ingresso
+;    girino --tree file.html           stampa l'albero del documento
+; =============================================================================
+bits 64
+%include "g.inc"
+
+extern rt_init, read_file, html_parse, out_str, out_cstr, out_char, out_num, out_flush, fatal
+extern str_eq_c, cstr_len, parse_uint, css_collect, page_layout, page_h, page_bg
+
+section .rodata
+m_usage:    db "uso: girino --tree FILE | --dump FILE [larghezza]", 0
+o_dump:     db "--dump", 0
+s_page:     db "pagina altezza=", 0
+s_bg:       db " sfondo=", 0
+s_rect:     db "RETT", 0
+s_border:   db "CORN", 0
+s_titem:    db "TESTO", 0
+s_q:        db ' "', 0
+m_open:     db "girino: non riesco ad aprire il file", 0
+o_tree:     db "--tree", 0
+s_text:     db "#text ", 0
+
+section .text
+global _start
+_start:
+    mov r12, [rsp]              ; argc
+    lea r13, [rsp + 8]          ; argv
+    call rt_init
+    cmp r12, 3
+    jb .usage
+    mov rdi, [r13 + 8]
+    call cstr_len
+    mov rdx, rax
+    mov rdi, [r13 + 8]
+    mov rsi, o_tree
+    call str_eq_c
+    mov r14d, eax               ; 1 = --tree
+    test eax, eax
+    jnz .mode
+    mov rdi, [r13 + 8]
+    call cstr_len
+    mov rdx, rax
+    mov rdi, [r13 + 8]
+    mov rsi, o_dump
+    call str_eq_c
+    test eax, eax
+    jz .usage
+.mode:
+    mov rdi, [r13 + 16]
+    call read_file
+    test rax, rax
+    jz .noopen
+    mov rsi, rax
+    xor edi, edi
+    call html_parse
+    mov rbx, rax
+    test r14d, r14d
+    jz .dump
+    mov rdi, rbx
+    xor esi, esi
+    call dump_tree
+    jmp .end
+.dump:
+    mov r15d, 800
+    cmp r12, 4
+    jb .lay
+    mov rsi, [r13 + 24]
+    mov rdi, rsi
+    call cstr_len
+    lea rdx, [rsi + rax]
+    call parse_uint
+    test rax, rax
+    jz .lay
+    mov r15d, eax
+.lay:
+    mov rdi, rbx
+    call css_collect
+    mov rdi, rbx
+    mov esi, r15d
+    call page_layout
+    mov rbx, rax
+    mov rsi, s_page
+    call out_cstr
+    mov eax, [page_h]
+    call out_num
+    mov rsi, s_bg
+    call out_cstr
+    mov eax, [page_bg]
+    call out_hex
+    mov al, 10
+    call out_char
+    call dump_items
+.end:
+    call out_flush
+    xor edi, edi
+    SYS 60
+.usage:
+    mov rsi, m_usage
+    call fatal
+.noopen:
+    mov rsi, m_open
+    call fatal
+
+; out_hex: eax -> #rrggbb
+out_hex:
+    push rbx
+    mov ebx, eax
+    mov al, '#'
+    call out_char
+    mov ecx, 24
+.h:
+    sub ecx, 4
+    mov eax, ebx
+    shr eax, cl
+    and eax, 15
+    cmp al, 10
+    jb .d
+    add al, 'a' - '0' - 10
+.d:
+    add al, '0'
+    push rcx
+    call out_char
+    pop rcx
+    test ecx, ecx
+    jnz .h
+    pop rbx
+    ret
+
+; out_field: eax = intero con segno preceduto da uno spazio
+out_field:
+    push rax
+    mov al, ' '
+    call out_char
+    pop rax
+    jmp out_num
+
+; dump_items: rbx = lista di disegno
+dump_items:
+    push rbx
+    push r12
+.l:
+    test rbx, rbx
+    jz .out
+    mov eax, [rbx + I_TYPE]
+    mov rsi, s_rect
+    cmp eax, IT_RECT
+    je .p
+    mov rsi, s_border
+    cmp eax, IT_BORDER
+    je .p
+    mov rsi, s_titem
+.p:
+    call out_cstr
+    movsxd rax, dword [rbx + I_X]
+    call out_field
+    movsxd rax, dword [rbx + I_Y]
+    call out_field
+    movsxd rax, dword [rbx + I_W]
+    call out_field
+    movsxd rax, dword [rbx + I_H]
+    call out_field
+    mov al, ' '
+    call out_char
+    mov eax, [rbx + I_COLOR]
+    call out_hex
+    cmp dword [rbx + I_TYPE], IT_TEXT
+    jne .nl
+    mov eax, [rbx + I_FLAGS]
+    call out_field
+    mov rsi, s_q
+    call out_cstr
+    mov rsi, [rbx + I_TEXT]
+    mov rdx, [rbx + I_TLEN]
+    call out_str
+    mov al, '"'
+    call out_char
+.nl:
+    mov al, 10
+    call out_char
+    mov rbx, [rbx + I_NEXT]
+    jmp .l
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; dump_tree: rdi = nodo, esi = profondita'
+dump_tree:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov r12d, esi
+    mov r13d, esi
+.ind:
+    test r13d, r13d
+    jz .node
+    mov al, ' '
+    call out_char
+    call out_char
+    dec r13d
+    jmp .ind
+.node:
+    cmp dword [rbx + N_TYPE], NT_TEXT
+    jne .elem
+    mov rsi, s_text
+    call out_cstr
+    mov al, '"'
+    call out_char
+    mov rsi, [rbx + N_TEXT]
+    mov rdx, [rbx + N_TLEN]
+.tx:
+    test rdx, rdx
+    jz .txend
+    mov al, [rsi]
+    cmp al, 10
+    jne .txc
+    mov al, '\'
+    call out_char
+    mov al, 'n'
+.txc:
+    call out_char
+    inc rsi
+    dec rdx
+    jmp .tx
+.txend:
+    mov al, '"'
+    call out_char
+    jmp .nl
+.elem:
+    mov al, '<'
+    call out_char
+    mov rsi, [rbx + N_TEXT]
+    mov rdx, [rbx + N_TLEN]
+    call out_str
+    mov r13, [rbx + N_ATTRS]
+.at:
+    test r13, r13
+    jz .atend
+    mov al, ' '
+    call out_char
+    mov rsi, [r13 + A_NAME]
+    mov rdx, [r13 + A_NLEN]
+    call out_str
+    mov al, '='
+    call out_char
+    mov al, '"'
+    call out_char
+    mov rsi, [r13 + A_VAL]
+    mov rdx, [r13 + A_VLEN]
+    call out_str
+    mov al, '"'
+    call out_char
+    mov r13, [r13 + A_NEXT]
+    jmp .at
+.atend:
+    mov al, '>'
+    call out_char
+.nl:
+    mov al, 10
+    call out_char
+    mov r13, [rbx + N_FIRST]
+.kids:
+    test r13, r13
+    jz .out
+    mov rdi, r13
+    lea esi, [r12 + 1]
+    call dump_tree
+    mov r13, [r13 + N_NEXT]
+    jmp .kids
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret

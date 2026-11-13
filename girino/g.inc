@@ -1,0 +1,118 @@
+; Girino - g.inc: strutture e macro comuni
+
+%macro SYS 1
+    mov eax, %1
+    syscall
+%endmacro
+
+; --- nodo del documento ---------------------------------------------------------
+N_TYPE      equ 0               ; dword: NT_*
+N_TAG       equ 4               ; dword: T_* (0 = sconosciuto)
+N_PARENT    equ 8
+N_FIRST     equ 16
+N_LAST      equ 24
+N_NEXT      equ 32
+N_PREV      equ 40
+N_TEXT      equ 48              ; testo (nodi di testo) o nome del tag
+N_TLEN      equ 56
+N_ATTRS     equ 64              ; lista degli attributi
+N_STYLE     equ 72              ; stile calcolato
+N_JS        equ 80              ; oggetto JavaScript che lo rappresenta
+N_ID        equ 88              ; attributo id (ptr, len)
+N_IDLEN     equ 96
+N_CLASS     equ 104             ; attributo class
+N_CLASSLEN  equ 112
+N_X         equ 120             ; dword: riquadro dopo l'impaginazione
+N_Y         equ 124
+N_W         equ 128
+N_H         equ 132
+N_HANDLERS  equ 136             ; ascoltatori di eventi (JavaScript)
+N_SIZEOF    equ 144
+
+NT_ELEMENT  equ 1
+NT_TEXT     equ 3
+NT_DOCUMENT equ 9
+
+A_NEXT      equ 0
+A_NAME      equ 8
+A_NLEN      equ 16
+A_VAL       equ 24
+A_VLEN      equ 32
+A_SIZEOF    equ 40
+
+; --- tag conosciuti (l'ordine e' quello della tabella in html.asm) ---------------
+%assign _t 1
+%macro TAGDEF 1-*
+  %rep %0
+    T_%1 equ _t
+    %assign _t _t + 1
+    %rotate 1
+  %endrep
+%endmacro
+TAGDEF HTML, HEAD, TITLE, BODY, STYLE, SCRIPT, DIV, P, SPAN, A, H1, H2, H3, H4, H5, H6
+TAGDEF UL, OL, LI, BR, HR, IMG, B, STRONG, I, EM, U, PRE, CODE, TABLE, TR, TD, TH
+TAGDEF BUTTON, INPUT, FORM, CENTER, BLOCKQUOTE, META, LINK, HEADER, FOOTER, NAV
+TAGDEF SECTION, ARTICLE, MAIN, SMALL, BIG, FONT, SUP, SUB, LABEL, TEXTAREA, SELECT
+TAGDEF OPTION, NOSCRIPT, TBODY, THEAD, TFOOT, DL, DT, DD, ASIDE, FIGURE, CAPTION
+TAGDEF IFRAME, SVG, CANVAS, VIDEO, AUDIO, ADDRESS, TT, S, DEL, INS, MARK, KBD
+T_COUNT equ _t
+
+; --- stile calcolato ---------------------------------------------------------------
+S_DISPLAY   equ 0               ; byte: D_*
+S_BOLD      equ 1
+S_ITALIC    equ 2
+S_UNDER     equ 3
+S_ALIGN     equ 4               ; 0 sinistra, 1 centro, 2 destra
+S_PRE       equ 5               ; white-space: pre
+S_SCALE     equ 6               ; ingrandimento del font (1..3)
+S_LIST      equ 7               ; 0 niente, 1 pallino, 2 numero
+S_COLOR     equ 8               ; dword 0x00RRGGBB
+S_BG        equ 12              ; dword; NOCOLOR = trasparente
+S_BCOLOR    equ 16
+S_BW        equ 20              ; dword: spessore del bordo
+S_MT        equ 24              ; margini (dword, px)
+S_MR        equ 28
+S_MB        equ 32
+S_ML        equ 36
+S_PT        equ 40              ; imbottitura
+S_PR        equ 44
+S_PB        equ 48
+S_PL        equ 52
+S_WIDTH     equ 56              ; dword: px, AUTO, oppure percentuale | PCT
+S_HEIGHT    equ 60
+S_MAXW      equ 64
+S_FLAGS     equ 68              ; dword: SF_*
+S_SIZEOF    equ 72
+
+D_NONE      equ 0
+D_BLOCK     equ 1
+D_INLINE    equ 2
+D_LISTITEM  equ 3
+D_TABLE     equ 4
+D_ROW       equ 5
+D_CELL      equ 6
+D_IBLOCK    equ 7               ; inline-block: un riquadro dentro la riga
+NOCOLOR     equ 0xFF000000
+AUTO        equ 0x7FFFFFFF
+PCT         equ 0x40000000
+SF_MLAUTO   equ 1               ; margin-left: auto
+SF_MRAUTO   equ 2
+SF_CENTER   equ 4               ; tabella da centrare
+
+; --- elemento della lista di disegno -------------------------------------------------
+I_TYPE      equ 0               ; dword: IT_*
+I_X         equ 4
+I_Y         equ 8
+I_W         equ 12
+I_H         equ 16
+I_COLOR     equ 20
+I_TEXT      equ 24
+I_TLEN      equ 32
+I_NODE      equ 40              ; nodo da cui viene (per i clic)
+I_FLAGS     equ 48              ; testo: bit 0 grassetto, 1 corsivo, 2 sottolineato, 8.. scala; cornice: spessore
+I_BG        equ 52              ; testo: colore dietro (NOCOLOR = niente)
+I_NEXT      equ 56
+I_SIZEOF    equ 64
+IT_RECT     equ 1               ; rettangolo pieno
+IT_TEXT     equ 2
+IT_BORDER   equ 3               ; cornice (spessore in I_FLAGS)

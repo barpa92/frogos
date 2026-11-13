@@ -1,0 +1,2089 @@
+; =============================================================================
+;  Girino - layout.asm: impaginazione
+;  Dall'albero con gli stili alla "lista di disegno": rettangoli, cornici e
+;  pezzi di testo con le loro coordinate nella pagina. Chi disegna (o chi
+;  stampa la pagina come testo) scorre solo quella lista.
+;  Il carattere e' a larghezza fissa (8x16, ingrandito 2 o 3 volte per i
+;  titoli): la larghezza di una parola e' una moltiplicazione.
+;  - blocchi uno sotto l'altro, con margini che si fondono
+;  - testo che va a capo tra le parole, allineato a sinistra, centro o destra
+;  - elenchi, tabelle (colonne larghe quanto serve), campi e pulsanti
+; =============================================================================
+bits 64
+%include "g.inc"
+
+extern salloc, scratch_reset, get_attr, parse_uint, str_eq_c, style_tree, view_w
+
+TB_N        equ 0               ; colonne
+TB_MIN      equ 4               ; somma delle larghezze minime
+TB_MAX      equ 8               ; somma delle larghezze comode
+TB_ARR      equ 16              ; min[n], max[n], w[n]
+TB_SIZEOF   equ 24
+
+section .bss
+global page_h, page_bg, items_head
+ly:         resd 1              ; dove si scrive, in verticale
+lpend:      resd 1              ; margine in sospeso (si fonde col prossimo)
+lcx:        resd 1              ; il contenitore: bordo sinistro...
+lcw:        resd 1              ; ...e larghezza
+line_x:     resd 1              ; quanto e' piena la riga
+line_h:     resd 1
+page_h:     resd 1
+page_bg:    resd 1
+m_cur:      resd 1              ; misure: riga in corso, riga piu' lunga, parola piu' lunga
+m_max:      resd 1
+m_min:      resd 1
+at_tlen:    resd 1              ; riquadri (campi, pulsanti, immagini): testo...
+at_bg:      resd 1              ; ...sfondo...
+at_kind:    resd 1              ; ...e tipo: 0 con cornice, 1 solo testo, 2 pulsante
+line_prev:  resq 1              ; l'ultimo elemento prima della riga in corso
+items_head: resq 1
+items_tail: resq 1
+blk_bg:     resq 1              ; sfondo e cornice dell'ultimo blocco chiuso
+blk_border: resq 1
+at_text:    resq 1
+line_open:  resb 1
+line_space: resb 1              ; c'e' uno spazio da mettere prima della prossima parola
+lalign:     resb 1
+force_w:    resb 1              ; il prossimo blocco occupa tutto il contenitore (celle)
+nowrap:     resb 1
+m_space:    resb 1
+
+section .rodata
+bullet:     db 0xE2, 0x80, 0xA2
+a_alt:      db "alt", 0
+a_width:    db "width", 0
+a_height:   db "height", 0
+a_type:     db "type", 0
+a_value:    db "value", 0
+a_size:     db "size", 0
+a_cols:     db "cols", 0
+a_rows:     db "rows", 0
+a_checked:  db "checked", 0
+a_colspan:  db "colspan", 0
+a_border:   db "border", 0
+k_submit:   db "submit", 0
+k_button:   db "button", 0
+k_reset:    db "reset", 0
+k_checkbox: db "checkbox", 0
+k_radio:    db "radio", 0
+k_password: db "password", 0
+t_submit:   db "Invia"
+t_reset:    db "Azzera"
+t_cb0:      db "[ ]"
+t_cb1:      db "[x]"
+t_rd0:      db "( )"
+t_rd1:      db "(o)"
+
+section .text
+global page_layout, utf8_count, utf8_prefix
+
+; --- attrezzi ------------------------------------------------------------------------
+; utf8_count: rsi = testo, rdx = byte -> eax = caratteri. Tiene rsi, rdx.
+utf8_count:
+    xor eax, eax
+    xor ecx, ecx
+.l:
+    cmp rcx, rdx
+    jae .ret
+    mov r8b, [rsi + rcx]
+    and r8b, 0xC0
+    cmp r8b, 0x80
+    je .n
+    inc eax
+.n:
+    inc rcx
+    jmp .l
+.ret:
+    ret
+
+; utf8_prefix: rsi = testo, rdx = byte, ecx = caratteri al massimo
+; -> rdx = byte dei primi caratteri, eax = quanti sono
+utf8_prefix:
+    xor eax, eax
+    xor r8d, r8d
+.l:
+    cmp r8, rdx
+    jae .ret
+    mov r9b, [rsi + r8]
+    and r9b, 0xC0
+    cmp r9b, 0x80
+    je .n
+    cmp eax, ecx
+    jae .ret
+    inc eax
+.n:
+    inc r8
+    jmp .l
+.ret:
+    mov rdx, r8
+    ret
+
+; trim: rsi, rdx = testo -> lo stesso senza spazi in testa e in coda
+trim:
+    test rdx, rdx
+    jz .ret
+    cmp byte [rsi], ' '
+    ja .tail
+    inc rsi
+    dec rdx
+    jmp trim
+.tail:
+    cmp byte [rsi + rdx - 1], ' '
+    ja .ret
+    dec rdx
+    jnz .tail
+.ret:
+    ret
+
+; attr_num: rdi = nodo, rsi = nome, edx = valore se manca -> eax
+attr_num:
+    push rbx
+    mov ebx, edx
+    call get_attr
+    test rax, rax
+    jz .def
+    mov rsi, rax
+    add rdx, rax
+    call parse_uint
+    test ecx, ecx
+    jz .def
+    pop rbx
+    ret
+.def:
+    mov eax, ebx
+    pop rbx
+    ret
+
+; resolve: eax = lunghezza (px, AUTO o percentuale), ecx = riferimento
+; -> eax = px o AUTO; edx = 1 se era una percentuale. Tocca solo rax, rdx, r11.
+resolve:
+    xor edx, edx
+    cmp eax, AUTO
+    je .ret
+    test eax, eax
+    js .zero
+    test eax, PCT
+    jz .ret
+    and eax, 0xFFFF
+    imul eax, ecx
+    mov r11d, 100
+    div r11d
+    mov edx, 1
+.ret:
+    ret
+.zero:
+    xor eax, eax
+    ret
+
+; item_new: edi = tipo -> rax = nuovo elemento in coda alla lista di disegno
+item_new:
+    push rdi
+    mov edi, I_SIZEOF
+    call salloc
+    pop rdi
+    mov [rax + I_TYPE], edi
+    mov dword [rax + I_BG], NOCOLOR
+    mov rcx, [items_tail]
+    test rcx, rcx
+    jz .first
+    mov [rcx + I_NEXT], rax
+    jmp .t
+.first:
+    mov [items_head], rax
+.t:
+    mov [items_tail], rax
+    ret
+
+; ============================================================================
+;  Righe
+; ============================================================================
+; Finche' la riga e' aperta i suoi elementi hanno coordinate relative: I_X dal
+; bordo del contenitore, I_Y = distanza dal fondo della riga. line_flush le
+; rende definitive (allineamento compreso) e scende di una riga.
+line_flush:
+    cmp byte [line_open], 0
+    je .ret
+    mov rax, [line_prev]
+    test rax, rax
+    jz .head
+    mov rax, [rax + I_NEXT]
+    jmp .go
+.head:
+    mov rax, [items_head]
+.go:
+    xor r8d, r8d                ; spostamento per l'allineamento
+    mov ecx, [lcw]
+    sub ecx, [line_x]
+    jle .l
+    cmp byte [lalign], 1
+    jne .a2
+    shr ecx, 1
+    mov r8d, ecx
+    jmp .l
+.a2:
+    cmp byte [lalign], 2
+    jne .l
+    mov r8d, ecx
+.l:
+    test rax, rax
+    jz .done
+    mov ecx, [rax + I_X]
+    add ecx, r8d
+    add ecx, [lcx]
+    mov [rax + I_X], ecx
+    mov ecx, [line_h]           ; i piccoli accanto ai grandi: sulla stessa linea di base
+    sub ecx, [rax + I_Y]
+    sub ecx, [rax + I_H]
+    mov edx, ecx
+    sar edx, 2
+    sub ecx, edx
+    add ecx, [ly]
+    mov [rax + I_Y], ecx
+    mov rax, [rax + I_NEXT]
+    jmp .l
+.done:
+    mov eax, [line_h]
+    add [ly], eax
+    mov byte [line_open], 0
+.ret:
+    mov byte [line_space], 0
+    mov dword [line_x], 0
+    ret
+
+; line_fit: eax = larghezza, edx = altezza, ecx = larghezza di uno spazio
+; -> eax = posizione nella riga (andando a capo se non ci sta)
+line_fit:
+    push rbx
+    push r12
+    push r13
+    mov ebx, eax
+    mov r12d, edx
+    mov r13d, ecx
+    cmp byte [line_open], 0
+    je .open
+    cmp byte [line_space], 0
+    jne .sp
+    xor r13d, r13d
+.sp:
+    cmp byte [nowrap], 0
+    jne .place
+    mov eax, [line_x]
+    add eax, r13d
+    add eax, ebx
+    cmp eax, [lcw]
+    jle .place
+    call line_flush
+.open:
+    xor r13d, r13d
+    mov eax, [lpend]
+    add [ly], eax
+    mov dword [lpend], 0
+    mov byte [line_open], 1
+    mov rax, [items_tail]
+    mov [line_prev], rax
+    mov dword [line_x], 0
+    mov dword [line_h], 0
+.place:
+    mov eax, [line_x]
+    add eax, r13d
+    lea ecx, [rax + rbx]
+    mov [line_x], ecx
+    cmp r12d, [line_h]
+    jle .h
+    mov [line_h], r12d
+.h:
+    mov byte [line_space], 0
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; text_flags: r12 = stile -> eax = I_FLAGS di un testo
+text_flags:
+    movzx eax, byte [r12 + S_SCALE]
+    shl eax, 8
+    or al, [r12 + S_BOLD]
+    movzx ecx, byte [r12 + S_ITALIC]
+    shl ecx, 1
+    or eax, ecx
+    movzx ecx, byte [r12 + S_UNDER]
+    shl ecx, 2
+    or eax, ecx
+    ret
+
+; ============================================================================
+;  Testo
+; ============================================================================
+; flow_text: rdi = nodo di testo, rsi = stile (quello dell'elemento che lo contiene)
+flow_text:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8                  ; [rsp] = larghezza della parola
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, [rbx + N_TEXT]
+    mov r14, [rbx + N_TLEN]
+    add r14, r13
+    movzx r15d, byte [r12 + S_SCALE]
+    shl r15d, 3                 ; larghezza di un carattere
+    cmp byte [r12 + S_PRE], 0
+    jne .pre
+.ws:
+    cmp r13, r14
+    jae .out
+    cmp byte [r13], ' '
+    ja .word
+    mov byte [r13], ' '         ; a capo e tabulazioni valgono uno spazio
+    mov byte [line_space], 1
+    inc r13
+    jmp .ws
+.word:
+    mov rbp, r13
+    xor ecx, ecx                ; caratteri
+.w1:
+    cmp r13, r14
+    jae .wend
+    mov al, [r13]
+    cmp al, ' '
+    jbe .wend
+    and al, 0xC0
+    cmp al, 0x80
+    je .w2
+    inc ecx
+.w2:
+    inc r13
+    jmp .w1
+.wend:
+    mov eax, ecx
+    imul eax, r15d
+    cmp eax, [lcw]
+    jle .fits
+    mov eax, [lcw]              ; piu' lunga della riga: si spezza
+    xor edx, edx
+    div r15d
+    test eax, eax
+    jnz .cut
+    inc eax
+.cut:
+    mov ecx, eax
+    mov rsi, rbp
+    mov rdx, r13
+    sub rdx, rbp
+    call utf8_prefix
+    lea r13, [rbp + rdx]
+    imul eax, r15d
+.fits:
+    mov [rsp], eax
+    lea edx, [r15 * 2]
+    mov ecx, r15d
+    call line_fit
+    mov r8, [items_tail]        ; si puo' allungare il pezzo di prima?
+    cmp r8, [line_prev]
+    je .new
+    cmp dword [r8 + I_TYPE], IT_TEXT
+    jne .new
+    cmp [r8 + I_NODE], rbx
+    jne .new
+    mov rcx, [r8 + I_TEXT]
+    add rcx, [r8 + I_TLEN]
+    inc rcx
+    cmp rcx, rbp
+    jne .new
+    mov ecx, [r8 + I_X]
+    add ecx, [r8 + I_W]
+    add ecx, r15d
+    cmp ecx, eax
+    jne .new
+    mov rcx, r13
+    sub rcx, [r8 + I_TEXT]
+    mov [r8 + I_TLEN], rcx
+    mov ecx, [rsp]
+    add ecx, r15d
+    add [r8 + I_W], ecx
+    jmp .ws
+.new:
+    call .emit
+    jmp .ws
+
+.pre:                           ; testo gia' impaginato: righe come sono, senza andare a capo
+    mov byte [nowrap], 1
+    cmp qword [rbx + N_PREV], 0
+    jne .pl
+    cmp r13, r14
+    jae .pl
+    cmp byte [r13], 10          ; il primo a capo dopo <pre> non conta
+    jne .pl
+    inc r13
+.pl:
+    cmp r13, r14
+    jae .preout
+    mov rbp, r13
+    xor ecx, ecx
+.p1:
+    cmp r13, r14
+    jae .pe
+    mov al, [r13]
+    cmp al, 10
+    je .pe
+    cmp al, ' '
+    jae .p2
+    mov byte [r13], ' '
+.p2:
+    and al, 0xC0
+    cmp al, 0x80
+    je .p3
+    inc ecx
+.p3:
+    inc r13
+    jmp .p1
+.pe:
+    test ecx, ecx
+    jz .pnl
+    mov eax, ecx
+    imul eax, r15d
+    mov [rsp], eax
+    lea edx, [r15 * 2]
+    xor ecx, ecx
+    call line_fit
+    call .emit
+.pnl:
+    cmp r13, r14
+    jae .preout
+    inc r13                     ; l'a capo
+    cmp byte [line_open], 0
+    je .pempty
+    call line_flush
+    jmp .pl
+.pempty:
+    mov eax, [lpend]
+    add [ly], eax
+    mov dword [lpend], 0
+    lea eax, [r15 * 2]
+    add [ly], eax
+    jmp .pl
+.preout:
+    mov byte [nowrap], 0
+.out:
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+; .emit: nuovo pezzo di testo rbp..r13 alla posizione eax, largo [rsp + 8]
+.emit:
+    push rax
+    mov edi, IT_TEXT
+    call item_new
+    mov r8, rax
+    pop rax
+    mov [r8 + I_X], eax
+    mov eax, [rsp + 8]
+    mov [r8 + I_W], eax
+    lea eax, [r15 * 2]
+    mov [r8 + I_H], eax
+    mov eax, [r12 + S_COLOR]
+    mov [r8 + I_COLOR], eax
+    mov [r8 + I_TEXT], rbp
+    mov rax, r13
+    sub rax, rbp
+    mov [r8 + I_TLEN], rax
+    mov [r8 + I_NODE], rbx
+    call text_flags
+    mov [r8 + I_FLAGS], eax
+    cmp byte [r12 + S_DISPLAY], D_INLINE    ; lo sfondo di un pezzo in riga (es. <mark>)
+    jne .eret
+    mov eax, [r12 + S_BG]
+    mov [r8 + I_BG], eax
+.eret:
+    ret
+
+; ============================================================================
+;  Riquadri in riga: immagini, campi, pulsanti
+; ============================================================================
+; atomic_info: rdi = elemento -> eax = larghezza (0 = non e' un riquadro),
+; edx = altezza; at_text/at_tlen/at_bg/at_kind dicono come disegnarlo
+atomic_info:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov qword [at_text], 0
+    mov dword [at_tlen], 0
+    mov dword [at_bg], NOCOLOR
+    mov dword [at_kind], 0
+    mov eax, [rbx + N_TAG]
+    cmp eax, T_IMG
+    je .img
+    cmp eax, T_INPUT
+    je .input
+    cmp eax, T_BUTTON
+    je .button
+    cmp eax, T_SELECT
+    je .select
+    cmp eax, T_TEXTAREA
+    je .textarea
+    cmp eax, T_IFRAME
+    je .frame
+    cmp eax, T_SVG
+    je .frame
+    cmp eax, T_CANVAS
+    je .frame
+    cmp eax, T_VIDEO
+    je .frame
+    xor eax, eax
+    jmp .out
+.img:                           ; le immagini non si decodificano: cornice e testo alternativo
+    mov rdi, rbx
+    mov rsi, a_alt
+    call get_attr
+    xor r12d, r12d
+    test rax, rax
+    jz .i1
+    mov rsi, rax
+    call trim
+    mov [at_text], rsi
+    mov [at_tlen], edx
+    call utf8_count
+    lea r12d, [rax * 8 + 10]
+.i1:
+    cmp r12d, 24
+    jae .i2
+    mov r12d, 24
+.i2:
+    mov rdi, rbx
+    mov rsi, a_width
+    mov edx, r12d
+    call attr_num
+    mov r12d, eax
+    mov rdi, rbx
+    mov rsi, a_height
+    mov edx, 22
+    call attr_num
+    mov edx, eax
+    mov eax, r12d
+    jmp .clamp
+.frame:
+    mov rdi, rbx
+    mov rsi, a_width
+    mov edx, 300
+    call attr_num
+    mov r12d, eax
+    mov rdi, rbx
+    mov rsi, a_height
+    mov edx, 150
+    call attr_num
+    mov edx, eax
+    mov eax, r12d
+    jmp .clamp
+.button:
+    mov rax, [rbx + N_FIRST]
+    test rax, rax
+    jz .btn
+    cmp dword [rax + N_TYPE], NT_TEXT
+    jne .btn
+    mov rsi, [rax + N_TEXT]
+    mov rdx, [rax + N_TLEN]
+    call trim
+    mov [at_text], rsi
+    mov [at_tlen], edx
+.btn:
+    mov dword [at_bg], 0xE0E0E0
+    mov dword [at_kind], 2
+    mov rsi, [at_text]
+    mov edx, [at_tlen]
+    call utf8_count
+    lea eax, [rax * 8 + 16]
+    mov edx, 22
+    jmp .clamp
+.select:
+    mov rax, [rbx + N_FIRST]
+.s1:
+    test rax, rax
+    jz .field
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    je .s2
+    mov rax, [rax + N_NEXT]
+    jmp .s1
+.s2:
+    mov rax, [rax + N_FIRST]
+    test rax, rax
+    jz .field
+    cmp dword [rax + N_TYPE], NT_TEXT
+    jne .field
+    mov rsi, [rax + N_TEXT]
+    mov rdx, [rax + N_TLEN]
+    call trim
+    mov [at_text], rsi
+    mov [at_tlen], edx
+    call utf8_count
+    lea r12d, [rax + 3]
+    jmp .fieldw
+.textarea:
+    mov rax, [rbx + N_FIRST]
+    test rax, rax
+    jz .ta
+    mov rsi, [rax + N_TEXT]
+    mov rdx, [rax + N_TLEN]
+    mov [at_text], rsi
+    mov [at_tlen], edx
+.ta:
+    mov dword [at_bg], 0xFFFFFF
+    mov rdi, rbx
+    mov rsi, a_cols
+    mov edx, 20
+    call attr_num
+    lea r12d, [rax * 8 + 8]
+    mov rdi, rbx
+    mov rsi, a_rows
+    mov edx, 2
+    call attr_num
+    shl eax, 4
+    lea edx, [rax + 6]
+    mov eax, r12d
+    jmp .clamp
+.input:
+    mov rdi, rbx
+    mov rsi, a_value
+    call get_attr
+    test rax, rax
+    jz .in1
+    mov [at_text], rax
+    mov [at_tlen], edx
+.in1:
+    mov rdi, rbx
+    mov rsi, a_type
+    call get_attr
+    test rax, rax
+    jz .field
+    mov r12, rax
+    mov r13, rdx
+%macro ISTYPE 2
+    mov rdi, r12
+    mov rdx, r13
+    mov rsi, %1
+    call str_eq_c
+    test eax, eax
+    jnz %2
+%endmacro
+    ISTYPE k_submit, .submit
+    ISTYPE k_reset, .reset
+    ISTYPE k_button, .btn
+    ISTYPE k_checkbox, .check
+    ISTYPE k_radio, .radio
+    ISTYPE k_password, .pass
+    jmp .field
+.submit:
+    cmp qword [at_text], 0
+    jne .btn
+    mov qword [at_text], t_submit
+    mov dword [at_tlen], 5
+    jmp .btn
+.reset:
+    cmp qword [at_text], 0
+    jne .btn
+    mov qword [at_text], t_reset
+    mov dword [at_tlen], 6
+    jmp .btn
+.check:
+    mov r12, t_cb0
+    mov r13, t_cb1
+    jmp .mark
+.radio:
+    mov r12, t_rd0
+    mov r13, t_rd1
+.mark:
+    mov rdi, rbx
+    mov rsi, a_checked
+    call get_attr
+    test rax, rax
+    cmovnz r12, r13
+    mov [at_text], r12
+    mov dword [at_tlen], 3
+    mov dword [at_kind], 1
+    mov eax, 24
+    mov edx, 16
+    jmp .out
+.pass:
+    mov dword [at_tlen], 0
+.field:                         ; campo di testo
+    mov rdi, rbx
+    mov rsi, a_size
+    mov edx, 20
+    call attr_num
+    mov r12d, eax
+.fieldw:
+    mov dword [at_bg], 0xFFFFFF
+    lea eax, [r12 * 8 + 8]
+    mov edx, 22
+.clamp:
+    cmp eax, 8
+    jae .c1
+    mov eax, 8
+.c1:
+    mov ecx, [lcw]
+    cmp ecx, 16
+    jb .out
+    cmp eax, ecx
+    jbe .out
+    mov eax, ecx
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; flow_atomic: rdi = elemento, eax = larghezza, edx = altezza (da atomic_info)
+flow_atomic:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    mov r12d, eax
+    mov r13d, edx
+    mov ecx, 8
+    call line_fit
+    mov r14d, eax               ; posizione nella riga
+    cmp dword [at_kind], 1
+    je .text
+    cmp dword [at_bg], NOCOLOR
+    je .border
+    mov edi, IT_RECT
+    call item_new
+    mov [rax + I_X], r14d
+    mov [rax + I_W], r12d
+    mov [rax + I_H], r13d
+    mov ecx, [at_bg]
+    mov [rax + I_COLOR], ecx
+    mov [rax + I_NODE], rbx
+.border:
+    mov edi, IT_BORDER
+    call item_new
+    mov [rax + I_X], r14d
+    mov [rax + I_W], r12d
+    mov [rax + I_H], r13d
+    mov dword [rax + I_COLOR], 0x707070
+    mov dword [rax + I_FLAGS], 1
+    mov [rax + I_NODE], rbx
+.text:
+    cmp dword [at_tlen], 0
+    je .out
+    cmp r13d, 16
+    jb .out
+    mov rsi, [at_text]
+    mov edx, [at_tlen]
+    mov ecx, r12d               ; quanti caratteri ci stanno
+    cmp dword [at_kind], 1
+    je .t1
+    sub ecx, 8
+.t1:
+    shr ecx, 3
+    call utf8_prefix
+    test eax, eax
+    jz .out
+    mov r15d, eax
+    push rdx
+    mov edi, IT_TEXT
+    call item_new
+    pop rdx
+    mov [rax + I_TLEN], rdx
+    mov rcx, [at_text]
+    mov [rax + I_TEXT], rcx
+    mov [rax + I_NODE], rbx
+    mov dword [rax + I_FLAGS], 1 << 8
+    mov dword [rax + I_H], 16
+    lea ecx, [r15 * 8]
+    mov [rax + I_W], ecx
+    mov edx, r14d
+    cmp dword [at_kind], 1
+    je .tx
+    add edx, 4
+    cmp dword [at_kind], 2      ; nei pulsanti il testo sta al centro
+    jne .tx
+    mov edx, r12d
+    sub edx, ecx
+    shr edx, 1
+    add edx, r14d
+.tx:
+    mov [rax + I_X], edx
+    mov rcx, [rbx + N_STYLE]
+    mov edx, [rcx + S_COLOR]
+    mov [rax + I_COLOR], edx
+    cmp dword [at_kind], 1
+    je .out
+    cmp dword [rbx + N_TAG], T_IMG
+    jne .ty
+    mov dword [rax + I_COLOR], 0x707070
+.ty:
+    mov ecx, r13d
+    sub ecx, 16
+    shr ecx, 1
+    cmp dword [rbx + N_TAG], T_TEXTAREA
+    jne .tz
+    lea ecx, [r13 - 19]         ; in alto
+.tz:
+    mov [rax + I_Y], ecx
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ============================================================================
+;  Il flusso: i figli di un elemento, uno dopo l'altro
+; ============================================================================
+flow_children:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov rbx, [rdi + N_FIRST]
+.l:
+    test rbx, rbx
+    jz .out
+    mov eax, [rbx + N_TYPE]
+    cmp eax, NT_TEXT
+    jne .el
+    mov rsi, [r12 + N_STYLE]
+    test rsi, rsi
+    jz .n
+    mov rdi, rbx
+    call flow_text
+    jmp .n
+.el:
+    cmp eax, NT_ELEMENT
+    jne .n
+    mov r13, [rbx + N_STYLE]
+    test r13, r13
+    jz .n
+    cmp byte [r13 + S_DISPLAY], D_NONE
+    je .n
+    cmp dword [rbx + N_TAG], T_BR
+    je .br
+    mov rdi, rbx
+    call atomic_info
+    test eax, eax
+    jz .notatomic
+    mov rdi, rbx
+    call flow_atomic
+    jmp .n
+.notatomic:
+    mov rdi, rbx
+    movzx eax, byte [r13 + S_DISPLAY]
+    cmp eax, D_INLINE
+    je .inline
+    cmp eax, D_IBLOCK
+    je .inline
+    cmp eax, D_TABLE
+    je .table
+    call layout_block
+    jmp .n
+.table:
+    call layout_table
+    jmp .n
+.inline:
+    call flow_children
+    jmp .n
+.br:
+    cmp byte [line_open], 0
+    je .brempty
+    call line_flush
+    jmp .n
+.brempty:
+    mov eax, [lpend]
+    add [ly], eax
+    mov dword [lpend], 0
+    movzx eax, byte [r13 + S_SCALE]
+    shl eax, 4
+    add [ly], eax
+.n:
+    mov rbx, [rbx + N_NEXT]
+    jmp .l
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ============================================================================
+;  Blocchi
+; ============================================================================
+; layout_block: rdi = elemento a blocco, messo nel contenitore corrente
+%define B_OLDCX   [rsp]
+%define B_OLDCW   [rsp + 4]
+%define B_OLDAL   [rsp + 8]
+%define B_TOP     [rsp + 12]
+%define B_START   [rsp + 16]
+%define B_FORCED  [rsp + 20]
+layout_block:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 24
+    mov rbx, rdi
+    mov r12, [rbx + N_STYLE]
+    call line_flush
+    movzx eax, byte [force_w]
+    mov byte [force_w], 0
+    mov B_FORCED, eax
+    test eax, eax
+    jz .normal
+    mov r13d, [lcx]
+    mov r14d, [lcw]
+    jmp .vert
+.normal:
+    mov ecx, [lcw]
+    mov r8d, [r12 + S_ML]
+    mov r9d, [r12 + S_MR]
+    mov r10d, [r12 + S_BW]      ; cornice e spazio interno, ai due lati
+    shl r10d, 1
+    add r10d, [r12 + S_PL]
+    add r10d, [r12 + S_PR]
+    xor edi, edi                ; 1 = larghezza decisa dal contenitore
+    mov eax, [r12 + S_WIDTH]
+    call resolve
+    cmp eax, AUTO
+    je .autow
+    test edx, edx               ; le percentuali comprendono cornice e spazio interno
+    jnz .w1
+    add eax, r10d
+.w1:
+    mov r14d, eax
+    jmp .maxw
+.autow:
+    mov r14d, ecx
+    sub r14d, r8d
+    sub r14d, r9d
+    mov edi, 1
+.maxw:
+    mov eax, [r12 + S_MAXW]
+    call resolve
+    cmp eax, AUTO
+    je .pos
+    test edx, edx
+    jnz .m1
+    add eax, r10d
+.m1:
+    cmp r14d, eax
+    jle .pos
+    mov r14d, eax
+    xor edi, edi
+.pos:
+    cmp r14d, 8
+    jge .p1
+    mov r14d, 8
+.p1:
+    test edi, edi
+    jnz .p3
+    mov eax, ecx                ; margini automatici: al centro, o a destra
+    sub eax, r14d
+    sub eax, r8d
+    sub eax, r9d
+    jle .p3
+    test dword [r12 + S_FLAGS], SF_MLAUTO
+    jz .p3
+    test dword [r12 + S_FLAGS], SF_MRAUTO
+    jz .p2
+    shr eax, 1
+.p2:
+    add r8d, eax
+.p3:
+    mov r13d, [lcx]
+    add r13d, r8d
+.vert:
+    xor eax, eax                ; il margine sopra si fonde con quello in sospeso
+    cmp dword B_FORCED, 0
+    jne .v1
+    mov eax, [r12 + S_MT]
+    test eax, eax
+    jns .v1
+    xor eax, eax
+.v1:
+    cmp eax, [lpend]
+    jle .v2
+    mov [lpend], eax
+.v2:
+    mov eax, [r12 + S_BW]
+    or eax, [r12 + S_PT]
+    or eax, B_FORCED
+    cmp byte [r12 + S_DISPLAY], D_LISTITEM
+    jne .v3
+    or al, [r12 + S_LIST]
+.v3:
+    test eax, eax
+    jz .v4
+    mov eax, [lpend]
+    add [ly], eax
+    mov dword [lpend], 0
+.v4:
+    mov eax, [ly]
+    add eax, [lpend]
+    mov B_TOP, eax
+    xor r15d, r15d              ; sfondo
+    xor ebp, ebp                ; cornice
+    mov eax, [r12 + S_BG]
+    cmp eax, NOCOLOR
+    je .nobg
+    mov ecx, [rbx + N_TAG]
+    cmp ecx, T_BODY
+    je .pagebg
+    cmp ecx, T_HTML
+    jne .bg
+.pagebg:
+    mov [page_bg], eax
+    jmp .nobg
+.bg:
+    mov edi, IT_RECT
+    call item_new
+    mov r15, rax
+    mov [rax + I_X], r13d
+    mov [rax + I_W], r14d
+    mov ecx, B_TOP
+    mov [rax + I_Y], ecx
+    mov ecx, [r12 + S_BG]
+    mov [rax + I_COLOR], ecx
+    mov [rax + I_NODE], rbx
+.nobg:
+    cmp dword [r12 + S_BW], 0
+    jle .noborder
+    mov edi, IT_BORDER
+    call item_new
+    mov rbp, rax
+    mov [rax + I_X], r13d
+    mov [rax + I_W], r14d
+    mov ecx, B_TOP
+    mov [rax + I_Y], ecx
+    mov ecx, [r12 + S_BCOLOR]
+    mov [rax + I_COLOR], ecx
+    mov ecx, [r12 + S_BW]
+    mov [rax + I_FLAGS], ecx
+    mov [rax + I_NODE], rbx
+.noborder:
+    cmp byte [r12 + S_DISPLAY], D_LISTITEM
+    jne .inside
+    cmp byte [r12 + S_LIST], 0
+    je .inside
+    call li_marker
+.inside:
+    mov eax, [lcx]
+    mov B_OLDCX, eax
+    mov eax, [lcw]
+    mov B_OLDCW, eax
+    movzx eax, byte [lalign]
+    mov B_OLDAL, eax
+    mov eax, [r12 + S_BW]
+    mov ecx, eax
+    add ecx, [r12 + S_PL]
+    add ecx, r13d
+    mov [lcx], ecx
+    mov ecx, r14d
+    sub ecx, eax
+    sub ecx, eax
+    sub ecx, [r12 + S_PL]
+    sub ecx, [r12 + S_PR]
+    cmp ecx, 8
+    jge .cw
+    mov ecx, 8
+.cw:
+    mov [lcw], ecx
+    add eax, [r12 + S_PT]
+    add [ly], eax
+    mov al, [r12 + S_ALIGN]
+    mov [lalign], al
+    mov eax, [ly]
+    mov B_START, eax
+    mov rdi, rbx
+    call flow_children
+    call line_flush
+    mov eax, [r12 + S_HEIGHT]   ; altezza chiesta: almeno quella
+    cmp eax, AUTO
+    je .h2
+    test eax, eax
+    jle .h2
+    test eax, PCT
+    jnz .h2
+    add eax, B_START
+    mov ecx, [ly]
+    add ecx, [lpend]
+    cmp ecx, eax
+    jge .h2
+    mov [ly], eax
+    mov dword [lpend], 0
+.h2:
+    mov eax, [r12 + S_BW]
+    or eax, [r12 + S_PB]
+    or eax, B_FORCED
+    jz .h3
+    mov eax, [lpend]
+    add eax, [r12 + S_PB]
+    add eax, [r12 + S_BW]
+    add [ly], eax
+    mov dword [lpend], 0
+.h3:
+    mov eax, [ly]
+    sub eax, B_TOP
+    jns .h4
+    xor eax, eax
+.h4:
+    test r15, r15
+    jz .h5
+    mov [r15 + I_H], eax
+.h5:
+    test rbp, rbp
+    jz .h6
+    mov [rbp + I_H], eax
+.h6:
+    mov [rbx + N_H], eax
+    mov [rbx + N_X], r13d
+    mov [rbx + N_W], r14d
+    mov eax, B_TOP
+    mov [rbx + N_Y], eax
+    cmp dword B_FORCED, 0
+    jne .restore
+    mov eax, [r12 + S_MB]
+    cmp eax, [lpend]
+    jle .restore
+    mov [lpend], eax
+.restore:
+    mov eax, B_OLDCX
+    mov [lcx], eax
+    mov eax, B_OLDCW
+    mov [lcw], eax
+    mov eax, B_OLDAL
+    mov [lalign], al
+    mov [blk_bg], r15
+    mov [blk_border], rbp
+    add rsp, 24
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; li_marker: rbx = voce di elenco, r12 = stile, r13d = bordo sinistro: pallino o numero
+li_marker:
+    push r14
+    push r15
+    cmp byte [r12 + S_LIST], 2
+    je .num
+    mov r14, bullet
+    mov r15d, 3
+    mov r8d, 1                  ; caratteri
+    jmp .emit
+.num:
+    mov ecx, 1                  ; a che numero siamo
+    mov rax, rbx
+.cnt:
+    mov rax, [rax + N_PREV]
+    test rax, rax
+    jz .fmt
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    jne .cnt
+    cmp dword [rax + N_TAG], T_LI
+    jne .cnt
+    inc ecx
+    jmp .cnt
+.fmt:
+    push rcx
+    mov edi, 16
+    call salloc
+    pop rcx
+    mov r14, rax
+    lea rdi, [rax + 15]
+    mov byte [rdi], '.'
+    mov eax, ecx
+    mov ecx, 10
+    mov r15d, 1
+.d:
+    xor edx, edx
+    div ecx
+    add dl, '0'
+    dec rdi
+    mov [rdi], dl
+    inc r15d
+    test eax, eax
+    jnz .d
+    mov r14, rdi
+    mov r8d, r15d
+.emit:
+    push r8
+    mov edi, IT_TEXT
+    call item_new
+    pop r8
+    mov [rax + I_TEXT], r14
+    mov [rax + I_TLEN], r15
+    shl r8d, 3
+    mov [rax + I_W], r8d
+    mov dword [rax + I_H], 16
+    mov ecx, r13d
+    sub ecx, 8
+    sub ecx, r8d
+    mov [rax + I_X], ecx
+    mov ecx, [ly]
+    mov [rax + I_Y], ecx
+    mov ecx, [r12 + S_COLOR]
+    mov [rax + I_COLOR], ecx
+    mov dword [rax + I_FLAGS], 1 << 8
+    mov [rax + I_NODE], rbx
+    pop r15
+    pop r14
+    ret
+
+; ============================================================================
+;  Misure: quanto e' largo un contenuto, al minimo (la parola piu' lunga) e
+;  stando comodo (tutto su una riga). Servono alle colonne delle tabelle.
+; ============================================================================
+m_break:
+    mov eax, [m_cur]
+    cmp eax, [m_max]
+    jle .n
+    mov [m_max], eax
+.n:
+    mov dword [m_cur], 0
+    mov byte [m_space], 0
+    ret
+
+; m_add: eax = larghezza di un pezzo che non si spezza, ecx = spazio prima
+m_add:
+    cmp eax, [m_min]
+    jle .a
+    mov [m_min], eax
+.a:
+    cmp byte [m_space], 0
+    je .b
+    cmp dword [m_cur], 0
+    je .b
+    add [m_cur], ecx
+.b:
+    add [m_cur], eax
+    mov byte [m_space], 0
+    ret
+
+measure_text:                   ; rdi = nodo di testo, rsi = stile
+    push rbx
+    push r12
+    push r13
+    mov r12, [rdi + N_TEXT]
+    mov r13, [rdi + N_TLEN]
+    add r13, r12
+    movzx ebx, byte [rsi + S_SCALE]
+    shl ebx, 3
+    cmp byte [rsi + S_PRE], 0
+    jne .pre
+.ws:
+    cmp r12, r13
+    jae .out
+    cmp byte [r12], ' '
+    ja .word
+    mov byte [m_space], 1
+    inc r12
+    jmp .ws
+.word:
+    xor eax, eax
+.w1:
+    cmp r12, r13
+    jae .wend
+    mov cl, [r12]
+    cmp cl, ' '
+    jbe .wend
+    and cl, 0xC0
+    cmp cl, 0x80
+    je .w2
+    add eax, ebx
+.w2:
+    inc r12
+    jmp .w1
+.wend:
+    mov ecx, ebx
+    call m_add
+    jmp .ws
+.pre:
+    xor eax, eax
+.p1:
+    cmp r12, r13
+    jae .pend
+    mov cl, [r12]
+    inc r12
+    cmp cl, 10
+    je .pnl
+    and cl, 0xC0
+    cmp cl, 0x80
+    je .p1
+    add eax, ebx
+    jmp .p1
+.pnl:
+    xor ecx, ecx
+    call m_add
+    call m_break
+    jmp .pre
+.pend:
+    xor ecx, ecx
+    call m_add
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+measure_children:               ; rdi = elemento
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov rbx, [rdi + N_FIRST]
+.l:
+    test rbx, rbx
+    jz .out
+    mov eax, [rbx + N_TYPE]
+    cmp eax, NT_TEXT
+    jne .el
+    mov rsi, [r12 + N_STYLE]
+    test rsi, rsi
+    jz .n
+    mov rdi, rbx
+    call measure_text
+    jmp .n
+.el:
+    cmp eax, NT_ELEMENT
+    jne .n
+    mov r13, [rbx + N_STYLE]
+    test r13, r13
+    jz .n
+    cmp byte [r13 + S_DISPLAY], D_NONE
+    je .n
+    cmp dword [rbx + N_TAG], T_BR
+    jne .nobr
+    call m_break
+    jmp .n
+.nobr:
+    mov rdi, rbx
+    call atomic_info
+    test eax, eax
+    jz .notatomic
+    mov ecx, 8
+    call m_add
+    jmp .n
+.notatomic:
+    mov rdi, rbx
+    movzx eax, byte [r13 + S_DISPLAY]
+    cmp eax, D_INLINE
+    je .inline
+    cmp eax, D_IBLOCK
+    je .inline
+    cmp eax, D_TABLE
+    je .table
+    call measure_block
+    jmp .blk
+.table:
+    call table_cols
+    mov edx, [rax + TB_MAX]
+    mov eax, [rax + TB_MIN]
+    mov ecx, [r13 + S_BW]
+    lea eax, [rax + rcx * 2]
+    lea edx, [rdx + rcx * 2]
+.blk:
+    push rax
+    push rdx
+    call m_break
+    pop rdx
+    pop rax
+    cmp eax, [m_min]
+    jle .b1
+    mov [m_min], eax
+.b1:
+    cmp edx, [m_max]
+    jle .n
+    mov [m_max], edx
+    jmp .n
+.inline:
+    call measure_children
+.n:
+    mov rbx, [rbx + N_NEXT]
+    jmp .l
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; measure_block: rdi = elemento -> eax = larghezza minima, edx = comoda
+; (cornice, spazio interno e margini compresi)
+measure_block:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, [rbx + N_STYLE]
+    mov eax, [m_cur]
+    push rax
+    mov eax, [m_max]
+    push rax
+    mov eax, [m_min]
+    push rax
+    movzx eax, byte [m_space]
+    push rax
+    xor eax, eax
+    mov [m_cur], eax
+    mov [m_max], eax
+    mov [m_min], eax
+    mov [m_space], al
+    call measure_children
+    call m_break
+    mov ecx, [r12 + S_BW]
+    shl ecx, 1
+    add ecx, [r12 + S_PL]
+    add ecx, [r12 + S_PR]
+    mov eax, [r12 + S_ML]
+    test eax, eax
+    js .m1
+    add ecx, eax
+.m1:
+    mov eax, [r12 + S_MR]
+    test eax, eax
+    js .m2
+    add ecx, eax
+.m2:
+    mov eax, [m_min]
+    mov edx, [m_max]
+    mov r8d, [r12 + S_WIDTH]    ; larghezza chiesta in px: quella (ma non meno del minimo)
+    cmp r8d, AUTO
+    je .sum
+    test r8d, r8d
+    jle .sum
+    test r8d, PCT
+    jnz .sum
+    cmp r8d, eax
+    cmovl r8d, eax
+    mov eax, r8d
+    mov edx, r8d
+.sum:
+    add eax, ecx
+    add edx, ecx
+    pop rcx
+    mov [m_space], cl
+    pop rcx
+    mov [m_min], ecx
+    pop rcx
+    mov [m_max], ecx
+    pop rcx
+    mov [m_cur], ecx
+    pop r12
+    pop rbx
+    ret
+
+; ============================================================================
+;  Tabelle
+; ============================================================================
+; next_row: rdi = riga corrente (0 = dall'inizio), rsi = tabella -> rax = riga o 0
+; (le righe possono stare dentro thead, tbody, tfoot)
+next_row:
+    test rdi, rdi
+    jnz .cont
+    mov rax, [rsi + N_FIRST]
+    mov rdx, rsi
+    jmp .l
+.cont:
+    mov rax, [rdi + N_NEXT]
+    mov rdx, [rdi + N_PARENT]
+.l:
+    test rax, rax
+    jnz .have
+    cmp rdx, rsi
+    je .ret
+    mov rax, [rdx + N_NEXT]
+    mov rdx, [rdx + N_PARENT]
+    jmp .l
+.have:
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    jne .next
+    mov rcx, [rax + N_STYLE]
+    test rcx, rcx
+    jz .next
+    cmp byte [rcx + S_DISPLAY], D_ROW
+    je .ret
+    mov ecx, [rax + N_TAG]
+    cmp ecx, T_TBODY
+    je .down
+    cmp ecx, T_THEAD
+    je .down
+    cmp ecx, T_TFOOT
+    je .down
+.next:
+    mov rax, [rax + N_NEXT]
+    jmp .l
+.down:
+    mov rdx, rax
+    mov rax, [rax + N_FIRST]
+    jmp .l
+.ret:
+    ret
+
+; next_cell: rdi = cella corrente (0 = dall'inizio), rsi = riga -> rax = cella o 0
+next_cell:
+    test rdi, rdi
+    jnz .cont
+    mov rax, [rsi + N_FIRST]
+    jmp .l
+.cont:
+    mov rax, [rdi + N_NEXT]
+.l:
+    test rax, rax
+    jz .ret
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    jne .next
+    mov rcx, [rax + N_STYLE]
+    test rcx, rcx
+    jz .next
+    cmp byte [rcx + S_DISPLAY], D_CELL
+    je .ret
+.next:
+    mov rax, [rax + N_NEXT]
+    jmp .l
+.ret:
+    ret
+
+colspan:                        ; rdi = cella -> eax = colonne occupate
+    mov rsi, a_colspan
+    mov edx, 1
+    call attr_num
+    test eax, eax
+    jnz .a
+    inc eax
+.a:
+    cmp eax, 64
+    jbe .ret
+    mov eax, 64
+.ret:
+    ret
+
+; table_cols: rdi = tabella -> rax = misure delle colonne (TB_*)
+table_cols:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8
+    mov rbx, rdi
+    mov rsi, a_border           ; border="1": cornice anche alle celle
+    call get_attr
+    xor ebp, ebp
+    test rax, rax
+    jz .count
+    cmp byte [rax], '0'
+    je .count
+    mov ebp, 1
+    mov rax, [rbx + N_STYLE]
+    cmp dword [rax + S_BW], 0
+    jne .count
+    mov dword [rax + S_BW], 1
+    mov dword [rax + S_BCOLOR], 0x808080
+.count:
+    xor r12d, r12d              ; colonne
+    xor r14d, r14d              ; riga
+.r1:
+    mov rdi, r14
+    mov rsi, rbx
+    call next_row
+    test rax, rax
+    jz .alloc
+    mov r14, rax
+    xor r13d, r13d
+    xor r15d, r15d              ; cella
+.c1:
+    mov rdi, r15
+    mov rsi, r14
+    call next_cell
+    test rax, rax
+    jz .c1end
+    mov r15, rax
+    mov rdi, rax
+    call colspan
+    add r13d, eax
+    jmp .c1
+.c1end:
+    cmp r13d, r12d
+    cmovg r12d, r13d
+    jmp .r1
+.alloc:
+    test r12d, r12d
+    jnz .a1
+    inc r12d
+.a1:
+    cmp r12d, 512
+    jbe .a2
+    mov r12d, 512
+.a2:
+    lea edi, [r12 * 4]
+    lea edi, [rdi * 2 + rdi + TB_SIZEOF]
+    call salloc
+    mov [rsp], rax
+    mov [rax + TB_N], r12d
+    xor r14d, r14d
+.r2:
+    mov rdi, r14
+    mov rsi, rbx
+    call next_row
+    test rax, rax
+    jz .sum
+    mov r14, rax
+    xor r13d, r13d              ; colonna
+    xor r15d, r15d
+.c2:
+    mov rdi, r15
+    mov rsi, r14
+    call next_cell
+    test rax, rax
+    jz .r2
+    mov r15, rax
+    test ebp, ebp
+    jz .nob
+    mov rax, [r15 + N_STYLE]
+    cmp dword [rax + S_BW], 0
+    jne .nob
+    mov dword [rax + S_BW], 1
+    mov dword [rax + S_BCOLOR], 0x808080
+.nob:
+    mov rdi, r15
+    call colspan
+    push rax
+    cmp eax, 1
+    jne .span
+    cmp r13d, r12d
+    jae .span
+    mov rdi, r15
+    call measure_block
+    mov rcx, [rsp + 8]
+    lea rcx, [rcx + TB_ARR + r13 * 4]
+    cmp eax, [rcx]
+    jle .m1
+    mov [rcx], eax
+.m1:
+    lea rcx, [rcx + r12 * 4]
+    cmp edx, [rcx]
+    jle .span
+    mov [rcx], edx
+.span:
+    pop rax
+    add r13d, eax
+    jmp .c2
+.sum:
+    mov rax, [rsp]
+    xor ecx, ecx
+    xor edx, edx
+    xor r8d, r8d
+.s:
+    cmp ecx, r12d
+    jae .done
+    lea r9, [rax + TB_ARR + rcx * 4]
+    mov r10d, [r9 + r12 * 4]    ; una colonna senza celle proprie: almeno un po' di spazio
+    test r10d, r10d
+    jnz .s1
+    mov dword [r9], 8
+    mov dword [r9 + r12 * 4], 16
+.s1:
+    add edx, [r9]
+    add r8d, [r9 + r12 * 4]
+    inc ecx
+    jmp .s
+.done:
+    mov [rax + TB_MIN], edx
+    mov [rax + TB_MAX], r8d
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; layout_table: rdi = tabella
+%define T_OLDCX   [rsp]
+%define T_OLDCW   [rsp + 4]
+%define T_ROWY    [rsp + 8]
+%define T_MAXH    [rsp + 12]
+%define T_X       [rsp + 16]
+%define T_COL     [rsp + 20]
+%define T_W       [rsp + 24]    ; larghezza delle colonne, tutte insieme
+%define T_BW      [rsp + 28]
+%define T_TOP     [rsp + 32]
+%define T_K       [rsp + 36]    ; celle fatte nella riga
+%define T_BG      [rsp + 40]    ; sfondo della tabella
+%define T_BORDER  [rsp + 48]
+%define T_SAVED   [rsp + 56]    ; sfondi e cornici delle celle della riga
+%define T_ROWBG   [rsp + 64]
+%define T_OLDAL   [rsp + 72]
+layout_table:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 88
+    mov rbx, rdi
+    mov r12, [rbx + N_STYLE]
+    call line_flush
+    mov rdi, rbx
+    call table_cols
+    mov r13, rax
+    mov eax, [lcx]
+    mov T_OLDCX, eax
+    mov eax, [lcw]
+    mov T_OLDCW, eax
+    movzx eax, byte [lalign]
+    mov T_OLDAL, eax
+    mov eax, [r12 + S_BW]
+    mov T_BW, eax
+    mov edi, [r13 + TB_N]
+    shl edi, 4
+    call salloc
+    mov T_SAVED, rax
+    ; --- larghezza ---
+    mov ecx, [lcw]
+    mov eax, [r12 + S_WIDTH]
+    call resolve
+    mov r8d, T_BW
+    shl r8d, 1
+    cmp eax, AUTO
+    jne .explicit
+    mov eax, ecx
+    sub eax, r8d
+    cmp eax, [r13 + TB_MAX]
+    jle .have
+    mov eax, [r13 + TB_MAX]
+    jmp .have
+.explicit:
+    sub eax, r8d
+.have:
+    cmp eax, [r13 + TB_MIN]
+    jge .w1
+    mov eax, [r13 + TB_MIN]
+.w1:
+    mov T_W, eax
+    mov r14d, eax               ; obiettivo
+    mov r15d, [r13 + TB_N]
+    lea rsi, [r13 + TB_ARR]     ; min[]
+    lea rdi, [rsi + r15 * 4]    ; max[]
+    lea r8, [rdi + r15 * 4]     ; w[]
+    xor ecx, ecx
+    xor r9d, r9d                ; somma data
+    cmp r14d, [r13 + TB_MAX]
+    jge .wide
+    mov r10d, r14d              ; stretta: dal minimo, il resto in proporzione
+    sub r10d, [r13 + TB_MIN]
+    mov r11d, [r13 + TB_MAX]
+    sub r11d, [r13 + TB_MIN]
+.n1:
+    cmp ecx, r15d
+    jae .rest
+    mov eax, [rdi + rcx * 4]
+    sub eax, [rsi + rcx * 4]
+    imul eax, r10d
+    xor edx, edx
+    div r11d
+    add eax, [rsi + rcx * 4]
+    mov [r8 + rcx * 4], eax
+    add r9d, eax
+    inc ecx
+    jmp .n1
+.wide:
+    mov r10d, r14d              ; larga: il comodo, il di piu' in proporzione
+    sub r10d, [r13 + TB_MAX]
+    mov r11d, [r13 + TB_MAX]
+.w2:
+    cmp ecx, r15d
+    jae .rest
+    mov eax, [rdi + rcx * 4]
+    imul eax, r10d
+    xor edx, edx
+    div r11d
+    add eax, [rdi + rcx * 4]
+    mov [r8 + rcx * 4], eax
+    add r9d, eax
+    inc ecx
+    jmp .w2
+.rest:
+    mov eax, r14d               ; gli avanzi dei conti: all'ultima colonna
+    sub eax, r9d
+    add [r8 + r15 * 4 - 4], eax
+    ; --- posizione ---
+    mov eax, T_BW
+    lea r14d, [r14 + rax * 2]   ; larghezza con la cornice
+    mov r15d, [lcx]
+    test dword [r12 + S_FLAGS], SF_CENTER
+    jz .left
+    mov eax, [lcw]
+    sub eax, r14d
+    jle .placed
+    shr eax, 1
+    add r15d, eax
+    jmp .placed
+.left:
+    mov eax, [r12 + S_ML]
+    test eax, eax
+    js .placed
+    add r15d, eax
+.placed:
+    mov eax, [r12 + S_MT]
+    cmp eax, [lpend]
+    jle .t1
+    mov [lpend], eax
+.t1:
+    mov eax, [lpend]
+    add [ly], eax
+    mov dword [lpend], 0
+    mov eax, [ly]
+    mov T_TOP, eax
+    mov qword T_BG, 0
+    mov qword T_BORDER, 0
+    mov eax, [r12 + S_BG]
+    cmp eax, NOCOLOR
+    je .nobg
+    mov edi, IT_RECT
+    call item_new
+    mov T_BG, rax
+    mov [rax + I_X], r15d
+    mov [rax + I_W], r14d
+    mov ecx, T_TOP
+    mov [rax + I_Y], ecx
+    mov ecx, [r12 + S_BG]
+    mov [rax + I_COLOR], ecx
+    mov [rax + I_NODE], rbx
+.nobg:
+    cmp dword T_BW, 0
+    je .rows
+    mov edi, IT_BORDER
+    call item_new
+    mov T_BORDER, rax
+    mov [rax + I_X], r15d
+    mov [rax + I_W], r14d
+    mov ecx, T_TOP
+    mov [rax + I_Y], ecx
+    mov ecx, [r12 + S_BCOLOR]
+    mov [rax + I_COLOR], ecx
+    mov ecx, T_BW
+    mov [rax + I_FLAGS], ecx
+    mov [rax + I_NODE], rbx
+    add [ly], ecx
+.rows:
+    add r15d, T_BW              ; bordo sinistro delle colonne
+    xor r14d, r14d              ; riga
+.row:
+    mov rdi, r14
+    mov rsi, rbx
+    call next_row
+    test rax, rax
+    jz .end
+    mov r14, rax
+    mov eax, [ly]
+    mov T_ROWY, eax
+    mov dword T_MAXH, 0
+    mov T_X, r15d
+    mov dword T_COL, 0
+    mov dword T_K, 0
+    mov qword T_ROWBG, 0
+    mov rax, [r14 + N_STYLE]
+    mov eax, [rax + S_BG]
+    cmp eax, NOCOLOR
+    je .cells
+    mov edi, IT_RECT
+    call item_new
+    mov T_ROWBG, rax
+    mov [rax + I_X], r15d
+    mov ecx, T_W
+    mov [rax + I_W], ecx
+    mov ecx, T_ROWY
+    mov [rax + I_Y], ecx
+    mov rcx, [r14 + N_STYLE]
+    mov ecx, [rcx + S_BG]
+    mov [rax + I_COLOR], ecx
+    mov [rax + I_NODE], r14
+.cells:
+    xor ebp, ebp                ; cella
+.cell:
+    mov rdi, rbp
+    mov rsi, r14
+    call next_cell
+    test rax, rax
+    jz .rowend
+    mov rbp, rax
+    mov rdi, rax
+    call colspan
+    mov ecx, T_COL              ; larghezza: le sue colonne
+    xor edx, edx
+    mov r8d, [r13 + TB_N]
+    lea r9, [r13 + TB_ARR]
+    lea r9, [r9 + r8 * 8]       ; w[]
+.cw:
+    test eax, eax
+    jz .cwend
+    cmp ecx, r8d
+    jae .cwend
+    add edx, [r9 + rcx * 4]
+    inc ecx
+    dec eax
+    jmp .cw
+.cwend:
+    mov T_COL, ecx
+    test edx, edx
+    jnz .cw2
+    mov edx, 8
+.cw2:
+    mov eax, T_X
+    mov [lcx], eax
+    mov [lcw], edx
+    add eax, edx
+    mov T_X, eax
+    mov eax, T_ROWY
+    mov [ly], eax
+    mov dword [lpend], 0
+    mov byte [force_w], 1
+    mov rdi, rbp
+    call layout_block
+    mov eax, [ly]
+    add eax, [lpend]
+    mov dword [lpend], 0
+    sub eax, T_ROWY
+    cmp eax, T_MAXH
+    jle .c1
+    mov T_MAXH, eax
+.c1:
+    mov ecx, T_K
+    mov edx, [r13 + TB_N]
+    cmp ecx, edx
+    jae .cell
+    mov rdx, T_SAVED
+    shl ecx, 4
+    mov rax, [blk_bg]
+    mov [rdx + rcx], rax
+    mov rax, [blk_border]
+    mov [rdx + rcx + 8], rax
+    inc dword T_K
+    jmp .cell
+.rowend:
+    mov eax, T_MAXH             ; tutte le celle alte quanto la riga
+    mov ecx, T_K
+    mov rdx, T_SAVED
+.fix:
+    test ecx, ecx
+    jz .fixed
+    dec ecx
+    mov r8d, ecx
+    shl r8d, 4
+    mov r9, [rdx + r8]
+    test r9, r9
+    jz .f1
+    mov [r9 + I_H], eax
+.f1:
+    mov r9, [rdx + r8 + 8]
+    test r9, r9
+    jz .fix
+    mov [r9 + I_H], eax
+    jmp .fix
+.fixed:
+    mov r9, T_ROWBG
+    test r9, r9
+    jz .f2
+    mov [r9 + I_H], eax
+.f2:
+    add eax, T_ROWY
+    mov [ly], eax
+    jmp .row
+.end:
+    mov eax, T_BW
+    add [ly], eax
+    mov eax, [ly]
+    sub eax, T_TOP
+    mov [rbx + N_H], eax
+    mov rcx, T_BG
+    test rcx, rcx
+    jz .e1
+    mov [rcx + I_H], eax
+.e1:
+    mov rcx, T_BORDER
+    test rcx, rcx
+    jz .e2
+    mov [rcx + I_H], eax
+.e2:
+    mov eax, T_TOP
+    mov [rbx + N_Y], eax
+    mov eax, [r12 + S_MB]
+    test eax, eax
+    jns .e3
+    xor eax, eax
+.e3:
+    mov [lpend], eax
+    mov eax, T_OLDCX
+    mov [lcx], eax
+    mov eax, T_OLDCW
+    mov [lcw], eax
+    mov eax, T_OLDAL
+    mov [lalign], al
+    add rsp, 88
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; ============================================================================
+;  La pagina intera
+; ============================================================================
+; page_layout: rdi = documento, esi = larghezza -> rax = lista di disegno
+; (page_h = altezza della pagina, page_bg = colore di fondo)
+page_layout:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12d, esi
+    call scratch_reset
+    mov [view_w], r12d
+    mov rdi, rbx
+    xor esi, esi
+    call style_tree
+    xor eax, eax
+    mov [ly], eax
+    mov [lpend], eax
+    mov [lcx], eax
+    mov [line_x], eax
+    mov [line_h], eax
+    mov [line_prev], rax
+    mov [items_head], rax
+    mov [items_tail], rax
+    mov [line_open], al
+    mov [line_space], al
+    mov [lalign], al
+    mov [force_w], al
+    mov [nowrap], al
+    mov [lcw], r12d
+    mov dword [page_bg], 0xFFFFFF
+    mov rdi, rbx
+    call flow_children
+    call line_flush
+    mov eax, [ly]
+    add eax, [lpend]
+    mov [page_h], eax
+    mov rax, [items_head]
+    pop r12
+    pop rbx
+    ret
