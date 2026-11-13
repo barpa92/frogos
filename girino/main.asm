@@ -6,13 +6,14 @@ bits 64
 %include "g.inc"
 
 extern rt_init, read_file, html_parse, out_str, out_cstr, out_char, out_num, out_flush, fatal
-extern js_page_init, js_lib_init, js_run_script
+extern js_page_init, js_lib_init, js_run_script, js_dom_init, dom_run_scripts, dom_fire_load, dom_root, timers_run, dom_dirty
 extern gui_main, str_eq_c, cstr_len, parse_uint, css_collect, page_layout, page_h, page_bg
 
 section .rodata
 m_usage:    db "uso: girino --tree FILE | --dump FILE [larghezza] | --js FILE", 0
 o_dump:     db "--dump", 0
 o_js:       db "--js", 0
+o_run:      db "--run", 0
 s_page:     db "pagina altezza=", 0
 s_bg:       db " sfondo=", 0
 s_rect:     db "RETT", 0
@@ -61,7 +62,16 @@ _start:
     mov rsi, o_dump
     call str_eq_c
     test eax, eax
+    jnz .mode
+    mov rdi, [r13 + 8]
+    call cstr_len
+    mov rdx, rax
+    mov rdi, [r13 + 8]
+    mov rsi, o_run
+    call str_eq_c
+    test eax, eax
     jz .usage
+    mov r14d, 2
 .mode:
     mov rdi, [r13 + 16]
     call read_file
@@ -71,8 +81,8 @@ _start:
     xor edi, edi
     call html_parse
     mov rbx, rax
-    test r14d, r14d
-    jz .dump
+    cmp r14d, 1
+    jne .dump
     mov rdi, rbx
     xor esi, esi
     call dump_tree
@@ -92,6 +102,30 @@ _start:
 .lay:
     mov rdi, rbx
     call css_collect
+    cmp r14d, 2
+    jne .nojs
+    mov [dom_root], rbx
+    call js_page_init
+    call js_lib_init
+    call js_dom_init
+    mov rdi, rbx
+    call dom_run_scripts
+    call dom_fire_load
+    mov ecx, 50                 ; qualche giro di timer, per vedere cosa fanno
+.tm:
+    push rcx
+    call timers_run
+    sub rsp, 16
+    mov qword [rsp], 0
+    mov qword [rsp + 8], 2000000
+    mov rdi, rsp
+    xor esi, esi
+    SYS 35                      ; nanosleep 2 ms
+    add rsp, 16
+    pop rcx
+    dec ecx
+    jnz .tm
+.nojs:
     mov rdi, rbx
     mov esi, r15d
     call page_layout

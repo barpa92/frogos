@@ -75,11 +75,11 @@ build/rootfs/bin/%: user/%.asm
 	$(LD) -o $@ build/user/$*.o
 
 # Girino, il browser: tutto in assembly, senza libreria C (sorgenti in girino/)
-GIRINO_SRC = $(wildcard girino/*.asm girino/*.inc)
+GIRINO_SRC = $(wildcard girino/*.asm girino/*.inc girino/*.js)
 build/rootfs/bin/girino: $(GIRINO_SRC)
 	@mkdir -p $(dir $@) build/girino
-	cd girino && for f in rt html css layout net http ui main; do $(ASM) -f elf64 -o ../build/girino/$$f.o $$f.asm || exit 1; done
-	$(LD) -o $@ $(addprefix build/girino/,rt.o html.o css.o layout.o net.o http.o ui.o main.o)
+	cd girino && for f in rt html css layout net http ui jsval jslex jsparse jseval jslib jsdom main; do $(ASM) -f elf64 -o ../build/girino/$$f.o $$f.asm || exit 1; done
+	$(LD) -o $@ $(addprefix build/girino/,rt.o html.o css.o layout.o net.o http.o ui.o jsval.o jslex.o jsparse.o jseval.o jslib.o jsdom.o main.o)
 	strip $@
 
 # Albero dell'initramfs: programmi compilati + file fissi da rootfs/ + link

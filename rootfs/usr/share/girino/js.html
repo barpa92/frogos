@@ -1,0 +1,46 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Girino - prova JavaScript</title>
+<style>
+body { margin: 16px; background: #f4f4f4; }
+h1 { color: #205030; }
+#contatore { font-size: 24px; color: #a02020; }
+button { padding: 4px 10px; }
+.voce { color: #004080; }
+.attiva { background: #ffe080; }
+#orologio { color: #666666; }
+</style>
+</head>
+<body>
+<h1>Girino e JavaScript</h1>
+<p>Clic: <span id="contatore">0</span></p>
+<p><button id="piu" onclick="piu()">+1</button> <button id="aggiungi">Aggiungi voce</button> <button id="alterna">Evidenzia</button></p>
+<ul id="lista"><li class="voce">prima voce</li></ul>
+<p><a id="link" href="altra.html">un collegamento normale</a> - <a id="blocca" href="altra.html">collegamento bloccato</a></p>
+<p id="orologio">secondi: 0</p>
+<p id="msg">in attesa</p>
+<script>
+var n = 0;
+function piu() { n++; document.getElementById("contatore").textContent = n; }
+document.getElementById("aggiungi").addEventListener("click", function () {
+  var li = document.createElement("li");
+  li.className = "voce";
+  li.textContent = "voce numero " + (document.querySelectorAll("#lista li").length + 1);
+  document.getElementById("lista").appendChild(li);
+});
+document.getElementById("alterna").addEventListener("click", function () {
+  document.getElementById("lista").classList.toggle("attiva");
+  document.getElementById("msg").textContent = "classe: " + document.getElementById("lista").className;
+});
+document.getElementById("blocca").addEventListener("click", function (e) {
+  e.preventDefault();
+  document.getElementById("msg").textContent = "navigazione bloccata";
+});
+var s = 0;
+setInterval(function () { s++; document.getElementById("orologio").textContent = "secondi: " + s; }, 1000);
+document.getElementById("msg").textContent = "pronto: " + document.querySelectorAll("li").length + " voce";
+</script>
+</body>
+</html>

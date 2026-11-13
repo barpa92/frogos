@@ -1,0 +1,33 @@
+<html><head><title>Prova DOM</title>
+<style>.rosso{color:red} #box{border:1px solid black; padding:4px}</style></head>
+<body>
+<h1 id="titolo">Titolo</h1>
+<div id="box"><p class="a">uno</p><p class="a b">due</p><p>tre</p></div>
+<ul id="lista"></ul>
+<script>
+console.log("avvio", document.title, typeof document.getElementById);
+var h = document.getElementById("titolo");
+h.textContent = "Titolo cambiato";
+var ps = document.querySelectorAll("#box p.a");
+console.log("trovati", ps.length, ps[1].className, ps[1].textContent);
+ps[0].style.color = "blue";
+ps[0].classList.add("rosso");
+console.log(ps[0].getAttribute("class"), ps[0].getAttribute("style"));
+var ul = document.getElementById("lista");
+for (var i = 0; i < 3; i++) {
+  var li = document.createElement("li");
+  li.textContent = "voce " + (i + 1);
+  ul.appendChild(li);
+}
+console.log(document.body.children.length, ul.children.length, ul.innerHTML);
+document.getElementById("box").innerHTML = "<b>grassetto</b> e <i>corsivo</i>";
+console.log(document.getElementById("box").innerHTML);
+var n = 0;
+var t = setInterval(function () { n++; h.textContent = "tick " + n; if (n == 3) clearInterval(t); }, 5);
+setTimeout(function () { var p = document.createElement("p"); p.textContent = "dopo il timer"; document.body.appendChild(p); }, 20);
+document.addEventListener("DOMContentLoaded", function () { console.log("DOM pronto", document.readyState); });
+window.onload = function () { console.log("load", location.pathname); };
+console.log(document.querySelector("li:last-child").textContent, document.querySelector("nonesiste"));
+try { document.nonesiste.x; } catch (e) { console.log(e.name); }
+</script>
+</body></html>

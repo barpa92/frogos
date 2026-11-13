@@ -10,6 +10,8 @@ bits 64
 
 extern rt_init, palloc, page_reset, cstr_len, str_eq_c, utf8_next, memcpy_
 extern html_parse, get_attr, css_reset, css_collect, page_layout, page_h, page_bg, items_head
+extern js_page_init, js_lib_init, js_dom_init, dom_run_scripts, dom_fire_load, dom_click
+extern timers_run, timers_delay, nav_pending, pending_nav, dom_root, dom_dirty
 extern fetch, url_resolve, copy_cstr, err_page, err_tail, err_mid, net_msg, final_url
 
 TOOL_H      equ 32
@@ -109,7 +111,7 @@ s_back:     db 0x11, 0
 s_reload:   db "R", 0
 
 section .text
-global gui_main
+global gui_main, cur_url, win_w, win_h
 
 ; ============================================================================
 ;  Protocollo Wayland
@@ -1342,8 +1344,16 @@ navigate:
     xor edi, edi
     call html_parse
     mov [root], rax
+    mov [dom_root], rax
     mov rdi, rax
     call css_collect
+    call js_page_init           ; il mondo JavaScript della pagina, poi gli script
+    call js_lib_init
+    call js_dom_init
+    mov rdi, [root]
+    call dom_run_scripts
+    call dom_fire_load
+    mov byte [dom_dirty], 0
     mov dword [scroll], 0
     mov qword [hover_node], 0
     call set_title
@@ -1609,6 +1619,23 @@ pointer_down:
     mov edi, [ptr_y]
     jmp set_scroll_from_y
 .click:
+    mov edi, [ptr_x]
+    mov esi, [ptr_y]
+    sub esi, TOOL_H
+    add esi, [scroll]
+    call node_at
+    test rax, rax
+    jz .nojs
+    mov rdi, rax
+    mov esi, [ptr_x]
+    mov edx, [ptr_y]
+    sub edx, TOOL_H
+    add edx, [scroll]
+    call dom_click
+    test eax, eax
+    jnz .ret
+.nojs:
+    mov edi, [ptr_x]
     mov esi, [ptr_y]
     sub esi, TOOL_H
     add esi, [scroll]
@@ -1626,6 +1653,66 @@ pointer_down:
     lea rdi, [tmp_url]
     mov esi, 1
     jmp navigate
+
+; after_js: dopo script, timer ed eventi: navigazioni richieste e pagina cambiata
+after_js:
+    call nav_pending
+    cmp eax, 1
+    je .nav
+    cmp eax, 2
+    je .back
+    cmp byte [dom_dirty], 0
+    je .r
+    mov byte [dom_dirty], 0
+    call relayout
+    mov byte [dirty], 1
+.r:
+    ret
+.nav:
+    lea rdi, [pending_nav]
+    mov esi, 1
+    call navigate
+    mov byte [dom_dirty], 0
+    ret
+.back:
+    call go_back
+    mov byte [dom_dirty], 0
+    ret
+
+; node_at: edi = x, esi = y nella pagina -> rax = elemento piu' in alto sotto il punto (0 se nessuno)
+node_at:
+    xor eax, eax
+    mov rcx, [items]
+.l:
+    test rcx, rcx
+    jz .end
+    cmp edi, [rcx + I_X]
+    jl .n
+    mov edx, [rcx + I_X]
+    add edx, [rcx + I_W]
+    cmp edi, edx
+    jge .n
+    cmp esi, [rcx + I_Y]
+    jl .n
+    mov edx, [rcx + I_Y]
+    add edx, [rcx + I_H]
+    cmp esi, edx
+    jge .n
+    mov rdx, [rcx + I_NODE]
+    test rdx, rdx
+    jz .n
+    mov rax, rdx
+.n:
+    mov rcx, [rcx + I_NEXT]
+    jmp .l
+.end:
+    test rax, rax
+    jz .r
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    je .r
+    mov rax, [rax + N_PARENT]
+.r:
+    ret
 
 reload:
     lea rdi, [tmp_url]
@@ -2034,6 +2121,18 @@ gui_main:
     jle .poll
     mov edx, ecx
 .poll:
+    push rdx
+    call timers_delay
+    pop rdx
+    cmp eax, -1
+    je .gopoll
+    cmp edx, -1
+    je .usetimer
+    cmp eax, edx
+    jge .gopoll
+.usetimer:
+    mov edx, eax
+.gopoll:
     mov rdi, rsp
     mov esi, 1
     SYS 7
@@ -2064,6 +2163,8 @@ gui_main:
     test eax, eax
     jz .exit
 .chk:
+    call timers_run
+    call after_js
     cmp byte [running], 0
     jne .loop
 .exit:

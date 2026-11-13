@@ -72,7 +72,7 @@ rnd_state:  resq 1
 nl_byte:    resb 8
 
 section .text
-global js_lib_init, console_write
+global js_lib_init, console_write, def_native, global_def
 
 ; def_native: rdi = oggetto (puntatore), rsi = nome (C), rdx = codice -> rax = funzione (puntatore)
 def_native:
