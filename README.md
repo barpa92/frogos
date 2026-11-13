@@ -285,4 +285,10 @@ Costruire stringhe con `s += ...` copia ogni volta (costo quadratico): 3000 aggi
   `keydown/keypress/keyup/input/change/focus/blur/submit`; Invio o clic su submit inviano il
   modulo (solo GET: l'invio POST ricade su GET). Nessuna selezione di testo ne' copia/incolla.
 
+- **Immagini**: `<img>` mostra PNG (tutti i tipi di colore, 1-16 bit, palette con trasparenza,
+  interlacciato) e JPEG (baseline/sequenziale, Huffman, 8 bit, grigio e YCbCr, restart); inflate scritto
+  da zero. Dimensione reale o da `width`/`height`, ridotta se piu' larga della riga, con cache per
+  indirizzo; se manca o e' in un formato non supportato resta la cornice con il testo `alt`.
+  Non gestiti: GIF, WebP, SVG, JPEG progressivo, `background-image`, `srcset`, `data:`.
+
 Pagina di prova: `girino /usr/share/girino/js.html`. Test: `python3 tools/test.py girino`.

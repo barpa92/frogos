@@ -230,7 +230,19 @@ def girino_tests():
     vm.send("girino --run /usr/share/girino/keys.html 400; echo FAT''TO")
     out, _ = vm.read_until("FATTO", 30)
     check("Girino: tastiera nei campi (testo, textarea, casella, select, form)", "v=abc" in out and "ta=" in out and "chk=true" in out and "sel=y" in out and "q=q=" in out)
+    vm.send("girino --run /usr/share/girino/img.html 600; echo FAT''TO")
+    out, _ = vm.read_until("FATTO", 30)
+    check("Girino: immagini PNG e JPEG impaginate (dimensione reale, ridotte, alt)",
+          "IMG 48 52 200 150" in out and "IMG 120 218 100 75" in out and "IMG 316 245 60 40" in out and '"immagine mancante"' in out)
     vm.kill()
+    try:
+        sys.path.insert(0, "tools")
+        import imgtest
+        res = imgtest.run_all("build/rootfs/bin/girino")
+        bad = [n for n, ok in res if not ok]
+        check(f"Girino: decodificatori PNG/JPEG contro PIL ({len(res)} immagini)", not bad, "-> " + (", ".join(bad) or "pixel identici (JPEG entro 3 livelli)"))
+    except ImportError:
+        print("   [--] decodifica immagini: PIL non disponibile")
 
 
 def gui_tests():

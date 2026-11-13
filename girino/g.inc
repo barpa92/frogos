@@ -115,4 +115,5 @@ I_NEXT      equ 56
 I_SIZEOF    equ 64
 IT_RECT     equ 1               ; rettangolo pieno
 IT_TEXT     equ 2
+IT_IMAGE    equ 4               ; immagine: I_TEXT = pixel ARGB, I_COLOR = larghezza e I_FLAGS = altezza dell'originale
 IT_BORDER   equ 3               ; cornice (spessore in I_FLAGS)

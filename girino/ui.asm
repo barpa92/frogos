@@ -12,6 +12,7 @@ extern rt_init, palloc, page_reset, cstr_len, str_eq_c, utf8_next, memcpy_
 extern html_parse, get_attr, css_reset, css_collect, page_layout, page_h, page_bg, items_head
 extern js_page_init, js_lib_init, js_dom_init, dom_run_scripts, dom_fire_load, dom_click, dom_key, focus_node, focus_col, focus_line
 extern timers_run, timers_delay, nav_pending, pending_nav, dom_root, dom_dirty
+extern img_reset
 extern fetch, url_resolve, copy_cstr, err_page, err_tail, err_mid, net_msg, final_url
 
 TOOL_H      equ 32
@@ -845,6 +846,62 @@ clamp_scroll:
     mov [scroll], eax
     ret
 
+; ui_shot: rdi = lista di disegno, esi = larghezza, edx = altezza della pagina -> scrive su stdout larghezza, altezza (dword) e i pixel
+global ui_shot
+ui_shot:
+    mov [items], rdi
+    mov [win_w], esi
+    add edx, TOOL_H
+    mov [win_h], edx
+    mov dword [scroll], 0
+    imul edx, esi
+    shl edx, 2
+    mov [pix_size], edx
+    xor edi, edi
+    mov esi, edx
+    mov edx, 3
+    mov r10d, 0x22
+    mov r8, -1
+    xor r9d, r9d
+    SYS 9
+    mov [pix], rax
+    call draw_all
+    sub rsp, 16
+    mov eax, [win_w]
+    mov [rsp], eax
+    mov eax, [win_h]
+    mov [rsp + 4], eax
+    mov edi, 1
+    mov rsi, rsp
+    mov edx, 8
+    SYS 1
+    add rsp, 16
+    mov r8d, [pix_size]
+    mov rsi, [pix]
+.w:
+    test r8d, r8d
+    jle .d
+    mov edi, 1
+    mov edx, r8d
+    cmp edx, 65536
+    jbe .w1
+    mov edx, 65536
+.w1:
+    push rsi
+    push r8
+    push rdx
+    SYS 1
+    pop rdx
+    pop r8
+    pop rsi
+    test rax, rax
+    jle .d
+    add rsi, rax
+    sub r8d, eax
+    jmp .w
+.d:
+    ret
+
 draw_all:
     push rbx
     push r12
@@ -878,6 +935,8 @@ draw_all:
     je .rect
     cmp eax, IT_BORDER
     je .border
+    cmp eax, IT_IMAGE
+    je .image
     ; testo
     mov eax, [rbx + I_BG]
     cmp eax, NOCOLOR
@@ -928,6 +987,11 @@ draw_all:
     mov r8d, [rbx + I_COLOR]
     call fill_rect
     jmp .next
+.image:
+    mov edi, r13d
+    call draw_image
+    jmp .next
+
 .border:
     mov r8d, [rbx + I_COLOR]
     mov eax, [rbx + I_FLAGS]    ; spessore
@@ -1410,6 +1474,7 @@ navigate:
 .got:
     call page_reset
     call css_reset
+    call img_reset
     lea rdi, [cur_url]
     call fetch
     test rax, rax
@@ -2362,3 +2427,119 @@ gui_main:
 
 section .rodata
 s_aboutname: db "about:home", 0
+
+
+section .text
+; draw_image: rbx = elemento IT_IMAGE, edi = y sullo schermo (ridimensiona a I_W x I_H, con alfa)
+draw_image:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    sub rsp, 40
+    mov r12d, edi               ; y di partenza
+    mov r14d, [rbx + I_W]
+    mov r15d, [rbx + I_H]
+    test r14d, r14d
+    jz .ret
+    test r15d, r15d
+    jz .ret
+    mov eax, [rbx + I_COLOR]
+    shl rax, 16
+    xor edx, edx
+    div r14
+    mov [rsp], rax              ; passo in x (16.16)
+    mov eax, [rbx + I_FLAGS]
+    shl rax, 16
+    xor edx, edx
+    div r15
+    mov [rsp + 8], rax          ; passo in y
+    mov dword [rsp + 24], 0     ; dy
+.row:
+    mov ebp, [rsp + 24]
+    cmp ebp, r15d
+    jae .ret
+    lea eax, [r12 + rbp]        ; y sullo schermo
+    cmp eax, [clip_y0]
+    jl .nextrow
+    cmp eax, [clip_y1]
+    jge .ret
+    mov [rsp + 16], eax
+    mov rax, [rsp + 8]
+    imul rax, rbp
+    shr rax, 16                 ; riga dell'originale
+    mov ecx, [rbx + I_COLOR]
+    imul rax, rcx
+    shl rax, 2
+    add rax, [rbx + I_TEXT]
+    mov r8, rax                 ; riga di partenza
+    mov eax, [rsp + 16]
+    imul eax, [win_w]
+    shl rax, 2
+    add rax, [pix]
+    mov r9, rax                 ; riga di destinazione
+    xor r13d, r13d              ; dx
+.col:
+    cmp r13d, r14d
+    jae .nextrow
+    mov eax, [rbx + I_X]
+    add eax, r13d
+    js .nextcol
+    cmp eax, [win_w]
+    jge .nextrow
+    mov r10d, eax
+    mov rax, [rsp]
+    imul rax, r13
+    shr rax, 16
+    mov edx, [r8 + rax * 4]     ; pixel ARGB
+    mov eax, edx
+    shr eax, 24
+    jz .nextcol
+    cmp eax, 255
+    je .store
+    mov [rsp + 32], eax         ; alfa
+    mov r11d, [r9 + r10 * 4]    ; sfondo
+    mov esi, 255
+    sub esi, eax
+    xor edi, edi                ; risultato
+    mov ecx, 16
+.mix:
+    mov eax, edx
+    shr eax, cl
+    movzx eax, al
+    imul eax, [rsp + 32]
+    mov ebp, eax
+    mov eax, r11d
+    shr eax, cl
+    movzx eax, al
+    imul eax, esi
+    add eax, ebp
+    add eax, 128
+    mov ebp, eax
+    shr ebp, 8
+    add eax, ebp
+    shr eax, 8
+    shl eax, cl
+    or edi, eax
+    sub ecx, 8
+    jns .mix
+    mov edx, edi
+.store:
+    mov [r9 + r10 * 4], edx
+.nextcol:
+    inc r13d
+    jmp .col
+.nextrow:
+    inc dword [rsp + 24]
+    jmp .row
+.ret:
+    add rsp, 40
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret

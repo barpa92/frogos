@@ -14,18 +14,22 @@ m_usage:    db "uso: girino --tree FILE | --dump FILE [larghezza] | --js FILE", 
 o_dump:     db "--dump", 0
 o_js:       db "--js", 0
 o_get:      db "--get", 0
+o_img:      db "--img", 0
+o_shot:     db "--shot", 0
 o_run:      db "--run", 0
 s_page:     db "pagina altezza=", 0
 s_bg:       db " sfondo=", 0
 s_rect:     db "RETT", 0
 s_border:   db "CORN", 0
 s_titem:    db "TESTO", 0
+s_image:    db "IMG", 0
 s_q:        db ' "', 0
 m_open:     db "girino: non riesco ad aprire il file", 0
 o_tree:     db "--tree", 0
 s_text:     db "#text ", 0
 
 section .text
+extern img_decode, ui_shot
 extern net_msg, fetch, cur_url, copy_cstr
 global _start
 extern os_stack_top
@@ -62,6 +66,14 @@ _start:
     call cstr_len
     mov rdx, rax
     mov rdi, [r13 + 8]
+    mov rsi, o_img
+    call str_eq_c
+    test eax, eax
+    jnz .img
+    mov rdi, [r13 + 8]
+    call cstr_len
+    mov rdx, rax
+    mov rdi, [r13 + 8]
     mov rsi, o_tree
     call str_eq_c
     mov r14d, eax               ; 1 = --tree
@@ -82,10 +94,51 @@ _start:
     mov rsi, o_run
     call str_eq_c
     test eax, eax
+    jnz .isrun
+    mov rdi, [r13 + 8]
+    call cstr_len
+    mov rdx, rax
+    mov rdi, [r13 + 8]
+    mov rsi, o_shot
+    call str_eq_c
+    test eax, eax
     jz .usage
+    mov r14d, 3
+    jmp .mode
+.isrun:
     mov r14d, 2
 .mode:
     jmp .mode2
+.img:                           ; --img FILE: decodifica e scrive larghezza, altezza (dword) e i pixel ARGB
+    mov rdi, [r13 + 16]
+    call read_file
+    test rax, rax
+    jz .noopen
+    mov rdi, rax
+    mov rsi, rdx
+    call img_decode
+    test rax, rax
+    jz .imgfail
+    sub rsp, 32
+    mov [rsp], edx
+    mov [rsp + 4], ecx
+    mov [rsp + 8], rax
+    imul edx, ecx
+    shl rdx, 2
+    mov [rsp + 16], edx         ; byte dei pixel (sotto 4 GiB)
+    mov edi, 1
+    mov rsi, rsp
+    mov edx, 8
+    SYS 1
+    mov rsi, [rsp + 8]
+    mov edx, [rsp + 16]
+    mov edi, 1
+    SYS 1
+    xor edi, edi
+    SYS 60
+.imgfail:
+    mov edi, 3
+    SYS 60
 .get:                           ; --get URL: scarica la pagina e ne scrive il contenuto
     mov rdi, [r13 + 16]
     call fetch
@@ -171,6 +224,15 @@ _start:
     mov esi, r15d
     call page_layout
     mov rbx, rax
+    cmp r14d, 3
+    jne .noshot
+    mov rdi, rbx
+    mov esi, r15d
+    mov edx, [page_h]
+    call ui_shot
+    xor edi, edi
+    SYS 60
+.noshot:
     mov rsi, s_page
     call out_cstr
     mov eax, [page_h]
@@ -257,6 +319,9 @@ dump_items:
     je .p
     mov rsi, s_border
     cmp eax, IT_BORDER
+    je .p
+    mov rsi, s_image
+    cmp eax, IT_IMAGE
     je .p
     mov rsi, s_titem
 .p:

@@ -12,6 +12,7 @@
 bits 64
 %include "g.inc"
 
+extern img_get, url_resolve, cur_url
 extern salloc, scratch_reset, get_attr, parse_uint, str_eq_c, style_tree, view_w
 
 TB_N        equ 0               ; colonne
@@ -36,6 +37,9 @@ m_min:      resd 1
 at_tlen:    resd 1              ; riquadri (campi, pulsanti, immagini): testo...
 at_bg:      resd 1              ; ...sfondo...
 at_kind:    resd 1              ; ...e tipo: 0 con cornice, 1 solo testo, 2 pulsante
+at_img:      resq 1
+at_iw:       resd 1
+at_ih:       resd 1
 at_ph:      resd 1              ; il testo e' il segnaposto (grigio)
 line_prev:  resq 1              ; l'ultimo elemento prima della riga in corso
 items_head: resq 1
@@ -53,6 +57,7 @@ m_space:    resb 1
 section .rodata
 bullet:     db 0xE2, 0x80, 0xA2
 a_alt:      db "alt", 0
+a_src:      db "src", 0
 a_width:    db "width", 0
 a_height:   db "height", 0
 a_type:     db "type", 0
@@ -525,6 +530,7 @@ atomic_info:
     mov dword [at_bg], NOCOLOR
     mov dword [at_kind], 0
     mov dword [at_ph], 0
+    mov qword [at_img], 0
     mov eax, [rbx + N_TAG]
     cmp eax, T_IMG
     je .img
@@ -546,7 +552,69 @@ atomic_info:
     je .frame
     xor eax, eax
     jmp .out
-.img:                           ; le immagini non si decodificano: cornice e testo alternativo
+.img:                           ; immagine decodificata se si riesce, altrimenti cornice e testo alternativo
+    call img_node
+    test rax, rax
+    jz .alt
+    mov [at_img], rax
+    mov [at_iw], edx
+    mov [at_ih], ecx
+    mov rdi, rbx
+    mov rsi, a_width
+    xor edx, edx
+    call attr_num
+    mov r12d, eax               ; larghezza chiesta (0 = non c'e')
+    mov rdi, rbx
+    mov rsi, a_height
+    xor edx, edx
+    call attr_num
+    mov r13d, eax
+    test r12d, r12d
+    jnz .iw
+    test r13d, r13d
+    jnz .ih
+    mov r12d, [at_iw]
+    mov r13d, [at_ih]
+    jmp .ifit
+.iw:
+    test r13d, r13d
+    jnz .ifit
+    mov eax, [at_ih]
+    imul eax, r12d
+    xor edx, edx
+    div dword [at_iw]
+    mov r13d, eax
+    jmp .ifit
+.ih:
+    mov eax, [at_iw]
+    imul eax, r13d
+    xor edx, edx
+    div dword [at_ih]
+    mov r12d, eax
+.ifit:
+    test r13d, r13d
+    jnz .if1
+    mov r13d, 1
+.if1:
+    mov ecx, [lcw]              ; piu' larga della riga: si rimpicciolisce mantenendo le proporzioni
+    cmp ecx, 16
+    jb .if2
+    cmp r12d, ecx
+    jbe .if2
+    mov eax, r13d
+    imul eax, ecx
+    xor edx, edx
+    div r12d
+    mov r13d, eax
+    mov r12d, ecx
+    test r13d, r13d
+    jnz .if2
+    mov r13d, 1
+.if2:
+    mov eax, r12d
+    mov edx, r13d
+    jmp .clamp
+.alt:
     mov rdi, rbx
     mov rsi, a_alt
     call get_attr
@@ -785,6 +853,38 @@ atomic_info:
     pop rbx
     ret
 
+; img_node: rbx = <img> -> rax = pixel (0 se non c'e'), edx = larghezza, ecx = altezza
+img_node:
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    sub rsp, 2056
+    mov rdi, rbx
+    lea rsi, [a_src]
+    call get_attr
+    test rax, rax
+    jz .no
+    mov rcx, rdx
+    mov rdx, rax
+    mov rdi, rsp
+    lea rsi, [cur_url]
+    call url_resolve
+    mov rdi, rsp
+    call img_get
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    add rsp, 2056
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    ret
+
 ; field_scroll: rbx = elemento. data-gs = quanti caratteri all'inizio del valore sono scorsi fuori dal campo
 field_scroll:
     cmp dword [at_tlen], 0
@@ -858,6 +958,22 @@ flow_atomic:
     mov ecx, 8
     call line_fit
     mov r14d, eax               ; posizione nella riga
+    cmp qword [at_img], 0
+    je .noimg
+    mov edi, IT_IMAGE
+    call item_new
+    mov [rax + I_X], r14d
+    mov [rax + I_W], r12d
+    mov [rax + I_H], r13d
+    mov rcx, [at_img]
+    mov [rax + I_TEXT], rcx
+    mov ecx, [at_iw]
+    mov [rax + I_COLOR], ecx
+    mov ecx, [at_ih]
+    mov [rax + I_FLAGS], ecx
+    mov [rax + I_NODE], rbx
+    jmp .out
+.noimg:
     cmp dword [at_kind], 1
     je .text
     cmp dword [at_bg], NOCOLOR
