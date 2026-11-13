@@ -20,12 +20,17 @@ global page_base, page_ptr, scr_base, scr_ptr, perm_base, perm_ptr
 perm_base:  resq 1
 page_base:  resq 1
 page_ptr:   resq 1
+page_lim:   resq 1              ; fine dell'arena della pagina
+scr_lim:    resq 1
 perm_ptr:   resq 1
 scr_base:   resq 1
 scr_ptr:    resq 1
 out_len:    resq 1
 out_buf:    resb 4096
 num_buf:    resb 32
+
+section .rodata
+m_full:     db "girino: memoria della pagina esaurita", 0
 
 section .text
 global salloc, scratch_reset
@@ -44,6 +49,8 @@ rt_init:
     SYS 9
     mov [page_base], rax
     mov [page_ptr], rax
+    add rax, ARENA_SIZE
+    mov [page_lim], rax
     xor edi, edi
     mov esi, PERM_SIZE
     mov edx, 3
@@ -62,6 +69,8 @@ rt_init:
     SYS 9
     mov [scr_base], rax
     mov [scr_ptr], rax
+    add rax, ARENA_SIZE
+    mov [scr_lim], rax
     ret
 
 ; salloc: come palloc, ma nell'arena "di lavoro": stili calcolati e lista di
@@ -72,7 +81,14 @@ salloc:
     and rdi, -16
     add rdi, rax
     mov [scr_ptr], rdi
+    cmp rdi, [scr_lim]
+    ja arena_full
     ret
+
+; arena esaurita: meglio fermarsi con un messaggio che scrivere oltre
+arena_full:
+    lea rsi, [m_full]
+    jmp fatal
 
 scratch_reset:
     mov rdi, [scr_base]
@@ -95,6 +111,8 @@ palloc:
     and rdi, -16
     add rdi, rax
     mov [page_ptr], rdi
+    cmp rdi, [page_lim]
+    ja arena_full
     ret
 
 ; perm_alloc: come palloc, ma resta finche' vive il programma

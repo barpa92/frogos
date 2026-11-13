@@ -7,10 +7,13 @@ bits 64
 %include "g.inc"
 %include "js.inc"
 
+extern page_ptr
 extern palloc, intern_bytes, str_new, str_to_num, throw_syntax
 
 section .bss
+global lx_beg
 global lx_pos, lx_end, tok_type, tok_nl, tok_val, tok_len, lx_line, tok_start
+lx_beg:     resq 1              ; inizio del testo (per i messaggi d'errore)
 lx_pos:     resq 1
 tok_type:   resd 1
 tok_nl:     resd 1
@@ -31,6 +34,7 @@ global next_token, lex_set, str_escape
 
 ; lex_set: rdi = inizio, rsi = byte -> prepara la lettura del primo token
 lex_set:
+    mov [lx_beg], rdi
     mov [lx_pos], rdi
     add rsi, rdi
     mov [lx_end], rsi
@@ -647,6 +651,10 @@ next_token:
     push rax
     call str_escape
     jc .unterm
+    mov rcx, [rsp]              ; il buffer era grande quanto il resto dello
+    lea rcx, [rcx + rax + 16]   ; script: si tiene solo cio' che e' scritto
+    and rcx, -16                ; (il resto e' ancora a zero, come vuole palloc)
+    mov [page_ptr], rcx
     mov [lx_pos], rsi
     mov rsi, rax
     pop rdi

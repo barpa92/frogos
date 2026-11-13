@@ -8,6 +8,7 @@
 bits 64
 %include "g.inc"
 
+extern page_ptr
 extern palloc, read_file, url_resolve, copy_cstr, cstr_len, mem_eq
 
 RMAX        equ 8 << 20         ; massimo di una risposta (spazio di indirizzi: le pagine arrivano all'uso)
@@ -26,6 +27,7 @@ req_buf:    resb 4096
 dns_buf:    resb 512
 sockaddr:   resb 16
 dns_ip:     resd 1
+recv_buf:   resq 1              ; buffer della risposta in corso (0 = nessuno)
 tls_msgbuf: resb 96
 port:       resd 1
 
@@ -745,6 +747,7 @@ http_fetch:
 .sent:
     mov edi, RMAX
     call palloc
+    mov [recv_buf], rax
     mov r12, rax                ; buffer
     xor r13d, r13d              ; byte ricevuti
     cmp dword [use_tls], 0
@@ -796,6 +799,10 @@ http_fetch:
 .done:
     mov edi, ebx
     SYS 3
+    lea rax, [r12 + r13 + 16]   ; dell'arena si tiene solo cio' che e' arrivato
+    and rax, -16                ; (piu' lo zero finale): il resto torna libero
+    mov [page_ptr], rax
+    mov qword [recv_buf], 0
     ; risposta: "HTTP/1.x NNN"
     cmp r13, 12
     jb .badresp
@@ -901,6 +908,11 @@ http_fetch:
 .closefail:
     mov edi, ebx
     SYS 3
+    mov rax, [recv_buf]         ; errore prima di ricevere: il buffer
+    test rax, rax               ; (ancora a zero) torna libero
+    jz .fail
+    mov [page_ptr], rax
+    mov qword [recv_buf], 0
 .fail:
     xor eax, eax
     xor edx, edx
