@@ -9,12 +9,12 @@ from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X
 G = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 T = tempfile.mkdtemp()
 def build():
-    for f in ("sha256", "sha512", "bn", "pk", "x509", "x25519", "chacha", "tls"):
+    for f in ("sha256", "sha512", "bn", "pk", "x509", "x25519", "chacha", "gcm", "tls"):
         subprocess.check_call(["nasm", "-f", "elf64", "-I", G, f"{G}/{f}.asm", "-o", f"{T}/{f}.o"])
     for f in ("ctest", "tlstest"):
         subprocess.check_call(["nasm", "-f", "elf64", f"{G}/tests/{f}.asm", "-o", f"{T}/{f}.o"])
-    objs = [f"{T}/{o}.o" for o in ("sha256", "x25519", "chacha", "sha512", "bn", "pk", "x509", "tls")]
-    subprocess.check_call(["ld", "-o", f"{T}/ctest", f"{T}/ctest.o"] + objs[:3])
+    objs = [f"{T}/{o}.o" for o in ("sha256", "x25519", "chacha", "gcm", "sha512", "bn", "pk", "x509", "tls")]
+    subprocess.check_call(["ld", "-o", f"{T}/ctest", f"{T}/ctest.o"] + [f"{T}/{o}.o" for o in ("sha256", "x25519", "chacha", "gcm")])
     subprocess.check_call(["ld", "-o", f"{T}/tlstest", f"{T}/tlstest.o"] + objs)
 res = []
 def check(name, ok):
@@ -54,6 +54,19 @@ for n in (0, 1, 15, 16, 17, 63, 64, 65, 1000, 16385):
             bad = bytearray(ref); bad[n // 2] ^= 1
             ok &= run("d", key + nc + bytes([al]) + aad + bytes(bad)).returncode != 0
 check("ChaCha20-Poly1305: cifra, decifra, manomissione", ok)
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+ok = True
+for n in (0, 1, 15, 16, 17, 31, 32, 33, 63, 64, 65, 1000, 16385):
+    for al in (0, 5, 16, 17, 29):
+        key, nc, aad, d = os.urandom(16), os.urandom(12), os.urandom(al), os.urandom(n)
+        ref = AESGCM(key).encrypt(nc, d, aad)
+        ok &= run("E", key + bytes(16) + nc + bytes([al]) + aad + d).stdout == ref
+        p = run("D", key + bytes(16) + nc + bytes([al]) + aad + ref)
+        ok &= p.returncode == 0 and p.stdout == d
+        for pos in (n // 2, n + 3):                 # dato o tag alterato
+            bad = bytearray(ref); bad[pos] ^= 1
+            ok &= run("D", key + bytes(16) + nc + bytes([al]) + aad + bytes(bad)).returncode != 0
+check("AES-128-GCM: cifra, decifra, manomissione (contro la libreria)", ok)
 
 print("--- TLS 1.3 contro openssl s_server ---")
 if subprocess.run(["which", "openssl"], capture_output=True).returncode:
@@ -101,6 +114,25 @@ else:
         o = tt("/grande.bin")
         body = o.stdout.split(b"\r\n\r\n", 1)[-1] if b"\r\n\r\n" in o.stdout else o.stdout.split(b"\n\n", 1)[-1]
         check("300 KB in molti record, identici", body == big)
+        # stesso server, solo AES-128-GCM (e poi solo AES-256-GCM, che Girino non offre: deve fallire con -3 o -7)
+        for suite, want in (("TLS_AES_128_GCM_SHA256", 0), ("TLS_AES_256_GCM_SHA384", None)):
+            s2 = socket.socket(); s2.bind(("127.0.0.1", 0)); p2 = s2.getsockname()[1]; s2.close()
+            sv = subprocess.Popen(["openssl", "s_server", "-accept", str(p2), "-cert", f"{T}/c.pem", "-key", f"{T}/k.pem",
+                                   "-ciphersuites", suite, "-tls1_3", "-WWW", "-quiet"], cwd=www,
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            time.sleep(1)
+            try:
+                a = lambda path: subprocess.run([f"{T}/tlstest", str(p2), path, "localhost", f"{T}/ca.pem"], capture_output=True)
+                if want == 0:
+                    o = a("/index.html")
+                    check("AES-128-GCM: handshake e pagina piccola", o.returncode == 0 and b"ciao dal server TLS" in o.stdout)
+                    o = a("/grande.bin")
+                    body = o.stdout.split(b"\r\n\r\n", 1)[-1] if b"\r\n\r\n" in o.stdout else o.stdout.split(b"\n\n", 1)[-1]
+                    check("AES-128-GCM: 300 KB in molti record, identici", body == big)
+                else:
+                    check("server solo AES-256-GCM: rifiuto pulito (nessun cifrario in comune)", a("/index.html").returncode != 0)
+            finally:
+                sv.kill()
     finally:
         srv.kill()
 print(f"\nRISULTATO: {sum(res)}/{len(res)} test passati")

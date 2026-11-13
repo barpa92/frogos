@@ -3,7 +3,7 @@
 ;   hmac: input = 1 byte lunghezza chiave | chiave | messaggio
 bits 64
 default rel
-extern sha256_init, sha256_update, sha256_final, sha256, hmac_sha256, x25519, aead_seal, aead_open
+extern sha256_init, sha256_update, sha256_final, sha256, hmac_sha256, x25519, aead_seal, aead_open, gcm_seal, gcm_open
 section .bss
 buf: resb 1<<20
 out: resb 256
@@ -39,6 +39,10 @@ _start:
     je .aead
     cmp al, 'd'
     je .aead
+    cmp al, 'E'                 ; E/D: come e/d ma AES-128-GCM (chiave: i primi 16 byte)
+    je .aead
+    cmp al, 'D'
+    je .aead
     cmp al, 'i'                 ; i: 1 byte = dimensione dei pezzi, poi i dati: SHA-256 a pezzi
     je .inc
     cmp al, 's'
@@ -63,14 +67,28 @@ _start:
     mov r15, r9
     cmp al, 'd'
     je .dec
+    cmp al, 'D'
+    je .gdec
+    cmp al, 'E'
+    jne .chs
+    call gcm_seal
+    jmp .sd
+.chs:
     call aead_seal
+.sd:
     lea rsi, [r14]
     lea rdx, [r15 + 16]
     jmp .wr
+.gdec:
+    sub r9, 16
+    mov r15, r9
+    call gcm_open
+    jmp .dc
 .dec:
     sub r9, 16
     mov r15, r9
     call aead_open
+.dc:
     test eax, eax
     jnz .bad
     mov rsi, r14

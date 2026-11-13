@@ -17,7 +17,7 @@ default rel
 
 extern sha256, sha256_init, sha256_update, sha256_final, hmac_sha256
 extern x25519, x25519_base, aead_seal, aead_open
-extern x509_check, x509_cv
+extern x509_check, x509_cv, gcm_seal, gcm_open
 
 TLS_TIMEOUT equ 10000
 HS_MAX      equ 65536
@@ -40,6 +40,8 @@ section .bss
 global tls_verified, tls_insecure
 tls_verified: resd 1
 tls_insecure: resd 1
+t_cipher:   resd 1             ; 0 = ChaCha20-Poly1305, 1 = AES-128-GCM
+t_klen:     resd 1             ; lunghezza della chiave: 32 o 16
 cert_ok:    resd 1
 cv_ok:      resd 1
 srv_name:   resq 1
@@ -242,7 +244,7 @@ traffic_keys:
     xor edx, edx
     xor ecx, ecx
     mov r8, r13
-    mov r9d, 32
+    mov r9d, [t_klen]
     call expand_label
     mov rdi, r12
     lea rsi, [l_iv]
@@ -255,6 +257,15 @@ traffic_keys:
     pop r13
     pop r12
     ret
+
+tls_open:                       ; stessa interfaccia di aead_open
+    cmp dword [t_cipher], 0
+    je aead_open
+    jmp gcm_open
+tls_seal:
+    cmp dword [t_cipher], 0
+    je aead_seal
+    jmp gcm_seal
 
 make_nonce:                     ; rdi = uscita (12), rsi = iv, rdx = numero di sequenza
     mov rax, [rsi]
@@ -379,7 +390,7 @@ read_record:
     lea r8, [recbuf + 5]
     mov r9d, [rec_len]
     sub r9d, 16
-    call aead_open
+    call tls_open
     test eax, eax
     jnz .mac
     inc qword [rseq]
@@ -430,7 +441,7 @@ send_rec:                       ; rdi = dati, rsi = lunghezza, edx = tipo -> eax
     mov ecx, 5
     lea r8, [outbuf + 5]
     lea r9, [r12 + 1]
-    call aead_seal
+    call tls_seal
     inc qword [wseq]
     lea rdi, [outbuf]
     lea rsi, [r12 + 22]
@@ -469,8 +480,9 @@ build_hello:
     lea rsi, [rnd + 64]
     mov ecx, 32
     rep movsb
-    PUT16 2                     ; cifrari: solo TLS_CHACHA20_POLY1305_SHA256
+    PUT16 4                     ; cifrari: TLS_CHACHA20_POLY1305_SHA256 e TLS_AES_128_GCM_SHA256
     PUT16 0x1303
+    PUT16 0x1301
     PUT8 1                      ; compressione: nessuna
     PUT8 0
     mov rbx, rdi                ; qui va la lunghezza delle estensioni
@@ -588,8 +600,15 @@ parse_sh:
     cmp edx, ebx
     ja .bad
     lea rdi, [rsi + 39 + rax]
+    mov dword [t_cipher], 0
+    mov dword [t_klen], 32
     cmp word [rdi], 0x0313
+    je .cipher_ok
+    cmp word [rdi], 0x0113
     jne .unsup
+    mov dword [t_cipher], 1
+    mov dword [t_klen], 16
+.cipher_ok:
     movzx ecx, word [rdi + 3]
     rol cx, 8
     add edx, ecx
