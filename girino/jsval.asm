@@ -10,7 +10,7 @@ bits 64
 %include "js.inc"
 
 extern fn_prototype
-extern galloc_str, galloc, palloc, call_function, throw_type, throw_type_key, to_str_hook_native
+extern u16_len, str_slice_u, concat_needs_merge, concat_merge, galloc_str, galloc, palloc, call_function, throw_type, throw_type_key, to_str_hook_native
 
 INTERN_BITS equ 16
 INTERN_SIZE equ 1 << INTERN_BITS
@@ -241,8 +241,18 @@ str_concat:                     ; rdi = a, rsi = b -> rax
     push r13
     mov rbx, rdi
     mov r12, rsi
-    mov eax, [rdi + JS_LEN]
-    mov ecx, [rsi + JS_LEN]
+    call concat_needs_merge
+    jz .nomerge
+    mov rdi, rbx
+    mov rsi, r12
+    call concat_merge
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.nomerge:
+    mov eax, [rbx + JS_LEN]
+    mov ecx, [r12 + JS_LEN]
     lea r13, [rax + rcx]
     lea rdi, [r13 + 9]
     call galloc_str
@@ -694,7 +704,20 @@ get_member:
     mov rax, rdi
     mov rcx, PTR_MASK
     and rax, rcx
-    mov eax, [rax + JS_LEN]
+    mov rdi, rax
+    push rsi
+    push rdx
+    push rcx
+    push r8
+    push r9
+    push r10
+    call u16_len
+    pop r10
+    pop r9
+    pop r8
+    pop rcx
+    pop rdx
+    pop rsi
     cvtsi2sd xmm0, eax
     movq rax, xmm0
     ret
@@ -975,12 +998,18 @@ get_index:
     mov rcx, PTR_MASK
     mov r8, rdi
     and r8, rcx
-    cmp edx, [r8 + JS_LEN]
+    push rdx
+    push r8
+    mov rdi, r8
+    call u16_len
+    pop r8
+    pop rdx
+    cmp edx, eax
     jae .undef
-    lea rdi, [r8 + JS_DATA]
-    add rdi, rdx
-    mov esi, 1
-    call str_new
+    mov rdi, r8
+    mov esi, edx
+    inc edx
+    call str_slice_u
     mov rcx, STR_TAG
     or rax, rcx
     ret

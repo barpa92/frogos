@@ -254,7 +254,7 @@ __SP.toString = function () { return this; };
 __SP.valueOf = function () { return this; };
 __SP.charAt = function (i) { i = Math.trunc(i) || 0; if (i < 0 || i >= this.length) return ''; return __slice(this, i, i + 1); };
 __SP.charCodeAt = function (i) { i = Math.trunc(i) || 0; if (i < 0 || i >= this.length) return NaN; return __charCodeAt(this, i); };
-__SP.codePointAt = __SP.charCodeAt;
+__SP.codePointAt = function (i) { i = Math.trunc(i) || 0; if (i < 0 || i >= this.length) return undefined; return __codePointAt(this, i); };
 __SP.at = function (i) { if (i < 0) i += this.length; return this.charAt(i); };
 __SP.indexOf = function (s, from) {
   from = __clampIdx(from, this.length, 0);
@@ -296,8 +296,34 @@ __SP.substr = function (a, len) {
   if (len <= 0) return '';
   return __slice(this, a, a + len);
 };
-__SP.toUpperCase = function () { return __upper(this); };
-__SP.toLowerCase = function () { return __lower(this); };
+function __ucode(c, up) {
+  if (c < 128) return up ? (c >= 97 && c <= 122 ? c - 32 : c) : (c >= 65 && c <= 90 ? c + 32 : c);
+  if (up) {
+    if ((c >= 0xE0 && c <= 0xFE && c !== 0xF7) || (c >= 0x3B1 && c <= 0x3C9 && c !== 0x3C2) || (c >= 0x430 && c <= 0x44F)) return c - 32;
+    if (c >= 0x450 && c <= 0x45F) return c - 80;
+    if (c === 0xFF) return 0x178;
+    if (c >= 0x100 && c <= 0x17F && c !== 0x131 && c !== 0x138 && c !== 0x149 && c !== 0x17F) {
+      if ((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E)) return (c & 1) ? c : c - 1;
+      return (c & 1) ? c - 1 : c;
+    }
+    return c;
+  }
+  if ((c >= 0xC0 && c <= 0xDE && c !== 0xD7) || (c >= 0x391 && c <= 0x3A9) || (c >= 0x410 && c <= 0x42F)) return c + 32;
+  if (c >= 0x400 && c <= 0x40F) return c + 80;
+  if (c === 0x178) return 0xFF;
+  if (c >= 0x100 && c <= 0x17F && c !== 0x130 && c !== 0x138 && c !== 0x149 && c !== 0x17F) {
+    if ((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E)) return (c & 1) ? c + 1 : c;
+    return (c & 1) ? c : c + 1;
+  }
+  return c;
+}
+function __recase(s, up) {
+  var out = [], i, c;
+  for (i = 0; i < s.length; i++) { c = s.charCodeAt(i); out.push(__fromCharCode(__ucode(c, up))); }
+  return out.join('');
+}
+__SP.toUpperCase = function () { var s = String(this); return __isAscii(s) ? __upper(s) : __recase(s, true); };
+__SP.toLowerCase = function () { var s = String(this); return __isAscii(s) ? __lower(s) : __recase(s, false); };
 __SP.toLocaleUpperCase = __SP.toUpperCase;
 __SP.toLocaleLowerCase = __SP.toLowerCase;
 function __isSpace(c) { return c === 32 || (c >= 9 && c <= 13) || c === 160; }
@@ -978,7 +1004,7 @@ function __rxCompile(src, flags) {
     }
   }
   function fail(m) { throw new SyntaxError("Invalid regular expression: /" + src + "/: " + m); }
-  function clen(c) { return c < 128 ? 1 : c < 2048 ? 2 : c < 65536 ? 3 : 4; }
+  function clen(c) { return 1; }
   function fold(c) { return (c >= 65 && c <= 90) || (c >= 192 && c <= 222 && c !== 215) ? c + 32 : c; }
   function isWord(c) { return (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || c === 95 || (c >= 97 && c <= 122); }
   function isDigit(c) { return c >= 48 && c <= 57; }
@@ -1268,7 +1294,7 @@ function __rxCompile(src, flags) {
   var fin = function (j) { endpos = j; return true; };
   if (!ic && src.indexOf("|") < 0 && plen > 0) {         // se comincia con una lettera fissa si salta con indexOf
     var f0 = src.charAt(0), f1 = src.charAt(1);
-    if ("\\^$.*+?()[]{}|".indexOf(f0) < 0 && f1 !== "*" && f1 !== "?" && f1 !== "{") first = f0;
+    if ("\\^$.*+?()[]{}|".indexOf(f0) < 0 && f1 !== "*" && f1 !== "?" && f1 !== "{" && !(f0.charCodeAt(0) >= 0xD800 && f0.charCodeAt(0) <= 0xDFFF)) first = f0;
   }
   return {
     groups: ng, names: names,
@@ -1446,3 +1472,47 @@ __SP.split = function (sep, limit) {
 };
 function __tagged(fn, strs, vals) { Object.defineProperty(strs, "raw", { value: strs.slice() }); return fn.apply(undefined, [strs].concat(vals)); }
 String.raw = function (s) { var r = s.raw, o = ""; for (var i = 0; i < r.length; i++) { o += r[i]; if (i + 1 < r.length && i + 1 < arguments.length) o += String(arguments[i + 1]); } return o; };
+
+// ---- codifica URI -----------------------------------------------------------------------------------------------
+if (typeof URIError === 'undefined') { var URIError = class URIError extends Error {}; }
+function __hex2(n) { return (n < 16 ? '0' : '') + n.toString(16).toUpperCase(); }
+function __uriEnc(s, keep) {
+  var out = '', i, c, cp, ch;
+  s = String(s);
+  for (i = 0; i < s.length; i++) {
+    ch = s[i]; c = s.charCodeAt(i);
+    if ((c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || keep.indexOf(ch) >= 0) { out += ch; continue; }
+    cp = s.codePointAt(i); if (cp > 0xFFFF) i++;
+    if (cp < 0x80) out += '%' + __hex2(cp);
+    else if (cp < 0x800) out += '%' + __hex2(0xC0 | (cp >> 6)) + '%' + __hex2(0x80 | (cp & 63));
+    else if (cp < 0x10000) out += '%' + __hex2(0xE0 | (cp >> 12)) + '%' + __hex2(0x80 | ((cp >> 6) & 63)) + '%' + __hex2(0x80 | (cp & 63));
+    else out += '%' + __hex2(0xF0 | (cp >> 18)) + '%' + __hex2(0x80 | ((cp >> 12) & 63)) + '%' + __hex2(0x80 | ((cp >> 6) & 63)) + '%' + __hex2(0x80 | (cp & 63));
+  }
+  return out;
+}
+function __uriDec(s, reserved) {
+  var out = '', i, b, n, cp, j, t;
+  s = String(s);
+  for (i = 0; i < s.length; i++) {
+    if (s[i] !== '%') { out += s[i]; continue; }
+    b = parseInt(s.slice(i + 1, i + 3), 16);
+    if (b !== b) throw new URIError('URI malformed');
+    n = b < 0x80 ? 0 : b < 0xE0 ? 1 : b < 0xF0 ? 2 : 3;
+    cp = n === 0 ? b : n === 1 ? b & 31 : n === 2 ? b & 15 : b & 7;
+    t = s.slice(i, i + 3); i += 2;
+    for (j = 0; j < n; j++) {
+      if (s[i + 1] !== '%') throw new URIError('URI malformed');
+      b = parseInt(s.slice(i + 2, i + 4), 16);
+      if (b !== b) throw new URIError('URI malformed');
+      cp = (cp << 6) | (b & 63); t += s.slice(i + 1, i + 4); i += 3;
+    }
+    out += (n === 0 && reserved.indexOf(String.fromCharCode(cp)) >= 0) ? t : String.fromCodePoint(cp);
+  }
+  return out;
+}
+function encodeURIComponent(s) { return __uriEnc(s, "-_.!~*'()"); }
+function encodeURI(s) { return __uriEnc(s, "-_.!~*'();/?:@&=+$,#"); }
+function decodeURIComponent(s) { return __uriDec(s, ''); }
+function decodeURI(s) { return __uriDec(s, ';/?:@&=+$,#'); }
+function escape(s) { return encodeURIComponent(s); }
+function unescape(s) { return decodeURIComponent(s); }

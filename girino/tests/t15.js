@@ -1,0 +1,13 @@
+var s = "aé😀b";
+console.log(s.length, s.charCodeAt(1), s.charCodeAt(2), s.charCodeAt(3), s.charCodeAt(4), s.codePointAt(2), s.codePointAt(3), s.codePointAt(4));
+console.log(s.indexOf("b"), s.indexOf("é"), s.slice(1, 4) === "é😀", s.slice(2, 3).length, s.slice(3, 5) === "\ude00b");
+console.log(s[0] + s[1], s[2].charCodeAt(0), s[3].charCodeAt(0), s[2] + s[3] === "😀", s[5]);
+console.log([...s].length, Array.from(s).join("|"), s.split("").length);
+var r = ""; for (var i = 0; i < s.length; i++) r += s[i]; console.log(r === s, r.length);
+console.log(String.fromCharCode(0xD83D, 0xDE00) === "😀", String.fromCodePoint(0x1F600) === "😀", "😀".length);
+console.log(s.substring(1, 3).length, s.substr(2, 2).length, s.at(-1), s.lastIndexOf("😀"), s.includes("😀b"), s.startsWith("aé"));
+console.log("héllo wörld".toUpperCase(), "ÀB".length, "日本語".length, "日本語".charCodeAt(1), "日本語".slice(1), "日本語".indexOf("語"));
+console.log(JSON.stringify("é😀"), JSON.parse('"\\ud83d\\ude00x"').length, encodeURIComponent ? "enc" : "");
+console.log(/😀/.test(s), s.replace("😀", "!"), s.padEnd(8, "-").length, "a😀".split("").map(function (c) { return c.length; }).join());
+console.log(encodeURIComponent("a b&c/é😀"), decodeURIComponent("%C3%A9%F0%9F%98%80%20x"), encodeURI("http://x/a b?q=é"), decodeURI("%41%2F"));
+console.log("ÀÉÎ ñ ß".toLowerCase(), "àéî ñ".toUpperCase(), "ПРИВЕТ".toLowerCase(), "привет".toUpperCase());

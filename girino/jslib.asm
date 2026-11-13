@@ -704,7 +704,7 @@ jp_cur: resq 1
 jp_end: resq 1
 jp_err: resq 1
 section .text
-extern intern_bytes, galloc_str
+extern uc_ascii, intern_bytes, galloc_str, u16_len, u16_to_byte, u16_from_byte, str_slice_u, decode_at
 jp_peek:                        ; -> eax = byte corrente o -1
     mov rax, [jp_cur]
     cmp rax, [jp_end]
@@ -1455,58 +1455,54 @@ nat_create:
     and %1, r10
 %endmacro
 
+nat_isascii:                    ; __isAscii(s)
+    mov r10, PTR_MASK
+    STRARG rdi, 0
+    call u16_len
+    mov rax, V_TRUE
+    cmp qword [uc_ascii], 0
+    jne .r
+    mov rax, V_FALSE
+.r:
+    ret
+
+; __charCodeAt(s, i): unita' UTF-16 in posizione i;  __codePointAt(s, i): come charCodeAt ma una coppia intera da un solo punto
 nat_charcodeat:
+    xor r11d, r11d
+    jmp ccp
+nat_codepointat:
+    mov r11d, 1
+ccp:
     mov r10, PTR_MASK
     STRARG r8, 0
     movq xmm0, [rsi + 8]
-    cvttsd2si rcx, xmm0
-    movzx eax, byte [r8 + JS_DATA + rcx]
-    cmp eax, 0xC0
-    jb .r
-    mov edx, [r8 + JS_LEN]
-    sub edx, ecx
-    lea r9, [r8 + JS_DATA + rcx]
-    cmp eax, 0xE0
-    jb .two
-    cmp eax, 0xF0
-    jb .three
-    and eax, 7
-    shl eax, 18
+    cvttsd2si rsi, xmm0
+    mov rdi, r8
+    push r8
+    push r11
+    call u16_to_byte
+    pop r11
+    pop rdi
+    push rdx
+    mov rsi, rax
+    push r11
+    call decode_at
+    pop r11
+    pop rcx                     ; a meta' di una coppia?
+    test ecx, ecx
+    jnz .low
     cmp edx, 4
-    jb .r
-    movzx edx, byte [r9 + 1]
-    and edx, 0x3F
-    shl edx, 12
-    or eax, edx
-    movzx edx, byte [r9 + 2]
-    and edx, 0x3F
-    shl edx, 6
-    or eax, edx
-    movzx edx, byte [r9 + 3]
-    and edx, 0x3F
-    or eax, edx
+    jne .r
+    test r11d, r11d
+    jnz .r                      ; codePointAt: il punto intero
+    sub eax, 0x10000
+    shr eax, 10
+    add eax, 0xD800
     jmp .r
-.three:
-    and eax, 0xF
-    shl eax, 12
-    cmp edx, 3
-    jb .r
-    movzx edx, byte [r9 + 1]
-    and edx, 0x3F
-    shl edx, 6
-    or eax, edx
-    movzx edx, byte [r9 + 2]
-    and edx, 0x3F
-    or eax, edx
-    jmp .r
-.two:
-    and eax, 0x1F
-    shl eax, 6
-    cmp edx, 2
-    jb .r
-    movzx edx, byte [r9 + 1]
-    and edx, 0x3F
-    or eax, edx
+.low:
+    sub eax, 0x10000
+    and eax, 0x3FF
+    add eax, 0xDC00
 .r:
     cvtsi2sd xmm0, eax
     movq rax, xmm0
@@ -1577,30 +1573,37 @@ nat_fromcharcode:
     or rax, rcx
     ret
 
-nat_slice:                      ; __slice(s, da, a)
+nat_slice:                      ; __slice(s, da, a) in unita' UTF-16
     mov r10, PTR_MASK
     STRARG r8, 0
     movq xmm0, [rsi + 8]
     cvttsd2si rax, xmm0
     movq xmm0, [rsi + 16]
-    cvttsd2si rcx, xmm0
-    sub rcx, rax
-    lea rdi, [r8 + JS_DATA + rax]
-    mov rsi, rcx
-    call str_new
+    cvttsd2si rdx, xmm0
+    mov rdi, r8
+    mov esi, eax
+    call str_slice_u
     mov rcx, STR_TAG
     or rax, rcx
     ret
 
-nat_indexof:                    ; __indexOf(s, cerca, da)
+nat_indexof:                    ; __indexOf(s, cerca, da): da e risultato in unita' UTF-16
+    push rbx
+    push r12
+    push r13
     mov r10, PTR_MASK
-    STRARG r8, 0
-    STRARG r9, 1
+    STRARG rbx, 0
+    STRARG r12, 1
     movq xmm0, [rsi + 16]
-    cvttsd2si rcx, xmm0         ; posizione di partenza
+    cvttsd2si rsi, xmm0
+    mov rdi, rbx
+    call u16_to_byte
+    mov rcx, rax                ; posizione di partenza in byte
+    mov r8, rbx
+    mov r9, r12
     mov r10d, [r8 + JS_LEN]
     mov r11d, [r9 + JS_LEN]
-    sub r10, r11                ; ultima posizione utile
+    sub r10, r11
     js .no
 .l:
     cmp rcx, r10
@@ -1619,13 +1622,22 @@ nat_indexof:                    ; __indexOf(s, cerca, da)
     inc rcx
     jmp .l
 .yes:
-    cvtsi2sd xmm0, rcx
+    mov rdi, rbx
+    mov rsi, rcx
+    call u16_from_byte
+    cvtsi2sd xmm0, eax
     movq rax, xmm0
+    pop r13
+    pop r12
+    pop rbx
     ret
 .no:
     mov rax, -1
     cvtsi2sd xmm0, rax
     movq rax, xmm0
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 %macro CASEMAP 3                ; CASEMAP nome, da, a
@@ -1809,6 +1821,8 @@ js_lib_init:
     ; funzioni di servizio per il prelude
     DEF [global_obj], "__print", nat_print
     DEF [global_obj], "__charCodeAt", nat_charcodeat
+    DEF [global_obj], "__codePointAt", nat_codepointat
+    DEF [global_obj], "__isAscii", nat_isascii
     DEF [global_obj], "__fromCharCode", nat_fromcharcode
     DEF [global_obj], "__slice", nat_slice
     DEF [global_obj], "__indexOf", nat_indexof

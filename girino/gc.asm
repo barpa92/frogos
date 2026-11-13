@@ -103,6 +103,7 @@ gc_init:
 
 ; gc_reset: l'heap torna vuoto (cambio pagina)
 gc_reset:
+    inc qword [gc_count]
     mov rsi, [gc_top]
     cmp rsi, 1
     jbe .z
