@@ -16,6 +16,8 @@ o_js:       db "--js", 0
 o_get:      db "--get", 0
 o_img:      db "--img", 0
 o_shot:     db "--shot", 0
+s_fontenv:  db "GIRINO_FONT="
+s_procfont: db "/proc/font", 0
 o_run:      db "--run", 0
 s_page:     db "pagina altezza=", 0
 s_bg:       db " sfondo=", 0
@@ -29,7 +31,7 @@ o_tree:     db "--tree", 0
 s_text:     db "#text ", 0
 
 section .text
-extern img_decode, ui_shot
+extern img_decode, ui_shot, font_load
 extern net_msg, fetch, cur_url, copy_cstr
 global _start
 extern os_stack_top
@@ -38,6 +40,25 @@ _start:
     mov r12, [rsp]              ; argc
     lea r13, [rsp + 8]          ; argv
     call rt_init
+    ; senza finestra si impagina con il font del kernel (o quello di $GIRINO_FONT), se c'e'
+    lea rbx, [r13 + r12 * 8 + 8]    ; ambiente
+.fenv:
+    mov rdi, [rbx]
+    test rdi, rdi
+    jz .fproc
+    lea rsi, [s_fontenv]
+    mov ecx, 12
+    repe cmpsb
+    je .fgot
+    add rbx, 8
+    jmp .fenv
+.fgot:
+    call font_load
+    jmp .fdone
+.fproc:
+    lea rdi, [s_procfont]
+    call font_load
+.fdone:
     xor edi, edi                ; senza argomenti: la finestra, pagina iniziale
     cmp r12, 1
     je .gui

@@ -233,7 +233,13 @@ def girino_tests():
     vm.send("girino --run /usr/share/girino/img.html 600; echo FAT''TO")
     out, _ = vm.read_until("FATTO", 30)
     check("Girino: immagini PNG e JPEG impaginate (dimensione reale, ridotte, alt)",
-          "IMG 48 52 200 150" in out and "IMG 120 218 100 75" in out and "IMG 316 245 60 40" in out and '"immagine mancante"' in out)
+          all(re.search(r"IMG \d+ \d+ " + s, out) for s in ("200 150", "100 75", "60 40")) and '"immagine mancante"' in out)
+    vm.send("girino --run /usr/share/girino/prova.html 640; echo FAT''TO")
+    out, _ = vm.read_until("FATTO", 30)
+    m = re.search(r"TESTO \d+ \d+ (\d+) 16 #\w+ \d+ \"vai alla seconda pagina\"", out)
+    p = re.search(r"TESTO \d+ \d+ (\d+) 16 #\w+ \d+ \"riga 1\"", out)
+    check("Girino: font proporzionale (larghezze dal font del kernel; <pre> a passo fisso)",
+          m and int(m[1]) < 23 * 8 and p and int(p[1]) == 6 * 8, f"-> {m and m[1]} px invece di {23 * 8}")
     vm.kill()
     try:
         sys.path.insert(0, "tools")

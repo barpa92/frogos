@@ -12,7 +12,7 @@
 bits 64
 %include "g.inc"
 
-extern img_get, url_resolve, cur_url
+extern img_get, url_resolve, cur_url, adv_char
 extern salloc, scratch_reset, get_attr, parse_uint, str_eq_c, style_tree, view_w
 
 TB_N        equ 0               ; colonne
@@ -37,6 +37,8 @@ m_min:      resd 1
 at_tlen:    resd 1              ; riquadri (campi, pulsanti, immagini): testo...
 at_bg:      resd 1              ; ...sfondo...
 at_kind:    resd 1              ; ...e tipo: 0 con cornice, 1 solo testo, 2 pulsante
+tc_max:      resd 1
+sp_lit:      resb 1
 at_img:      resq 1
 at_iw:       resd 1
 at_ih:       resd 1
@@ -127,6 +129,80 @@ utf8_prefix:
     jmp .l
 .ret:
     mov rdx, r8
+    ret
+
+; text_px: rsi = testo, rdx = byte, ecx = scala -> eax = larghezza in px (font proporzionale). Tiene tutto il resto.
+text_px:
+    push rsi
+    push rdx
+    push rcx
+    push r8
+    push r9
+    push r10
+    add rdx, rsi
+    mov r9d, ecx
+    xor r10d, r10d
+.l:
+    cmp rsi, rdx
+    jae .d
+    call adv_char
+    imul eax, r9d
+    add r10d, eax
+    jmp .l
+.d:
+    mov eax, r10d
+    pop r10
+    pop r9
+    pop r8
+    pop rcx
+    pop rdx
+    pop rsi
+    ret
+
+; text_cut: rsi = testo, rdx = byte, ecx = scala, r8d = larghezza massima -> rdx = byte del prefisso (almeno un carattere), eax = sua larghezza
+text_cut:
+    push rsi
+    push rcx
+    push r8
+    push r9
+    push r10
+    push r11
+    push rbx
+    push rdi
+    mov [tc_max], r8d
+    mov rbx, rsi
+    lea r11, [rsi + rdx]
+    mov r9d, ecx
+    xor r10d, r10d
+    mov rdx, r11
+.l:
+    cmp rsi, r11
+    jae .d
+    mov rdi, rsi
+    call adv_char
+    imul eax, r9d
+    lea ecx, [r10 + rax]
+    cmp ecx, [tc_max]
+    jbe .take
+    test r10d, r10d
+    jnz .stop
+.take:
+    mov r10d, ecx
+    jmp .l
+.stop:
+    mov rsi, rdi
+.d:
+    mov rdx, rsi
+    sub rdx, rbx
+    mov eax, r10d
+    pop rdi
+    pop rbx
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rcx
+    pop rsi
     ret
 
 ; trim: rsi, rdx = testo -> lo stesso senza spazi in testa e in coda
@@ -333,16 +409,24 @@ flow_text:
     push r13
     push r14
     push r15
-    sub rsp, 8                  ; [rsp] = larghezza della parola
+    sub rsp, 16                 ; [rsp] = larghezza della parola, [rsp + 8] = larghezza dello spazio
     mov rbx, rdi
     mov r12, rsi
     mov r13, [rbx + N_TEXT]
     mov r14, [rbx + N_TLEN]
     add r14, r13
     movzx r15d, byte [r12 + S_SCALE]
-    shl r15d, 3                 ; larghezza di un carattere
+    shl r15d, 3                 ; altezza/larghezza di un carattere a passo fisso
+    mov [rsp + 8], r15d
     cmp byte [r12 + S_PRE], 0
     jne .pre
+    mov byte [sp_lit], ' '
+    lea rsi, [sp_lit]
+    mov edx, 1
+    mov ecx, r15d
+    shr ecx, 3
+    call text_px
+    mov [rsp + 8], eax
 .ws:
     cmp r13, r14
     jae .out
@@ -369,28 +453,26 @@ flow_text:
     inc r13
     jmp .w1
 .wend:
-    mov eax, ecx
-    imul eax, r15d
-    cmp eax, [lcw]
-    jle .fits
-    mov eax, [lcw]              ; piu' lunga della riga: si spezza
-    xor edx, edx
-    div r15d
-    test eax, eax
-    jnz .cut
-    inc eax
-.cut:
-    mov ecx, eax
     mov rsi, rbp
     mov rdx, r13
     sub rdx, rbp
-    call utf8_prefix
+    mov ecx, r15d
+    shr ecx, 3
+    call text_px
+    cmp eax, [lcw]
+    jle .fits
+    mov r8d, [lcw]              ; piu' lunga della riga: si spezza
+    mov rsi, rbp
+    mov rdx, r13
+    sub rdx, rbp
+    mov ecx, r15d
+    shr ecx, 3
+    call text_cut
     lea r13, [rbp + rdx]
-    imul eax, r15d
 .fits:
     mov [rsp], eax
     lea edx, [r15 * 2]
-    mov ecx, r15d
+    mov ecx, [rsp + 8]
     call line_fit
     mov r8, [items_tail]        ; si puo' allungare il pezzo di prima?
     cmp r8, [line_prev]
@@ -406,14 +488,14 @@ flow_text:
     jne .new
     mov ecx, [r8 + I_X]
     add ecx, [r8 + I_W]
-    add ecx, r15d
+    add ecx, [rsp + 8]
     cmp ecx, eax
     jne .new
     mov rcx, r13
     sub rcx, [r8 + I_TEXT]
     mov [r8 + I_TLEN], rcx
     mov ecx, [rsp]
-    add ecx, r15d
+    add ecx, [rsp + 8]
     add [r8 + I_W], ecx
     jmp .ws
 .new:
@@ -479,7 +561,7 @@ flow_text:
 .preout:
     mov byte [nowrap], 0
 .out:
-    add rsp, 8
+    add rsp, 16
     pop r15
     pop r14
     pop r13
@@ -507,6 +589,10 @@ flow_text:
     mov [r8 + I_TLEN], rax
     mov [r8 + I_NODE], rbx
     call text_flags
+    cmp byte [r12 + S_PRE], 0
+    je .prop
+    or eax, 0x80                ; a passo fisso
+.prop:
     mov [r8 + I_FLAGS], eax
     cmp byte [r12 + S_DISPLAY], D_INLINE    ; lo sfondo di un pezzo in riga (es. <mark>)
     jne .eret
@@ -1022,7 +1108,7 @@ flow_atomic:
     mov rcx, [at_text]
     mov [rax + I_TEXT], rcx
     mov [rax + I_NODE], rbx
-    mov dword [rax + I_FLAGS], 1 << 8
+    mov dword [rax + I_FLAGS], (1 << 8) | 0x80
     mov dword [rax + I_H], 16
     lea ecx, [r15 * 8]
     mov [rax + I_W], ecx
@@ -1106,7 +1192,7 @@ flow_atomic:
     mov [rax + I_TLEN], rdx
     mov [rax + I_TEXT], rbp
     mov [rax + I_NODE], rbx
-    mov dword [rax + I_FLAGS], 1 << 8
+    mov dword [rax + I_FLAGS], (1 << 8) | 0x80
     mov dword [rax + I_H], 16
     lea ecx, [rcx * 8]
     mov [rax + I_W], ecx
@@ -1535,7 +1621,7 @@ li_marker:
     mov [rax + I_Y], ecx
     mov ecx, [r12 + S_COLOR]
     mov [rax + I_COLOR], ecx
-    mov dword [rax + I_FLAGS], 1 << 8
+    mov dword [rax + I_FLAGS], (1 << 8) | 0x80
     mov [rax + I_NODE], rbx
     pop r15
     pop r14
@@ -1575,13 +1661,23 @@ measure_text:                   ; rdi = nodo di testo, rsi = stile
     push rbx
     push r12
     push r13
+    push r14
+    push r15
     mov r12, [rdi + N_TEXT]
     mov r13, [rdi + N_TLEN]
     add r13, r12
     movzx ebx, byte [rsi + S_SCALE]
     shl ebx, 3
+    mov r15d, ebx
     cmp byte [rsi + S_PRE], 0
     jne .pre
+    mov byte [sp_lit], ' '
+    lea rsi, [sp_lit]
+    mov edx, 1
+    mov ecx, ebx
+    shr ecx, 3
+    call text_px
+    mov r15d, eax
 .ws:
     cmp r12, r13
     jae .out
@@ -1591,22 +1687,23 @@ measure_text:                   ; rdi = nodo di testo, rsi = stile
     inc r12
     jmp .ws
 .word:
-    xor eax, eax
+    mov r14, r12
 .w1:
     cmp r12, r13
     jae .wend
     mov cl, [r12]
     cmp cl, ' '
     jbe .wend
-    and cl, 0xC0
-    cmp cl, 0x80
-    je .w2
-    add eax, ebx
-.w2:
     inc r12
     jmp .w1
 .wend:
+    mov rsi, r14
+    mov rdx, r12
+    sub rdx, r14
     mov ecx, ebx
+    shr ecx, 3
+    call text_px
+    mov ecx, r15d
     call m_add
     jmp .ws
 .pre:
@@ -1632,6 +1729,8 @@ measure_text:                   ; rdi = nodo di testo, rsi = stile
     xor ecx, ecx
     call m_add
 .out:
+    pop r15
+    pop r14
     pop r13
     pop r12
     pop rbx

@@ -78,6 +78,9 @@ focus_addr: resb 1
 addr_fresh: resb 1
 drag:       resb 1
 font:       resb 4096
+lbear:      resb 256            ; colonne vuote a sinistra del glifo (testo proporzionale)
+adv:        resb 256            ; avanzamento di ogni carattere del font (testo proporzionale)
+g_prop:     resd 1              ; 1 = draw_text usa gli avanzamenti proporzionali
 keytab:     resb 1024
 cur_url:    resb URL_MAX
 tmp_url:    resb URL_MAX
@@ -112,7 +115,7 @@ s_back:     db 0x11, 0
 s_reload:   db "R", 0
 
 section .text
-global gui_main, cur_url, win_w, win_h
+global gui_main, cur_url, win_w, win_h, adv_char, font_adv_init, font_load
 
 ; ============================================================================
 ;  Protocollo Wayland
@@ -790,18 +793,37 @@ draw_text:                      ; rsi = testo, rdx = byte, edi = x, esi' = y in 
     call uni_cp
     mov edx, eax
     mov edi, ebx
+    cmp dword [g_prop], 0
+    je .np
+    movzx eax, byte [lbear + rdx]
+    imul eax, [g_scale]
+    sub edi, eax
+.np:
+    mov esi, ebp
+    push rdx
+    push rdi
+    call draw_glyph
+    pop rdi
+    pop rdx
+    cmp dword [g_bold], 0
+    je .nb
+    inc edi
     mov esi, ebp
     push rdx
     call draw_glyph
     pop rdx
-    cmp dword [g_bold], 0
-    je .nb
-    lea edi, [rbx + 1]
-    mov esi, ebp
-    call draw_glyph
 .nb:
     mov eax, [g_scale]
     shl eax, 3
+    cmp dword [g_prop], 0
+    je .adv
+    movzx eax, byte [adv + rdx]
+    test eax, eax
+    jnz .a2
+    mov eax, 8
+.a2:
+    imul eax, [g_scale]
+.adv:
     add ebx, eax
     jmp .l
 .out:
@@ -809,6 +831,83 @@ draw_text:                      ; rsi = testo, rdx = byte, edi = x, esi' = y in 
     pop r12
     pop rbp
     pop rbx
+    ret
+
+; font_load: rdi = percorso di un font 8x16 (4096 byte) -> eax = 1 se caricato (e avanzamenti calcolati)
+font_load:
+    xor esi, esi
+    SYS 2
+    test eax, eax
+    js .no
+    mov edi, eax
+    push rax
+    lea rsi, [font]
+    mov edx, 4096
+    SYS 0
+    pop rdi
+    push rax
+    SYS 3
+    pop rax
+    cmp eax, 4096
+    jne .no
+    call font_adv_init
+    mov eax, 1
+    ret
+.no:
+    xor eax, eax
+    ret
+
+; font_adv_init: ricava da ogni glifo 8x16 l'avanzamento (ingombro a destra + 2 px, da 3 a 8)
+font_adv_init:
+    xor ecx, ecx
+.c:
+    cmp ecx, 256
+    jae .d
+    lea rsi, [font]
+    mov edx, ecx
+    shl edx, 4
+    add rsi, rdx
+    xor eax, eax
+    xor edx, edx
+.r:
+    or al, [rsi + rdx]
+    inc edx
+    cmp edx, 16
+    jb .r
+    test al, al
+    jz .blank
+    bsr edx, eax                ; bit piu' alto = colonna piu' a sinistra (7 - colonna)
+    neg edx
+    add edx, 7
+    mov [lbear + rcx], dl
+    bsf eax, eax
+    neg eax
+    add eax, 7                  ; colonna piu' a destra
+    sub eax, edx
+    add eax, 2                  ; larghezza dell'inchiostro + 1 px di spazio
+    cmp eax, 3
+    jae .s
+    mov eax, 3
+    jmp .s
+.blank:
+    mov byte [lbear + rcx], 0
+    mov eax, 4
+.s:
+    mov [adv + rcx], al
+    inc ecx
+    jmp .c
+.d:
+    ret
+
+; adv_char: rsi = testo, rdx = fine -> eax = avanzamento in px a scala 1, rsi avanzato di un carattere (8 se il font non e' caricato)
+adv_char:
+    call utf8_next
+    call uni_cp
+    movzx eax, byte [adv + rax]
+    test eax, eax
+    jnz .r
+    mov eax, 8
+.r:
     ret
 
 ; text_at: rsi = stringa C, edi = x, r9d = y (scala 1, colore e grassetto dai globali)
@@ -959,6 +1058,11 @@ draw_all:
     mov edx, eax
     and edx, 1
     mov [g_bold], edx
+    mov edx, eax
+    and edx, 0x80               ; bit 7 = a passo fisso (pre, campi)
+    xor edx, 0x80
+    shr edx, 7
+    mov [g_prop], edx
     mov edx, [rbx + I_COLOR]
     mov [g_color], edx
     push rax
@@ -967,6 +1071,7 @@ draw_all:
     mov edi, [rbx + I_X]
     mov r9d, r13d
     call draw_text
+    mov dword [g_prop], 0
     pop rax
     test al, 4
     jz .next
@@ -2164,6 +2269,7 @@ gui_main:
     pop rax
     cmp eax, 4096
     jne .nofont
+    call font_adv_init
     call load_keymap
     ; connessione
     mov rbx, [envp]

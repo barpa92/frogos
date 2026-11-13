@@ -291,4 +291,9 @@ Costruire stringhe con `s += ...` copia ogni volta (costo quadratico): 3000 aggi
   indirizzo; se manca o e' in un formato non supportato resta la cornice con il testo `alt`.
   Non gestiti: GIF, WebP, SVG, JPEG progressivo, `background-image`, `srcset`, `data:`.
 
+- **Font proporzionale**: il testo della pagina usa avanzamenti per carattere ricavati dal font 8x16
+  del kernel (inchiostro del glifo + 1 px, margine sinistro tolto); `<pre>`, campi di modulo e
+  interfaccia restano a passo fisso. Anche `--run`/`--shot` impaginano con il font (`/proc/font`
+  o `$GIRINO_FONT`, es. `girino/tests/font.bin`); senza font si torna a 8 px.
+
 Pagina di prova: `girino /usr/share/girino/js.html`. Test: `python3 tools/test.py girino`.
