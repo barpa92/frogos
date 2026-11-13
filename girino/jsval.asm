@@ -10,7 +10,7 @@ bits 64
 %include "js.inc"
 
 extern fn_prototype
-extern galloc, palloc, call_function, throw_type, throw_type_key, to_str_hook_native
+extern galloc_str, galloc, palloc, call_function, throw_type, throw_type_key, to_str_hook_native
 
 INTERN_BITS equ 16
 INTERN_SIZE equ 1 << INTERN_BITS
@@ -114,7 +114,7 @@ str_new:
     mov rbx, rdi
     mov r12, rsi
     lea rdi, [rsi + 9]
-    call galloc
+    call galloc_str
     mov [rax + JS_LEN], r12d
     lea rdi, [rax + JS_DATA]
     mov rsi, rbx
@@ -245,14 +245,24 @@ str_concat:                     ; rdi = a, rsi = b -> rax
     mov ecx, [rsi + JS_LEN]
     lea r13, [rax + rcx]
     lea rdi, [r13 + 9]
-    call galloc
+    call galloc_str
     mov [rax + JS_LEN], r13d
     lea rdi, [rax + JS_DATA]
     lea rsi, [rbx + JS_DATA]
     mov ecx, [rbx + JS_LEN]
+    mov edx, ecx
+    shr ecx, 3
+    rep movsq
+    mov ecx, edx
+    and ecx, 7
     rep movsb
     lea rsi, [r12 + JS_DATA]
     mov ecx, [r12 + JS_LEN]
+    mov edx, ecx
+    shr ecx, 3
+    rep movsq
+    mov ecx, edx
+    and ecx, 7
     rep movsb
     pop r13
     pop r12
@@ -1004,12 +1014,72 @@ get_index:
     mov rax, V_UNDEF
     ret
 .gen:
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFA
+    je .cand
+    cmp eax, 0xFFFB
+    jne .gen2
+    mov rcx, PTR_MASK
+    mov r8, rdi
+    and r8, rcx
+    cmp dword [r8 + O_CLASS], C_ARRAY
+    jne .gen2
+.cand:                          ; array["0"]: la chiave-stringa canonica vale l'indice numerico
+    push rdi
+    push rsi
+    mov rdi, rsi
+    call canon_index
+    pop rsi
+    pop rdi
+    test edx, edx
+    jz .gen2
+    mov rsi, rax
+    jmp get_index
+.gen2:
     push rdi
     mov rdi, rsi
     call key_from_value
     pop rdi
     mov rsi, rax
     jmp get_member
+
+; canon_index: rdi = chiave -> edx = 1 e rax = numero, se e' una stringa che scrive un indice canonico
+canon_index:
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFA
+    jne .no
+    mov rcx, PTR_MASK
+    and rdi, rcx
+    mov eax, [rdi + JS_LEN]
+    test eax, eax
+    jz .no
+    cmp eax, 10
+    ja .no
+    movzx eax, byte [rdi + JS_DATA]
+    sub eax, '0'
+    cmp eax, 9
+    ja .no
+    push rbx
+    mov rbx, rdi
+    call str_to_num
+    push rax
+    mov rdi, rax
+    call num_to_str
+    mov rdi, rax
+    mov rsi, rbx
+    call str_eq_js
+    pop rcx
+    pop rbx
+    test eax, eax
+    jz .no
+    mov rax, rcx
+    mov edx, 1
+    ret
+.no:
+    xor edx, edx
+    ret
 
 ; set_index: rdi = valore, rsi = chiave, rdx = nuovo valore
 set_index:
@@ -1049,6 +1119,33 @@ set_index:
     mov [rax + rdx*8], r13
     jmp .out
 .gen:
+    mov rax, rbx
+    shr rax, 48
+    cmp eax, 0xFFFB
+    je .oa
+    mov rcx, PTR_MASK
+    and rax, rcx
+    jmp .nc
+.oa:
+    mov rcx, PTR_MASK
+    mov rax, rbx
+    and rax, rcx
+    cmp dword [rax + O_CLASS], C_ARRAY
+    jne .nc
+    mov rdi, r12
+    call canon_index
+    test edx, edx
+    jz .nc
+    mov rdi, rbx
+    mov rcx, OBJ_TAG
+    or rdi, rcx
+    mov rsi, rax
+    mov rdx, r13
+    pop r13
+    pop r12
+    pop rbx
+    jmp set_index
+.nc:
     mov rdi, r12
     call key_from_value
     mov rsi, rax

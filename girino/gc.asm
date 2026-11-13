@@ -36,6 +36,9 @@ gc_thresh:  resq 1
 gc_count:   resq 1
 gc_live:    resq 1
 gc_last:    resq 1
+gc_strmode: resq 1
+spans:      resq 1
+sp_n:       resq 1
 gc_lcls:    resq 1
 os_stack_top: resq 1
 fl:         resq 16             ; liste libere, per classe (0..13)
@@ -49,7 +52,7 @@ extern js_stack_top, stack_saved, cur_gen, gen_reg, gc_data_start, _end
 extern page_base, page_ptr, scr_base, scr_ptr, perm_base, perm_ptr
 
 section .text
-global gc_init, galloc, gc_reset, gc_collect, gc_free_last
+global galloc_str, gc_init, galloc, gc_reset, gc_collect, gc_free_last
 
 %macro MMAP 1                   ; %1 = byte -> rax
     xor edi, edi
@@ -72,6 +75,8 @@ gc_init:
     mov [markmap], rax
     MMAP MSTACK_N*8
     mov [mstack], rax
+    MMAP 8192*8
+    mov [spans], rax
     mov qword [gc_top], 1
     mov qword [gc_hint], 1
     mov qword [gc_thresh], MIN_THRESH
@@ -129,7 +134,7 @@ gc_reset:
     dec ecx
     jnz .f
     mov qword [gc_top], 1
-    mov qword [gc_hint], 1
+    mov qword [sp_n], 0
     mov qword [gc_since], 0
     mov qword [gc_last], 0
     mov qword [gc_thresh], MIN_THRESH
@@ -229,58 +234,63 @@ gc_refill:
     ret
 
 ; find_pages: ecx = n pagine -> rax = prima pagina, rdx = 1 se la memoria va azzerata. Clobbera rcx, rsi, rdi
+; Prima i "vuoti" lasciati dall'ultima raccolta (elenco di tratti: inizio << 20 | lunghezza), poi la cima.
 find_pages:
-    push rbx
-    mov rsi, [pg_class]
-    mov rax, [gc_hint]
-    mov rdi, [gc_top]
-    xor ebx, ebx                ; lunghezza corsa
-    mov rdx, rax                ; inizio corsa
+    push r8
+    push r9
+    call find_pages_b
+    pop r9
+    pop r8
+    ret
+find_pages_b:
+    mov rsi, [spans]
+    mov rdi, [sp_n]
+    xor eax, eax
 .s:
     cmp rax, rdi
-    jae .end
-    cmp byte [rsi + rax], 0
-    jne .r
-    test ebx, ebx
-    jnz .in
-    mov rdx, rax
-.in:
-    inc ebx
-    cmp ebx, ecx
-    je .found
+    jae .top
+    mov rdx, [rsi + rax*8]
+    mov r8d, edx
+    and r8d, 0xFFFFF            ; lunghezza
+    cmp r8d, ecx
+    jae .take
     inc rax
     jmp .s
-.r:
-    xor ebx, ebx
-    inc rax
-    jmp .s
-.end:
-    test ebx, ebx
-    jnz .tail
-    mov rdx, rdi
-.tail:
-    lea rax, [rdx + rcx]
-    cmp rax, MAXPAGES
+.take:
+    shr rdx, 20                 ; inizio
+    sub r8d, ecx
+    jz .gone
+    lea r9, [rdx + rcx]         ; nuovo inizio
+    shl r9, 20
+    or r9, r8
+    mov [rsi + rax*8], r9
+    jmp .got
+.gone:
+    dec rdi
+    mov r9, [rsi + rdi*8]
+    mov [rsi + rax*8], r9
+    mov [sp_n], rdi
+.got:
+    mov rax, rdx
+    mov edx, 1
+    ret
+.top:
+    mov rax, [gc_top]
+    lea rdx, [rax + rcx]
+    cmp rdx, MAXPAGES
     jbe .ext
     mov edi, 71
     SYS 60
 .ext:
-    mov [gc_top], rax
-    mov rax, rdx
+    mov [gc_top], rdx
     xor edx, edx
-    cmp rax, rdi
-    jae .ret
-    inc edx
-    jmp .ret
-.found:
-    sub rax, rcx
-    inc rax                     ; inizio = fine - n + 1
-    mov rdx, 1
-.ret:
-    mov [gc_hint], rax
-    pop rbx
     ret
 
+; galloc_str: come galloc, ma per i dati di una stringa: se grande non si azzera e non si scandisce
+galloc_str:
+    cmp rdi, 2048
+    jbe galloc
+    mov byte [gc_strmode], 1
 galloc_large:
     push rcx
     push rdx
@@ -289,6 +299,8 @@ galloc_large:
     push r9
     push r10
     push r11
+    movzx r11d, byte [gc_strmode]
+    mov byte [gc_strmode], 0
     add rdi, 4095
     shr rdi, 12
     mov r8, rdi                 ; pagine
@@ -307,6 +319,10 @@ galloc_large:
     mov rdi, [pg_aux]
     mov byte [rsi + rax], 15
     mov [rdi + rax*4], r8d
+    test r11d, r11d
+    jz .nf
+    or dword [rdi + rax*4], 0x80000000   ; dati di stringa: nessun puntatore dentro
+.nf:
     mov rcx, 1
 .m:
     cmp rcx, r8
@@ -321,6 +337,8 @@ galloc_large:
     shl rdi, 12
     add rdi, [heap_base]
     mov qword [gc_last], 0
+    test r11d, r11d
+    jnz .hdr
     test edx, edx
     jz .nz
     mov rcx, r8
@@ -330,6 +348,10 @@ galloc_large:
     mov rdi, r9
     shl rdi, 12
     add rdi, [heap_base]
+    jmp .nz
+.hdr:                         ; stringa grande: solo l'intestazione va azzerata
+    mov qword [rdi], 0
+    mov qword [rdi + 8], 0
 .nz:
     mov rax, rdi
     pop r11
@@ -499,6 +521,8 @@ gc_drain:
 .big:
     mov rcx, [pg_aux]
     mov r12d, [rcx + rax*4]
+    test r12d, r12d
+    js .d                       ; dati di stringa: niente da scandire
     shl r12, 12
 .sc:
     mov rdi, rbx
@@ -608,7 +632,6 @@ gc_run:
     jnz .fz
     mov qword [gc_last], 0
     xor r12d, r12d              ; byte vivi
-    mov qword [gc_hint], 1
     mov rbx, 1                  ; pagina
 .pg:
     cmp rbx, [gc_top]
@@ -685,6 +708,7 @@ gc_run:
 .large:
     mov rax, [pg_aux]
     mov r15d, [rax + rbx*4]     ; pagine
+    and r15d, 0x7FFFFFFF
     mov rdi, [markmap]
     mov r8, rbx
     shl r8, 8
@@ -705,7 +729,7 @@ gc_run:
     inc ecx
     cmp ecx, r15d
     jb .lf
-    cmp r15d, 16
+    cmp r15d, 256
     jb .lskip
     push rbx
     mov rdi, rbx
@@ -722,6 +746,39 @@ gc_run:
     inc rbx
     jmp .pg
 .end:
+    ; elenco dei tratti liberi
+    mov rsi, [pg_class]
+    mov rdi, [spans]
+    xor r8d, r8d                ; quanti
+    mov rbx, 1
+    mov r9, [gc_top]
+.sp:
+    cmp rbx, r9
+    jae .spd
+    cmp byte [rsi + rbx], 0
+    jne .spn
+    mov rcx, rbx                ; inizio tratto
+.sp2:
+    inc rbx
+    cmp rbx, r9
+    jae .sp3
+    cmp byte [rsi + rbx], 0
+    je .sp2
+.sp3:
+    mov rdx, rbx
+    sub rdx, rcx                ; lunghezza
+    shl rcx, 20
+    or rcx, rdx
+    cmp r8d, 8192
+    jae .spd
+    mov [rdi + r8*8], rcx
+    inc r8d
+    jmp .sp
+.spn:
+    inc rbx
+    jmp .sp
+.spd:
+    mov [sp_n], r8
     mov [gc_live], r12
     mov rax, r12
     cmp rax, MIN_THRESH

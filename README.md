@@ -268,6 +268,13 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   (`make test-crypto`). `girino --get URL` scarica una pagina e ne scrive il contenuto.
   **Il certificato del server non e' ancora verificato**: la connessione e' cifrata ma non autenticata.
 
-Limiti: niente verifica dei certificati (i CSS esterni invece si caricano), solo ChaCha20-Poly1305 (niente AES-GCM, quindi qualche server potrebbe rifiutare), font monospazio, niente immagini, regex (con i letterali /../flags), classi, getter/setter, etichette, Symbol, iteratori, generatori, Map/Set, Promise e async/await ci sono; fetch e XMLHttpRequest bloccano la pagina finche arriva la risposta),
-niente GC (arena azzerata a ogni navigazione), niente eventi da tastiera nelle pagine.
+- **Memoria**: heap a classi di dimensione con **garbage collector conservativo mark-sweep**
+  (`girino/gc.asm`): radici = pile (anche dei generatori), registri, dati e arene; puntatori grezzi
+  o NaN-boxed; scope delle chiamate riciclati subito. Le proprieta' di oggetti con molte chiavi usano un
+  indice a hash. Una pagina che produce centinaia di MB di spazzatura resta sotto ~30 MB.
+- **JSON** nativo (`JSON.parse`, citazione di `stringify`), template taggati, `String.raw`.
+
+Limiti: niente verifica dei certificati (i CSS esterni invece si caricano), solo ChaCha20-Poly1305 (niente AES-GCM, quindi qualche server potrebbe rifiutare), font monospazio, niente immagini, regex (con i letterali /../flags), classi, getter/setter, etichette, Symbol, iteratori, generatori, Map/Set, Promise e async/await ci sono; fetch e XMLHttpRequest bloccano la pagina finche arriva la risposta.
+Mancano ancora: moduli ES (`import`/`export`), Proxy con trap, BigInt, stringhe UTF-16 (le stringhe sono UTF-8: `length` conta i byte, quindi e' errata fuori da ASCII), niente eventi da tastiera nelle pagine.
+Costruire stringhe con `s += ...` copia ogni volta (costo quadratico): 3000 aggiunte a 110 KB ≈ 40 ms. Chiamate di funzione ~40% piu' lente di prima (fib(27) ≈ 90 ms) per il costo dell'allocatore.
 Pagina di prova: `girino /usr/share/girino/js.html`. Test: `python3 tools/test.py girino`.

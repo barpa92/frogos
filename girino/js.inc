@@ -102,6 +102,7 @@ E_SPREAD    equ 27
 E_CLASS     equ 28              ; nome (NAME), extends (a), membri E_PROP (b), costruttore (c)
 E_SUPER     equ 29
 E_YIELD     equ 30              ; operando (a), flag 1 = yield*
+E_TAGGED    equ 32              ; modello etichettato: callee (a), modello (b)
 E_REGEX     equ 31              ; letterale /.../flags: testo completo (a)
 ; istruzioni
 S_EXPR      equ 40

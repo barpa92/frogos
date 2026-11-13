@@ -549,20 +549,6 @@ Date.prototype.toString = Date.prototype.toISOString;
 Date.prototype.toJSON = Date.prototype.toISOString;
 
 // ---- JSON -----------------------------------------------------------------------------------------------------
-function __jsonQuote(s) {
-  var out = '"', i, c, n = s.length;
-  for (i = 0; i < n; i++) {
-    c = s[i];
-    if (c === '"') out += '\\"';
-    else if (c === '\\') out += '\\\\';
-    else if (c === '\n') out += '\\n';
-    else if (c === '\r') out += '\\r';
-    else if (c === '\t') out += '\\t';
-    else if (__charCodeAt(s, i) < 32) out += '\\u00' + __p2(__charCodeAt(s, i));
-    else out += c;
-  }
-  return out + '"';
-}
 function __jsonStr(v, ind, cur, key, holder) {
   var t = typeof v, parts = [], k, i, inner, r, pad;
   if (v !== null && (t === 'object' || t === 'function') && typeof v.toJSON === 'function') v = v.toJSON(key);
@@ -653,11 +639,18 @@ function __jstr() {
   }
   __jsErr();
 }
-JSON.parse = function (s) {
-  var v;
-  __jt = String(s); __jp = 0;
-  v = __jval(); __jws();
-  if (__jp < __jt.length) __jsErr();
+function __jwalk(holder, key, rev) {
+  var val = holder[key], k, i, nv;
+  if (typeof val === 'object' && val !== null) {
+    k = Object.keys(val);
+    for (i = 0; i < k.length; i++) { nv = __jwalk(val, k[i], rev); if (nv === undefined) delete val[k[i]]; else val[k[i]] = nv; }
+  }
+  return rev.call(holder, key, val);
+}
+JSON.parse = function (s, reviver) {
+  var v = __jsonParse(s);
+  if (v === undefined) throw new SyntaxError('JSON non valido');
+  if (typeof reviver === 'function') return __jwalk({ '': v }, '', reviver);
   return v;
 };
 
@@ -1451,3 +1444,5 @@ __SP.split = function (sep, limit) {
   out.push(s.slice(p));
   return out;
 };
+function __tagged(fn, strs, vals) { Object.defineProperty(strs, "raw", { value: strs.slice() }); return fn.apply(undefined, [strs].concat(vals)); }
+String.raw = function (s) { var r = s.raw, o = ""; for (var i = 0; i < r.length; i++) { o += r[i]; if (i + 1 < r.length && i + 1 < arguments.length) o += String(arguments[i + 1]); } return o; };

@@ -695,6 +695,584 @@ nat_defacc:                     ; __defacc(o, k, fn, tipo): tipo 1 = getter, 2 =
     mov rax, V_UNDEF
     pop rbx
     ret
+
+; ============================================================================
+;  JSON.parse nativo: __jsonParse(testo) -> valore, oppure undefined se non e' JSON valido
+; ============================================================================
+section .bss
+jp_cur: resq 1
+jp_end: resq 1
+jp_err: resq 1
+section .text
+extern intern_bytes, galloc_str
+jp_peek:                        ; -> eax = byte corrente o -1
+    mov rax, [jp_cur]
+    cmp rax, [jp_end]
+    jae .e
+    movzx eax, byte [rax]
+    ret
+.e:
+    mov eax, -1
+    ret
+
+jp_ws:
+    mov rax, [jp_cur]
+    mov rcx, [jp_end]
+.l:
+    cmp rax, rcx
+    jae .d
+    movzx edx, byte [rax]
+    cmp edx, 32
+    je .n
+    cmp edx, 10
+    je .n
+    cmp edx, 13
+    je .n
+    cmp edx, 9
+    jne .d
+.n:
+    inc rax
+    jmp .l
+.d:
+    mov [jp_cur], rax
+    ret
+
+; jp_hex4: rsi -> 4 cifre esadecimali; eax = valore o -1; rsi avanza
+jp_hex4:
+    xor eax, eax
+    mov ecx, 4
+.l:
+    movzx edx, byte [rsi]
+    inc rsi
+    sub edx, '0'
+    cmp edx, 9
+    jbe .ok
+    sub edx, 'A' - '0'
+    cmp edx, 5
+    jbe .u
+    sub edx, 'a' - 'A'
+    cmp edx, 5
+    ja .bad
+.u:
+    add edx, 10
+.ok:
+    shl eax, 4
+    or eax, edx
+    dec ecx
+    jnz .l
+    ret
+.bad:
+    mov eax, -1
+    ret
+
+; jp_str: [jp_cur] sulla virgoletta d'apertura; edi = 1 se la stringa va resa unica -> rax (0 se errore)
+jp_str:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r14d, edi
+    mov rbx, [jp_cur]
+    inc rbx
+    mov r12, rbx
+    xor r13d, r13d
+.s:
+    cmp r12, [jp_end]
+    jae .bad
+    movzx eax, byte [r12]
+    cmp eax, '"'
+    je .end
+    cmp eax, '\'
+    jne .nx
+    mov r13d, 1
+    inc r12
+.nx:
+    inc r12
+    jmp .s
+.end:
+    lea rax, [r12 + 1]
+    mov [jp_cur], rax
+    test r13d, r13d
+    jnz .esc
+    mov rdi, rbx
+    mov rsi, r12
+    sub rsi, rbx
+    test r14d, r14d
+    jz .new
+    call intern_bytes
+    jmp .out
+.new:
+    call str_new
+    jmp .out
+.esc:
+    mov rdi, r12
+    sub rdi, rbx
+    add rdi, 8
+    call galloc
+    push rax
+    mov rdi, rax
+    mov rsi, rbx
+.d:
+    cmp rsi, r12
+    jae .dd
+    movzx eax, byte [rsi]
+    inc rsi
+    cmp eax, '\'
+    je .bs
+.put:
+    mov [rdi], al
+    inc rdi
+    jmp .d
+.bs:
+    movzx eax, byte [rsi]
+    inc rsi
+    cmp eax, 'n'
+    jne .e1
+    mov eax, 10
+    jmp .put
+.e1:
+    cmp eax, 't'
+    jne .e2
+    mov eax, 9
+    jmp .put
+.e2:
+    cmp eax, 'r'
+    jne .e3
+    mov eax, 13
+    jmp .put
+.e3:
+    cmp eax, 'b'
+    jne .e4
+    mov eax, 8
+    jmp .put
+.e4:
+    cmp eax, 'f'
+    jne .e5
+    mov eax, 12
+    jmp .put
+.e5:
+    cmp eax, 'u'
+    jne .put                    ; \" \\ \/ : il carattere stesso
+    call jp_hex4
+    cmp eax, -1
+    je .bad2
+    cmp eax, 0xD800
+    jb .enc
+    cmp eax, 0xDBFF
+    ja .enc
+    cmp byte [rsi], '\'
+    jne .enc
+    cmp byte [rsi + 1], 'u'
+    jne .enc
+    mov r8d, eax
+    add rsi, 2
+    call jp_hex4
+    cmp eax, 0xDC00
+    jb .bad2
+    sub eax, 0xDC00
+    sub r8d, 0xD800
+    shl r8d, 10
+    lea eax, [rax + r8 + 0x10000]
+.enc:
+    cmp eax, 0x80
+    jb .put
+    cmp eax, 0x800
+    jae .e3b
+    mov edx, eax
+    shr eax, 6
+    or al, 0xC0
+    mov [rdi], al
+    and edx, 0x3F
+    or dl, 0x80
+    mov [rdi + 1], dl
+    add rdi, 2
+    jmp .d
+.e3b:
+    cmp eax, 0x10000
+    jae .e4b
+    mov edx, eax
+    shr eax, 12
+    or al, 0xE0
+    mov [rdi], al
+    mov eax, edx
+    shr eax, 6
+    and al, 0x3F
+    or al, 0x80
+    mov [rdi + 1], al
+    and edx, 0x3F
+    or dl, 0x80
+    mov [rdi + 2], dl
+    add rdi, 3
+    jmp .d
+.e4b:
+    mov edx, eax
+    shr eax, 18
+    or al, 0xF0
+    mov [rdi], al
+    mov eax, edx
+    shr eax, 12
+    and al, 0x3F
+    or al, 0x80
+    mov [rdi + 1], al
+    mov eax, edx
+    shr eax, 6
+    and al, 0x3F
+    or al, 0x80
+    mov [rdi + 2], al
+    and edx, 0x3F
+    or dl, 0x80
+    mov [rdi + 3], dl
+    add rdi, 4
+    jmp .d
+.dd:
+    pop rsi                     ; buffer
+    sub rdi, rsi
+    xchg rdi, rsi               ; rdi = buffer, rsi = lunghezza
+    test r14d, r14d
+    jz .new
+    call intern_bytes
+    jmp .out
+.bad2:
+    add rsp, 8
+.bad:
+    xor eax, eax
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; jp_lit: rdi = testo C, esi = lunghezza -> avanza se combacia, ZF=1 se si
+jp_lit:
+    mov rax, [jp_cur]
+    lea rcx, [rax + rsi]
+    cmp rcx, [jp_end]
+    ja .no
+    xor ecx, ecx
+.l:
+    cmp ecx, esi
+    jae .y
+    movzx edx, byte [rax + rcx]
+    cmp dl, [rdi + rcx]
+    jne .no
+    inc ecx
+    jmp .l
+.y:
+    add rax, rsi
+    mov [jp_cur], rax
+    xor eax, eax
+    ret
+.no:
+    or eax, 1
+    ret
+
+jp_value:
+    push rbx
+    push r12
+    call jp_ws
+    call jp_peek
+    cmp eax, '{'
+    je .obj
+    cmp eax, '['
+    je .arr
+    cmp eax, '"'
+    je .str
+    cmp eax, 't'
+    je .t
+    cmp eax, 'f'
+    je .f
+    cmp eax, 'n'
+    je .n
+    cmp eax, -1
+    je .fail
+    ; numero
+    mov rbx, [jp_cur]
+    mov r12, rbx
+.nl:
+    cmp r12, [jp_end]
+    jae .nd
+    movzx eax, byte [r12]
+    cmp eax, '+'
+    je .nn
+    cmp eax, '-'
+    je .nn
+    cmp eax, '.'
+    je .nn
+    cmp eax, 'e'
+    je .nn
+    cmp eax, 'E'
+    je .nn
+    sub eax, '0'
+    cmp eax, 9
+    ja .nd
+.nn:
+    inc r12
+    jmp .nl
+.nd:
+    cmp r12, rbx
+    je .fail
+    mov [jp_cur], r12
+    mov rdi, rbx
+    mov rsi, r12
+    sub rsi, rbx
+    call str_new
+    mov rdi, rax
+    call str_to_num
+    movq xmm0, rax
+    ucomisd xmm0, xmm0
+    jp .fail
+    jmp .out
+.t:
+    lea rdi, [jp_true]
+    mov esi, 4
+    call jp_lit
+    jnz .fail
+    mov rax, V_TRUE
+    jmp .out
+.f:
+    lea rdi, [jp_false]
+    mov esi, 5
+    call jp_lit
+    jnz .fail
+    mov rax, V_FALSE
+    jmp .out
+.n:
+    lea rdi, [jp_null]
+    mov esi, 4
+    call jp_lit
+    jnz .fail
+    mov rax, V_NULL
+    jmp .out
+.str:
+    xor edi, edi
+    call jp_str
+    test rax, rax
+    jz .fail
+    mov rcx, STR_TAG
+    or rax, rcx
+    jmp .out
+.arr:
+    inc qword [jp_cur]
+    xor edi, edi
+    call arr_new
+    mov rbx, rax
+    call jp_ws
+    call jp_peek
+    cmp eax, ']'
+    je .aend
+.al:
+    call jp_value
+    cmp qword [jp_err], 0
+    jne .failr
+    mov rdi, rbx
+    mov rsi, rax
+    call arr_push
+    call jp_ws
+    call jp_peek
+    inc qword [jp_cur]
+    cmp eax, ','
+    je .al
+    cmp eax, ']'
+    jne .fail
+    jmp .adone
+.aend:
+    inc qword [jp_cur]
+.adone:
+    mov rax, OBJ_TAG
+    or rax, rbx
+    jmp .out
+.obj:
+    inc qword [jp_cur]
+    mov rdi, [proto_object]
+    call obj_new
+    mov rbx, rax
+    call jp_ws
+    call jp_peek
+    cmp eax, '}'
+    je .oend
+.ol:
+    call jp_ws
+    call jp_peek
+    cmp eax, '"'
+    jne .fail
+    mov edi, 1
+    call jp_str
+    test rax, rax
+    jz .fail
+    mov r12, rax
+    call jp_ws
+    call jp_peek
+    cmp eax, ':'
+    jne .fail
+    inc qword [jp_cur]
+    call jp_value
+    cmp qword [jp_err], 0
+    jne .failr
+    mov rdi, rbx
+    mov rsi, r12
+    mov rdx, rax
+    call obj_put
+    call jp_ws
+    call jp_peek
+    inc qword [jp_cur]
+    cmp eax, ','
+    je .ol
+    cmp eax, '}'
+    jne .fail
+    jmp .odone
+.oend:
+    inc qword [jp_cur]
+.odone:
+    mov rax, OBJ_TAG
+    or rax, rbx
+    jmp .out
+.fail:
+    mov qword [jp_err], 1
+.failr:
+    mov rax, V_UNDEF
+.out:
+    pop r12
+    pop rbx
+    ret
+
+
+nat_jsonquote:                  ; __jsonQuote(s) -> "s" con le fughe JSON
+    push rbx
+    push r12
+    mov rdi, [rsi]
+    call to_string
+    mov rbx, rax
+    mov ecx, [rbx + JS_LEN]
+    lea rsi, [rbx + JS_DATA]
+    mov r12d, 2
+.c:
+    test ecx, ecx
+    jz .cd
+    movzx eax, byte [rsi]
+    inc rsi
+    dec ecx
+    inc r12d
+    cmp eax, '"'
+    je .c2
+    cmp eax, '\'
+    je .c2
+    cmp eax, 32
+    jae .c
+    cmp eax, 8
+    jb .c6
+    cmp eax, 13
+    ja .c6
+    cmp eax, 11
+    je .c6
+.c2:
+    inc r12d
+    jmp .c
+.c6:
+    add r12d, 5
+    jmp .c
+.cd:
+    lea rdi, [r12 + 9]
+    call galloc_str
+    mov [rax + JS_LEN], r12d
+    push rax
+    lea rdi, [rax + JS_DATA]
+    mov byte [rdi], '"'
+    inc rdi
+    mov ecx, [rbx + JS_LEN]
+    lea rsi, [rbx + JS_DATA]
+.f:
+    test ecx, ecx
+    jz .fd
+    movzx eax, byte [rsi]
+    inc rsi
+    dec ecx
+    cmp eax, '"'
+    je .bs
+    cmp eax, '\'
+    je .bs
+    cmp eax, 32
+    jae .pl
+    cmp eax, 8
+    jb .u
+    cmp eax, 13
+    ja .u
+    cmp eax, 11
+    je .u
+    mov byte [rdi], '\'
+    inc rdi
+    lea rdx, [jq_esc]
+    movzx eax, byte [rdx + rax - 8]
+    mov [rdi], al
+    inc rdi
+    jmp .f
+.bs:
+    mov byte [rdi], '\'
+    mov [rdi + 1], al
+    add rdi, 2
+    jmp .f
+.u:
+    mov dword [rdi], '\u00'
+    mov edx, eax
+    shr edx, 4
+    add edx, '0'
+    mov [rdi + 4], dl
+    and eax, 15
+    cmp eax, 10
+    jb .d9
+    add eax, 'a' - '0' - 10
+.d9:
+    add eax, '0'
+    mov [rdi + 5], al
+    add rdi, 6
+    jmp .f
+.pl:
+    mov [rdi], al
+    inc rdi
+    jmp .f
+.fd:
+    mov byte [rdi], '"'
+    pop rax
+    mov rcx, STR_TAG
+    or rax, rcx
+    pop r12
+    pop rbx
+    ret
+section .rodata
+jq_esc: db "btn", 0, "fr"
+section .text
+nat_jsonparse:
+    push rbx
+    mov rdi, [rsi]
+    call to_string
+    mov rbx, rax
+    lea rcx, [rbx + JS_DATA]
+    mov [jp_cur], rcx
+    mov edx, [rbx + JS_LEN]
+    add rcx, rdx
+    mov [jp_end], rcx
+    mov qword [jp_err], 0
+    call jp_value
+    cmp qword [jp_err], 0
+    jne .bad
+    push rax
+    call jp_ws
+    call jp_peek
+    pop rcx
+    cmp eax, -1
+    jne .bad
+    mov rax, rcx
+    pop rbx
+    ret
+.bad:
+    mov rax, V_UNDEF
+    pop rbx
+    ret
+section .rodata
+jp_true: db "true"
+jp_false: db "false"
+jp_null: db "null"
+section .text
 nat_id:                         ; __id(o): un numero che identifica l'oggetto (il suo indirizzo)
     mov rax, [rsi]
     mov rcx, PTR_MASK
@@ -1240,6 +1818,8 @@ js_lib_init:
     DEF [global_obj], "__hasOwn", nat_hasown
     DEF [global_obj], "__join", nat_join
     DEF [global_obj], "__id", nat_id
+    DEF [global_obj], "__jsonParse", nat_jsonparse
+    DEF [global_obj], "__jsonQuote", nat_jsonquote
     DEF [global_obj], "__defacc", nat_defacc
     DEF [global_obj], "__getProto", nat_getproto
     DEF [global_obj], "__setProto", nat_setproto

@@ -1685,6 +1685,8 @@ parse_call:
 .have:
     mov rbx, rax
 .l:
+    cmp dword [tok_type], TK_TEMPLATE
+    je .tag
     cmp dword [tok_type], TK_PUNCT
     jne .done
     mov rax, [tok_val]
@@ -1759,6 +1761,16 @@ parse_call:
     mov [rax + JN_A], rbx
     mov [rax + JN_B], r8
     mov [rax + JN_FLAGS], r12d
+    mov rbx, rax
+    jmp .l
+.tag:
+    call parse_template
+    push rax
+    mov edi, E_TAGGED
+    call node_new
+    mov [rax + JN_A], rbx
+    pop rcx
+    mov [rax + JN_B], rcx
     mov rbx, rax
     jmp .l
 .done:
@@ -2510,6 +2522,7 @@ parse_template:
     call node_new
     pop rcx
     mov [rax + JN_A], rcx
+    mov dword [rax + JN_FLAGS], 1   ; segmento di testo
     call .append
 .noText:
     cmp r12, r13

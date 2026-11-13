@@ -987,6 +987,9 @@ js_page_init:
     lea rdi, [s_regexf]
     call intern_c
     mov [regex_kw], rax
+    lea rdi, [s_taggedf]
+    call intern_c
+    mov [tagged_kw], rax
     lea rdi, [src_dbase]        ; costruttori predefiniti delle classi, scritti in JavaScript
     mov esi, src_dbase_len
     call js_parse_program
@@ -1008,6 +1011,7 @@ s_csk:      db "%cs", 0
 s_selfk:    db "%self", 0
 s_drain:    db "__drain", 0
 s_regexf:   db "__regex", 0
+s_taggedf:  db "__tagged", 0
 s_asyncrun: db "__asyncRun", 0
 m_genrun:   db "il generatore e' gia' in esecuzione", 0
 m_genout:   db "yield fuori da un generatore", 0
@@ -1038,6 +1042,7 @@ draining:   resq 1
 drain_kw:   resq 1
 asyncrun_kw: resq 1
 regex_kw:   resq 1
+tagged_kw:  resq 1
 cur_gen:    resq 1
 gen_reg:    resq 1
 gen_proto:  resq 1
@@ -2034,7 +2039,7 @@ eval:                           ; rdi = nodo, rsi = ambiente -> rax
     mov rbx, rdi
     mov r12, rsi
     mov eax, [rbx]
-    cmp eax, E_REGEX
+    cmp eax, E_TAGGED
     ja ev_bad
     lea rcx, [rel ev_tab]
     jmp [rcx + rax*8]
@@ -3542,6 +3547,80 @@ ev_regex:                       ; /testo/flags -> __regex("/testo/flags")
     add rsp, 8
     jmp ev_ret
 
+ev_tagged:                      ; tag`a${x}b` -> __tagged(tag, ["a","b"], [x])
+    push r13
+    push r14
+    push r15
+    push rbp
+    mov rdi, [rbx + JN_A]
+    mov rsi, r12
+    call eval
+    mov r13, rax                ; funzione
+    xor edi, edi
+    call arr_new
+    mov r14, rax                ; stringhe
+    xor edi, edi
+    call arr_new
+    mov r15, rax                ; valori
+    mov rbp, [rbx + JN_B]
+    mov rbp, [rbp + JN_A]
+    sub rsp, 8
+    mov rax, STR_TAG
+    or rax, [str_empty]
+    mov [rsp], rax
+.l:
+    test rbp, rbp
+    jz .e
+    test dword [rbp + JN_FLAGS], 1
+    jz .x
+    mov rax, STR_TAG
+    or rax, [rbp + JN_A]
+    mov [rsp], rax
+    jmp .n
+.x:
+    mov rdi, r14
+    mov rsi, [rsp]
+    call arr_push
+    mov rax, STR_TAG
+    or rax, [str_empty]
+    mov [rsp], rax
+    mov rdi, rbp
+    mov rsi, r12
+    call eval
+    mov rdi, r15
+    mov rsi, rax
+    call arr_push
+.n:
+    mov rbp, [rbp + JN_NEXT]
+    jmp .l
+.e:
+    mov rdi, r14
+    mov rsi, [rsp]
+    call arr_push
+    add rsp, 8
+    mov rdi, [global_scope]
+    mov rsi, [tagged_kw]
+    call scope_find
+    test rax, rax
+    jz ev_bad
+    mov rcx, OBJ_TAG
+    or r15, rcx
+    or r14, rcx
+    push r15
+    push r14
+    push r13
+    mov rdi, [rax + 8]
+    mov rsi, V_UNDEF
+    mov rdx, rsp
+    mov ecx, 3
+    call call_function
+    add rsp, 24
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    jmp ev_ret
+
 ev_yield:
     push r13
     mov rax, V_UNDEF
@@ -4275,7 +4354,7 @@ ev_tab:
     dq ev_bad, ev_num, ev_str, ev_ident, ev_true, ev_false, ev_null, ev_undef, ev_this
     dq ev_array, ev_object, ev_func, ev_unary, ev_binary, ev_logical, ev_assign, ev_update
     dq ev_cond, ev_call, ev_new, ev_member, ev_index, ev_seq, ev_template, ev_bad
-    dq ev_typeof, ev_delete, ev_spread, ev_class, ev_super, ev_yield, ev_regex
+    dq ev_typeof, ev_delete, ev_spread, ev_class, ev_super, ev_yield, ev_regex, ev_tagged
 ex_tab:
     dq ex_expr, ex_var, ex_if, ex_for, ex_forin, ex_while, ex_dowhile, ex_return
     dq ex_break, ex_continue, ex_block, ex_zero, ex_try, ex_throw, ex_switch, ex_zero
