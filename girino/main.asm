@@ -6,11 +6,13 @@ bits 64
 %include "g.inc"
 
 extern rt_init, read_file, html_parse, out_str, out_cstr, out_char, out_num, out_flush, fatal
+extern js_page_init, js_lib_init, js_run_script
 extern gui_main, str_eq_c, cstr_len, parse_uint, css_collect, page_layout, page_h, page_bg
 
 section .rodata
-m_usage:    db "uso: girino --tree FILE | --dump FILE [larghezza]", 0
+m_usage:    db "uso: girino --tree FILE | --dump FILE [larghezza] | --js FILE", 0
 o_dump:     db "--dump", 0
+o_js:       db "--js", 0
 s_page:     db "pagina altezza=", 0
 s_bg:       db " sfondo=", 0
 s_rect:     db "RETT", 0
@@ -35,6 +37,14 @@ _start:
     jne .gui                    ; un indirizzo: la finestra su quella pagina
     cmp r12, 3
     jb .usage
+    mov rdi, [r13 + 8]
+    call cstr_len
+    mov rdx, rax
+    mov rdi, [r13 + 8]
+    mov rsi, o_js
+    call str_eq_c
+    test eax, eax
+    jnz .js
     mov rdi, [r13 + 8]
     call cstr_len
     mov rdx, rax
@@ -99,6 +109,20 @@ _start:
     call dump_items
 .end:
     call out_flush
+    xor edi, edi
+    SYS 60
+.js:
+    mov rdi, [r13 + 16]
+    call read_file
+    test rax, rax
+    jz .noopen
+    push rax
+    push rdx
+    call js_page_init
+    call js_lib_init
+    pop rsi
+    pop rdi
+    call js_run_script
     xor edi, edi
     SYS 60
 .usage:

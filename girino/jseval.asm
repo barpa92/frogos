@@ -1,0 +1,3329 @@
+; =============================================================================
+;  Girino - jseval.asm: l'interprete
+;  Si visita l'albero (ev_* per le espressioni, ex_* per le istruzioni).
+;  Le eccezioni sono "salti lunghi": try apre un record sulla pila, throw
+;  ripristina la pila e salta li' (nessun controllo dopo ogni chiamata).
+;  Memoria: tutto nell'arena della pagina, che si svuota cambiando pagina
+;  (niente garbage collector: ottimo per pagine, non per programmi eterni).
+; =============================================================================
+bits 64
+%include "g.inc"
+%include "js.inc"
+
+extern palloc, str_new, str_from_c, str_concat, intern_c, intern_str, intern_bytes
+extern obj_new, arr_new, arr_push, obj_find, obj_get, obj_put, get_member, set_member
+extern get_index, set_index, to_string, to_number, to_bool, js_typeof, strict_eq, loose_eq
+extern js_cmp, js_add, num_to_str, key_from_value, obj_delete, native_new, arr_get, num_is_int
+extern global_obj, proto_object, proto_function, proto_array, proto_string, proto_error
+extern k_length, k_prototype, k_constructor, k_name, k_message, str_undefined, str_empty
+extern js_parse_program, js_parse_init, kw, lx_line, js_val_init, str_eq_js
+extern console_write, hook_get, page_ptr
+
+section .bss
+global handler_top, exc_val, ret_val, call_depth, global_scope, cur_scope_hint
+handler_top:    resq 1
+exc_val:        resq 1
+ret_val:        resq 1
+call_depth:     resq 1
+global_scope:   resq 1
+cur_scope_hint: resq 1
+disp_tab:       resq 64
+msgbuf:         resb 512
+
+section .rodata
+align 8
+two32:      dq 4294967296.0
+c_typeerror: db "TypeError", 0
+c_referror: db "ReferenceError", 0
+c_syntaxerror: db "SyntaxError", 0
+c_rangeerror: db "RangeError", 0
+c_error:    db "Error", 0
+m_readprops: db "Cannot read properties of ", 0
+m_reading:  db " (reading '", 0
+m_close:    db "')", 0
+m_undefined: db "undefined", 0
+m_null:     db "null", 0
+m_notdef:   db " is not defined", 0
+m_notfunc:  db " is not a function", 0
+m_const:    db "Assignment to constant variable.", 0
+m_stack:    db "Maximum call stack size exceeded", 0
+m_notiter:  db "value is not iterable", 0
+m_nonobj:   db "Cannot convert undefined or null to object", 0
+m_instof:   db "Right-hand side of 'instanceof' is not callable", 0
+m_inop:     db "Cannot use 'in' operator on a non-object", 0
+m_uncaught: db "Uncaught ", 0
+m_atline:   db " (riga ", 0
+m_paren:    db ")", 0
+c_this:     db "this", 0
+
+section .text
+global scope_free, js_throw, throw_type, throw_type_key, throw_syntax, throw_ref, throw_range, throw_error_msg
+global make_error, scope_new, scope_define, get_var, set_var, call_function, run_protected
+global eval, exec, exec_list, report_exception
+global to_str_hook_native, make_closure, lookup_this, iterate_to_array, has_property, to_int32
+global collect_keys, parse_index, fmod_d, copy_props, js_run_script, js_call_safe, js_page_init, instance_of, throw_not_function_str, pow_d, fn_prototype, binop_apply, new_flag, scope_find, get_var_soft
+
+; ============================================================================
+;  Eccezioni
+; ============================================================================
+; js_throw: rdi = valore. Non ritorna: salta all'ultimo try aperto.
+js_throw:
+    mov [exc_val], rdi
+    mov rsp, [handler_top]
+    test rsp, rsp
+    jz .nohandler
+    mov rax, [rsp]
+    mov [handler_top], rax
+    jmp [rsp + 8]
+.nohandler:
+    mov edi, 70
+    SYS 231
+
+; run_protected: rdi = funzione, rsi = argomento 1, rdx = argomento 2
+; -> eax = esito (X_*), edx = 1 se e' stata lanciata un'eccezione (valore in exc_val)
+run_protected:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 32                 ; record: precedente, ripresa, profondita'
+    mov rax, [handler_top]
+    mov [rsp], rax
+    lea rax, [rel .caught]
+    mov [rsp + 8], rax
+    mov rax, [call_depth]
+    mov [rsp + 16], rax
+    mov [handler_top], rsp
+    mov rax, rdi
+    mov rdi, rsi
+    mov rsi, rdx
+    call rax
+    mov rcx, [rsp]
+    mov [handler_top], rcx
+    xor edx, edx
+    jmp .out
+.caught:
+    mov rax, [rsp + 16]
+    mov [call_depth], rax
+    xor eax, eax
+    mov edx, 1
+.out:
+    add rsp, 32
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; make_error: rdi = nome (stringa C), rsi = messaggio (stringa C) -> rax = valore oggetto errore
+make_error:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rsi
+    call intern_c
+    mov rdi, [global_obj]
+    mov rsi, rax
+    call obj_find
+    mov rdi, [proto_error]
+    test rax, rax
+    jz .mk
+    mov rax, [rax + 8]
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .mk
+    mov rcx, PTR_MASK
+    and rax, rcx
+    mov rdi, rax
+    call fn_prototype
+    mov rdi, rax
+.mk:
+    call obj_new
+    mov dword [rax + O_CLASS], C_ERROR
+    push rax
+    mov rdi, rbx
+    call intern_c
+    mov rdx, STR_TAG
+    or rdx, rax
+    mov rdi, [rsp]
+    mov rsi, [k_name]
+    call obj_put
+    mov rdi, r12
+    call str_from_c
+    mov rdx, STR_TAG
+    or rdx, rax
+    mov rdi, [rsp]
+    mov rsi, [k_message]
+    call obj_put
+    pop rax
+    mov rcx, OBJ_TAG
+    or rax, rcx
+    pop r12
+    pop rbx
+    ret
+
+; throw_error_msg: rdi = nome, rsi = messaggio (C): crea e lancia
+throw_error_msg:
+    call make_error
+    mov rdi, rax
+    jmp js_throw
+
+throw_type:                     ; rdi = messaggio (C)
+    mov rsi, rdi
+    lea rdi, [c_typeerror]
+    jmp throw_error_msg
+
+throw_range:
+    mov rsi, rdi
+    lea rdi, [c_rangeerror]
+    jmp throw_error_msg
+
+; throw_syntax: rdi = messaggio (C): aggiunge la riga
+throw_syntax:
+    push rbx
+    mov rbx, rdi
+    lea rdi, [msgbuf]
+    mov rsi, rbx
+    call copy_c
+    lea rsi, [m_atline]
+    call copy_c
+    mov rax, [lx_line]
+    call put_dec
+    lea rsi, [m_paren]
+    call copy_c
+    lea rdi, [c_syntaxerror]
+    lea rsi, [msgbuf]
+    pop rbx
+    jmp throw_error_msg
+
+; copy_c: rdi = destinazione, rsi = stringa C -> rdi alla fine (sul terminatore)
+copy_c:
+    mov al, [rsi]
+    mov [rdi], al
+    test al, al
+    jz .r
+    inc rsi
+    inc rdi
+    jmp copy_c
+.r:
+    ret
+
+; put_dec: rdi = destinazione, rax = numero -> rdi dopo le cifre, terminatore scritto
+put_dec:
+    push rbx
+    lea rbx, [msgbuf + 400]
+    mov rcx, 10
+    mov r8, rbx
+.l:
+    xor edx, edx
+    div rcx
+    add dl, '0'
+    dec rbx
+    mov [rbx], dl
+    test rax, rax
+    jnz .l
+.c:
+    mov al, [rbx]
+    mov [rdi], al
+    inc rbx
+    inc rdi
+    cmp rbx, r8
+    jb .c
+    mov byte [rdi], 0
+    pop rbx
+    ret
+
+; throw_type_key: rdi = chiave (stringa), il valore letto era undefined/null (rdx non serve)
+throw_type_key:
+    push rbx
+    mov rbx, rdi
+    lea rdi, [msgbuf]
+    lea rsi, [m_readprops]
+    call copy_c
+    lea rsi, [m_undefined]
+    mov rax, V_NULL
+    cmp rdx, rax
+    jne .cp
+    lea rsi, [m_null]
+.cp:
+    call copy_c
+    lea rsi, [m_reading]
+    call copy_c
+    mov rcx, [rbx + JS_LEN]
+    mov ecx, [rbx + JS_LEN]
+    lea rsi, [rbx + JS_DATA]
+    rep movsb
+    mov byte [rdi], 0
+    lea rsi, [m_close]
+    call copy_c
+    lea rdi, [msgbuf]
+    pop rbx
+    jmp throw_type
+
+; throw_ref: rdi = nome (stringa) -> ReferenceError "x is not defined"
+throw_ref:
+    mov rbx, rdi
+    lea rdi, [msgbuf]
+    mov ecx, [rbx + JS_LEN]
+    lea rsi, [rbx + JS_DATA]
+    rep movsb
+    lea rsi, [m_notdef]
+    call copy_c
+    lea rdi, [c_referror]
+    lea rsi, [msgbuf]
+    jmp throw_error_msg
+
+; throw_not_function_str: rdi = nome (stringa C) -> TypeError "x is not a function"
+throw_not_function_str:
+    mov rbx, rdi
+    lea rdi, [msgbuf]
+    mov rsi, rbx
+    call copy_c
+    lea rsi, [m_notfunc]
+    call copy_c
+    lea rdi, [msgbuf]
+    jmp throw_type
+
+; report_exception: rdi = valore -> lo scrive nella console come errore
+report_exception:
+    push rbx
+    mov rbx, rdi
+    call to_string
+    mov rdi, rax
+    mov esi, 2                  ; livello "errore"
+    lea rdx, [m_uncaught]
+    call console_write_prefixed
+    pop rbx
+    ret
+
+console_write_prefixed:         ; rdi = stringa, esi = livello, rdx = prefisso (C)
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov r12d, esi
+    mov r13, rdx
+    mov rdi, r13
+    call str_from_c
+    mov rdi, rax
+    mov rsi, rbx
+    call str_concat
+    mov rdi, rax
+    mov esi, r12d
+    call console_write
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+to_str_hook_native:             ; oggetti DOM e simili: nessun testo speciale
+    xor eax, eax
+    ret
+
+; ============================================================================
+;  Ambienti
+; ============================================================================
+scope_new:                      ; rdi = genitore -> rax  (le prime 6 variabili stanno dentro)
+    push rdi
+    mov edi, SC_SIZEOF + 96
+    call palloc
+    pop rdi
+    mov [rax + SC_PARENT], rdi
+    lea rcx, [rax + SC_SIZEOF]
+    mov [rax + SC_VARS], rcx
+    mov dword [rax + SC_CAP], 6
+    ret
+
+; scope_free: rdi = ambiente appena creato. Se dopo di lui non e' stato allocato nulla
+; (niente chiusure, oggetti o stringhe che lo ricordino) la sua memoria torna disponibile.
+scope_free:
+    lea rax, [rdi + SC_SIZEOF + 96 + 8]
+    cmp rax, [page_ptr]
+    jne .r
+    mov rcx, rdi
+    mov [page_ptr], rcx
+    xor eax, eax
+    mov ecx, (SC_SIZEOF + 96 + 8) / 8
+    push rdi
+    rep stosq
+    pop rdi
+.r:
+    ret
+
+; scope_define: rdi = ambiente, rsi = nome (| 1 se const), rdx = valore
+scope_define:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+    mov r8, rsi
+    and r8, -2
+    mov ecx, [rbx + SC_COUNT]
+    mov rax, [rbx + SC_VARS]
+.f:
+    test ecx, ecx
+    jz .add
+    mov rdx, [rax]
+    and rdx, -2
+    cmp rdx, r8
+    je .set
+    add rax, 16
+    dec ecx
+    jmp .f
+.set:
+    mov [rax], r12
+    mov [rax + 8], r13
+    jmp .out
+.add:
+    mov eax, [rbx + SC_COUNT]
+    cmp eax, [rbx + SC_CAP]
+    jb .put
+    lea r8d, [rax + rax]
+    cmp r8d, 4
+    jae .g
+    mov r8d, 4
+.g:
+    push r8
+    lea rdi, [r8*8]
+    shl rdi, 1
+    call palloc
+    pop r8
+    mov rdi, rax
+    mov rsi, [rbx + SC_VARS]
+    mov ecx, [rbx + SC_COUNT]
+    shl ecx, 4
+    rep movsb
+    mov [rbx + SC_VARS], rax
+    mov [rbx + SC_CAP], r8d
+    mov eax, [rbx + SC_COUNT]
+.put:
+    shl rax, 4
+    add rax, [rbx + SC_VARS]
+    mov [rax], r12
+    mov [rax + 8], r13
+    inc dword [rbx + SC_COUNT]
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; scope_find: rdi = ambiente, rsi = nome -> rax = coppia (0 se non c'e'), cercando verso l'alto
+scope_find:
+.l:
+    test rdi, rdi
+    jz .no
+    mov ecx, [rdi + SC_COUNT]
+    mov rax, [rdi + SC_VARS]
+.s:
+    test ecx, ecx
+    jz .up
+    mov rdx, [rax]
+    and rdx, -2
+    cmp rdx, rsi
+    je .r
+    add rax, 16
+    dec ecx
+    jmp .s
+.up:
+    mov rdi, [rdi + SC_PARENT]
+    jmp .l
+.no:
+    xor eax, eax
+.r:
+    ret
+
+get_var:                        ; rdi = ambiente, rsi = nome -> rax
+    push rsi
+    call scope_find
+    pop rsi
+    test rax, rax
+    jz .global
+    mov rax, [rax + 8]
+    ret
+.global:
+    mov rdi, [global_obj]
+    push rsi
+    call obj_find
+    pop rsi
+    test rax, rax
+    jz .undef
+    mov rax, [rax + 8]
+    ret
+.undef:
+    mov rdi, rsi
+    jmp throw_ref
+
+; get_var_soft: come get_var ma ritorna 0 invece di lanciare (per typeof)
+get_var_soft:                   ; -> rax = valore, edx = 1 se esiste
+    push rsi
+    call scope_find
+    pop rsi
+    test rax, rax
+    jz .global
+    mov rax, [rax + 8]
+    mov edx, 1
+    ret
+.global:
+    mov rdi, [global_obj]
+    call obj_find
+    xor edx, edx
+    test rax, rax
+    jz .r
+    mov rax, [rax + 8]
+    mov edx, 1
+.r:
+    ret
+
+set_var:                        ; rdi = ambiente, rsi = nome, rdx = valore
+    push rbx
+    push rsi
+    push rdx
+    call scope_find
+    pop rdx
+    pop rsi
+    test rax, rax
+    jz .global
+    test byte [rax], 1
+    jnz .const
+    mov [rax + 8], rdx
+    pop rbx
+    ret
+.const:
+    lea rdi, [m_const]
+    jmp throw_type
+.global:
+    mov rdi, [global_obj]
+    call obj_put
+    pop rbx
+    ret
+
+; lookup_this: rdi = ambiente -> rax = il "this" della funzione che lo contiene
+lookup_this:
+.l:
+    test rdi, rdi
+    jz .g
+    cmp qword [rdi + SC_KIND], 1
+    je .f
+    mov rdi, [rdi + SC_PARENT]
+    jmp .l
+.f:
+    mov rax, [rdi + SC_THIS]
+    ret
+.g:
+    mov rax, OBJ_TAG
+    or rax, [global_obj]
+    ret
+
+; fn_scope: rdi = ambiente -> rax = quello di funzione (dove vanno le var)
+fn_scope:
+.l:
+    cmp qword [rdi + SC_KIND], 1
+    je .r
+    mov rax, [rdi + SC_PARENT]
+    test rax, rax
+    jz .r
+    mov rdi, rax
+    jmp .l
+.r:
+    mov rax, rdi
+    ret
+
+; ============================================================================
+;  Funzioni
+; ============================================================================
+; make_closure: rdi = nodo E_FUNC, rsi = ambiente -> rax = valore funzione
+make_closure:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rsi
+    mov rdi, [proto_function]
+    call obj_new
+    mov dword [rax + O_CLASS], C_FUNCTION
+    mov [rax + O_X], rbx
+    mov [rax + O_SCOPE], r12
+    test dword [rbx + JN_FLAGS], JF_ARROW
+    jz .r
+    push rax
+    mov rdi, r12
+    call lookup_this
+    mov rcx, rax
+    pop rax
+    mov [rax + O_Y], rcx
+.r:
+    mov rcx, OBJ_TAG
+    or rax, rcx
+    pop r12
+    pop rbx
+    ret
+
+; call_function: rdi = funzione (valore), rsi = this, rdx = argomenti, rcx = quanti
+call_function:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .notfn
+    mov r12, PTR_MASK
+    and r12, rdi
+    mov rbp, rsi                ; this
+    mov r13, rdx                ; argomenti
+    mov r14, rcx                ; quanti
+    mov eax, [r12 + O_CLASS]
+    cmp eax, C_NATIVE
+    je .native
+    cmp eax, C_FUNCTION
+    jne .notfn
+    ; ---- funzione scritta in JavaScript ----
+    mov dword [new_flag], 0
+    inc qword [call_depth]
+    cmp qword [call_depth], 2500
+    jb .depthok
+    mov qword [call_depth], 0
+    lea rdi, [m_stack]
+    call throw_range
+.depthok:
+    mov rbx, [r12 + O_X]        ; nodo
+    mov rdi, [r12 + O_SCOPE]
+    call scope_new
+    mov r15, rax
+    mov qword [r15 + SC_KIND], 1
+    test dword [rbx + JN_FLAGS], JF_ARROW
+    jz .this
+    mov rbp, [r12 + O_Y]
+.this:
+    mov [r15 + SC_THIS], rbp
+    ; il nome della funzione, visibile dentro di lei
+    mov rsi, [rbx + JN_C]
+    test rsi, rsi
+    jz .params
+    mov rdi, r15
+    mov rdx, OBJ_TAG
+    or rdx, r12
+    call scope_define
+.params:
+    mov rbp, [rbx + JN_A]       ; parametri
+    xor r8d, r8d
+.pl:
+    test rbp, rbp
+    jz .args
+    cmp dword [rbp + JN_OP], 1
+    je .rest
+    mov rdx, V_UNDEF
+    cmp r8, r14
+    jae .noarg
+    mov rdx, [r13 + r8*8]
+.noarg:
+    mov rax, rdx
+    mov rcx, V_UNDEF
+    cmp rax, rcx
+    jne .bind
+    mov rax, [rbp + JN_B]       ; valore predefinito
+    test rax, rax
+    jz .bind
+    push r8
+    mov rdi, rax
+    mov rsi, r15
+    call eval
+    pop r8
+    mov rdx, rax
+.bind:
+    push r8
+    mov rdi, r15
+    mov rsi, [rbp + JN_A]
+    call scope_define
+    pop r8
+    inc r8
+    mov rbp, [rbp + JN_NEXT]
+    jmp .pl
+.rest:                          ; ...resto: tutti gli argomenti che avanzano
+    push r8
+    xor edi, edi
+    call arr_new
+    mov r9, rax
+    pop r8
+.rl:
+    cmp r8, r14
+    jae .rdone
+    push r8
+    push r9
+    mov rdi, r9
+    mov rsi, [r13 + r8*8]
+    call arr_push
+    pop r9
+    pop r8
+    inc r8
+    jmp .rl
+.rdone:
+    mov rdx, OBJ_TAG
+    or rdx, r9
+    mov rdi, r15
+    mov rsi, [rbp + JN_A]
+    call scope_define
+    mov rbp, [rbp + JN_NEXT]
+    jmp .pl
+.args:
+    test dword [rbx + JN_FLAGS], JF_ARGS
+    jz .vars
+    mov edi, r14d
+    call arr_new
+    mov r9, rax
+    xor r8d, r8d
+.al:
+    cmp r8, r14
+    jae .adone
+    push r8
+    push r9
+    mov rdi, r9
+    mov rsi, [r13 + r8*8]
+    call arr_push
+    pop r9
+    pop r8
+    inc r8
+    jmp .al
+.adone:
+    mov rdx, OBJ_TAG
+    or rdx, r9
+    mov rdi, r15
+    mov rsi, [arguments_kw]
+    call scope_define
+.vars:                          ; le variabili var della funzione, undefined fino a un assegnamento
+    mov rbp, [rbx + JN_D]
+.vl:
+    test rbp, rbp
+    jz .hoist
+    mov rsi, [rbp + JN_A]
+    mov rdi, r15
+    push rsi
+    call scope_find_local
+    pop rsi
+    test rax, rax
+    jnz .vn
+    mov rdi, r15
+    mov rdx, V_UNDEF
+    call scope_define
+.vn:
+    mov rbp, [rbp + JN_NEXT]
+    jmp .vl
+.hoist:
+    mov rdi, [rbx + JN_B]
+    mov rsi, r15
+    call hoist_functions
+    mov rdi, [rbx + JN_B]
+    mov rsi, r15
+    call exec_list
+    mov rcx, V_UNDEF
+    cmp eax, X_RETURN
+    mov rax, rcx
+    jne .done
+    mov rax, [ret_val]
+.done:
+    dec qword [call_depth]
+    push rax
+    mov rdi, r15
+    call scope_free
+    pop rax
+    jmp .out
+.native:
+    mov rax, [r12 + O_X]
+    mov rdi, rbp
+    mov rsi, r13
+    mov rdx, r14
+    mov rcx, r12
+    mov r8d, [new_flag]
+    mov dword [new_flag], 0
+    call rax
+    jmp .out
+.notfn:
+    lea rdi, [m_notfunc]
+    call throw_type
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; scope_find_local: come scope_find ma solo in questo ambiente
+scope_find_local:
+    mov ecx, [rdi + SC_COUNT]
+    mov rax, [rdi + SC_VARS]
+.s:
+    test ecx, ecx
+    jz .no
+    mov rdx, [rax]
+    and rdx, -2
+    cmp rdx, rsi
+    je .r
+    add rax, 16
+    dec ecx
+    jmp .s
+.no:
+    xor eax, eax
+.r:
+    ret
+
+; hoist_functions: rdi = lista di istruzioni, rsi = ambiente: definisce le funzioni dichiarate
+hoist_functions:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rsi
+.l:
+    test rbx, rbx
+    jz .out
+    cmp dword [rbx + JN_TYPE], S_FUNC
+    jne .n
+    mov rdi, [rbx + JN_A]
+    mov rsi, r12
+    call make_closure
+    mov rdx, rax
+    mov rcx, [rbx + JN_A]
+    mov rsi, [rcx + JN_C]
+    mov rdi, r12
+    call scope_define
+.n:
+    mov rbx, [rbx + JN_NEXT]
+    jmp .l
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; exec_list: rdi = prima istruzione, rsi = ambiente -> eax = esito
+exec_list:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rsi
+.l:
+    test rbx, rbx
+    jz .done
+    mov rdi, rbx
+    mov rsi, r12
+    call exec
+    test eax, eax
+    jnz .r
+    mov rbx, [rbx + JN_NEXT]
+    jmp .l
+.done:
+    xor eax, eax
+.r:
+    pop r12
+    pop rbx
+    ret
+
+; js_call_safe: rdi = funzione, rsi = this, rdx = argomenti, rcx = quanti
+; -> chiama fuori dal flusso normale: gli errori vengono scritti nella console
+_js_call_safe:
+    mov [safe_fn], rdi
+    mov [safe_this], rsi
+    mov [safe_args], rdx
+    mov [safe_argc], rcx
+    lea rdi, [safe_thunk]
+    xor esi, esi
+    xor edx, edx
+    call run_protected
+    test edx, edx
+    jz .ok
+    mov rdi, [exc_val]
+    call report_exception
+    mov rax, V_UNDEF
+    ret
+.ok:
+    mov rax, [safe_result]
+    ret
+safe_thunk:
+    mov rdi, [safe_fn]
+    mov rsi, [safe_this]
+    mov rdx, [safe_args]
+    mov rcx, [safe_argc]
+    call call_function
+    mov [safe_result], rax
+    xor eax, eax
+    ret
+
+; js_run_script: rdi = testo, rsi = byte
+_js_run_script:
+    mov [script_src], rdi
+    mov [script_len], rsi
+    lea rdi, [script_thunk]
+    xor esi, esi
+    xor edx, edx
+    call run_protected
+    test edx, edx
+    jz .r
+    mov rdi, [exc_val]
+    call report_exception
+.r:
+    ret
+script_thunk:
+    mov rdi, [script_src]
+    mov rsi, [script_len]
+    call js_parse_program
+    push rbx
+    mov rbx, rax
+    mov rbp, [rbx + JN_D]       ; variabili var del programma
+.vl:
+    test rbp, rbp
+    jz .h
+    mov rdi, [global_scope]
+    mov rsi, [rbp + JN_A]
+    push rsi
+    call scope_find_local
+    pop rsi
+    test rax, rax
+    jnz .vn
+    mov rdi, [global_scope]
+    mov rdx, V_UNDEF
+    call scope_define
+.vn:
+    mov rbp, [rbp + JN_NEXT]
+    jmp .vl
+.h:
+    mov rdi, [rbx + JN_A]
+    mov rsi, [global_scope]
+    call hoist_functions
+    mov rdi, [rbx + JN_A]
+    mov rsi, [global_scope]
+    call exec_list
+    pop rbx
+    ret
+
+; js_page_init: prepara il mondo JavaScript di una pagina (dopo page_reset)
+js_page_init:
+    call js_val_init
+    call js_parse_init
+    xor edi, edi
+    call scope_new
+    mov [global_scope], rax
+    mov qword [rax + SC_KIND], 1
+    mov rcx, OBJ_TAG
+    or rcx, [global_obj]
+    mov [rax + SC_THIS], rcx
+    mov rax, [kw + 32*8]
+    mov [arguments_kw], rax
+    mov qword [handler_top], 0
+    mov qword [call_depth], 0
+    cmp qword [js_stack_top], 0
+    jne .hasstack
+    xor edi, edi
+    mov esi, STACK_SIZE
+    mov edx, 3
+    mov r10d, 0x4022
+    mov r8, -1
+    xor r9d, r9d
+    SYS 9
+    add rax, STACK_SIZE - 64
+    mov [js_stack_top], rax
+.hasstack:
+    ret
+
+STACK_SIZE equ 40*1024*1024
+section .bss
+js_stack_top: resq 1
+stack_saved: resq 1
+global new_flag
+new_flag:   resd 2
+safe_fn:    resq 1
+safe_this:  resq 1
+safe_args:  resq 1
+safe_argc:  resq 1
+safe_result: resq 1
+script_src: resq 1
+script_len: resq 1
+arguments_kw: resq 1
+
+section .text
+; ---- esecuzione sulla pila grande -----------------------------------------------
+on_stack:                       ; rdi = funzione senza argomenti
+    cmp qword [stack_saved], 0
+    jne .direct
+    mov [stack_saved], rsp
+    mov rsp, [js_stack_top]
+    call rdi
+    mov rsp, [stack_saved]
+    mov qword [stack_saved], 0
+    ret
+.direct:
+    jmp rdi
+
+js_run_script:
+    mov [script_src], rdi
+    mov [script_len], rsi
+    lea rdi, [_js_run_script_b]
+    jmp on_stack
+_js_run_script_b:
+    mov rdi, [script_src]
+    mov rsi, [script_len]
+    jmp _js_run_script
+
+js_call_safe:
+    mov [safe_fn], rdi
+    mov [safe_this], rsi
+    mov [safe_args], rdx
+    mov [safe_argc], rcx
+    lea rdi, [_js_call_safe_b]
+    call on_stack
+    mov rax, [safe_result]
+    ret
+_js_call_safe_b:
+    mov rdi, [safe_fn]
+    mov rsi, [safe_this]
+    mov rdx, [safe_args]
+    mov rcx, [safe_argc]
+    jmp _js_call_safe
+
+; ============================================================================
+;  Aiuti numerici
+; ============================================================================
+; to_int32: rdi = bit di un numero -> eax (intero a 32 bit)
+to_int32:
+    movq xmm0, rdi
+    cvttsd2si rax, xmm0
+    ret
+i32_to_num:                     ; eax con segno -> rax = bit del numero
+    movsxd rax, eax
+    cvtsi2sd xmm0, rax
+    movq rax, xmm0
+    ret
+u32_to_num:
+    mov eax, eax
+    cvtsi2sd xmm0, rax
+    movq rax, xmm0
+    ret
+
+; pow_d: xmm0 = x, xmm1 = y -> xmm0
+pow_d:
+    xorpd xmm2, xmm2
+    ucomisd xmm1, xmm2
+    jp .nan
+    jne .nz
+    movsd xmm0, [rel one_d]         ; x ** 0 = 1
+    ret
+.nz:
+    ucomisd xmm0, xmm0
+    jp .nan
+    cvttsd2si rax, xmm1
+    cvtsi2sd xmm3, rax
+    ucomisd xmm1, xmm3
+    jne .frac
+    jp .nan
+    mov rcx, rax
+    mov rdx, 0x80000000
+    cmp rcx, rdx
+    jge .frac
+    neg rdx
+    cmp rcx, rdx
+    jle .frac
+    ; esponente intero: moltiplicazioni ripetute
+    mov rdx, rax
+    test rdx, rdx
+    jns .pos
+    neg rdx
+.pos:
+    movsd xmm2, [rel one_d]
+.sq:
+    test rdx, 1
+    jz .ev
+    mulsd xmm2, xmm0
+.ev:
+    mulsd xmm0, xmm0
+    shr rdx, 1
+    jnz .sq
+    test rax, rax
+    jns .done
+    movsd xmm0, [rel one_d]
+    divsd xmm0, xmm2
+    ret
+.done:
+    movsd xmm0, xmm2
+    ret
+.frac:
+    ucomisd xmm0, xmm2
+    ja .log
+    jne .nan
+    ; x == 0
+    ucomisd xmm1, xmm2
+    ja .zero
+    movq xmm0, [rel inf_d]
+    ret
+.zero:
+    xorpd xmm0, xmm0
+    ret
+.nan:
+    movq xmm0, [rel nan_d]
+    ret
+.log:
+    sub rsp, 16
+    movsd [rsp], xmm1
+    movsd [rsp + 8], xmm0
+    fld qword [rsp]
+    fld qword [rsp + 8]
+    fyl2x
+    fld st0
+    frndint
+    fsub st1, st0
+    fxch
+    f2xm1
+    fld1
+    faddp st1, st0
+    fscale
+    fstp st1
+    fstp qword [rsp]
+    movsd xmm0, [rsp]
+    add rsp, 16
+    ret
+
+; fmod_d: xmm0 = a, xmm1 = b -> xmm0
+fmod_d:
+    sub rsp, 16
+    movsd [rsp], xmm1
+    movsd [rsp + 8], xmm0
+    fld qword [rsp]
+    fld qword [rsp + 8]
+.l:
+    fprem
+    fnstsw ax
+    test ah, 4
+    jnz .l
+    fstp qword [rsp + 8]
+    fstp st0
+    movsd xmm0, [rsp + 8]
+    add rsp, 16
+    ret
+
+section .rodata
+align 8
+one_d:  dq 1.0
+inf_d:  dq 0x7FF0000000000000
+nan_d:  dq 0x7FF8000000000000
+section .text
+
+; nullish: rax = valore -> ZF = 1 se undefined o null (modifica rcx)
+%macro IS_NULLISH 0
+    mov rcx, V_UNDEF
+    sub rax, rcx
+    cmp rax, 1
+%endmacro
+
+; binop_apply: edi = operatore, rsi = a, rdx = b -> rax
+binop_apply:
+    mov rax, rsi                ; strada veloce: due numeri
+    shr rax, 48
+    cmp eax, 0xFFF9
+    jae .gen
+    mov rcx, rdx
+    shr rcx, 48
+    cmp ecx, 0xFFF9
+    jae .gen
+    movq xmm0, rsi
+    movq xmm1, rdx
+    cmp edi, '+'
+    je .fadd
+    cmp edi, '-'
+    je .fsub
+    cmp edi, '*'
+    je .fmul
+    cmp edi, '<'
+    je .flt
+    cmp edi, '>'
+    je .fgt
+    cmp edi, P_LE
+    je .fle
+    cmp edi, P_GE
+    je .fge
+    cmp edi, P_EQ3
+    je .feq
+    cmp edi, P_EQ2
+    je .feq
+    cmp edi, '/'
+    je .fdiv
+.gen:
+    cmp edi, '+'
+    je .add
+    cmp edi, P_EQ3
+    je .eq3
+    cmp edi, P_NE3
+    je .ne3
+    cmp edi, P_EQ2
+    je .eq2
+    cmp edi, P_NE2
+    je .ne2
+    cmp edi, '<'
+    je .lt
+    cmp edi, '>'
+    je .gt
+    cmp edi, P_LE
+    je .le
+    cmp edi, P_GE
+    je .ge
+    cmp edi, OP_INSTANCEOF
+    je .inst
+    cmp edi, OP_IN
+    je .in
+    jmp numop
+.fadd:
+    addsd xmm0, xmm1
+    movq rax, xmm0
+    ret
+.fsub:
+    subsd xmm0, xmm1
+    movq rax, xmm0
+    ret
+.fmul:
+    mulsd xmm0, xmm1
+    movq rax, xmm0
+    ret
+.fdiv:
+    divsd xmm0, xmm1
+    movq rax, xmm0
+    ret
+.flt:
+    ucomisd xmm1, xmm0
+    seta al
+    jmp .fb
+.fgt:
+    ucomisd xmm0, xmm1
+    seta al
+    jmp .fb
+.fle:
+    ucomisd xmm1, xmm0
+    setae al
+    jmp .fb
+.fge:
+    ucomisd xmm0, xmm1
+    setae al
+    jmp .fb
+.feq:
+    ucomisd xmm0, xmm1
+    sete al
+    setnp cl
+    and al, cl
+.fb:
+    movzx eax, al
+    test eax, eax
+    mov rax, V_FALSE
+    mov rcx, V_TRUE
+    cmovnz rax, rcx
+    ret
+.add:
+    mov rdi, rsi
+    mov rsi, rdx
+    jmp js_add
+.bool:
+    test eax, eax
+    mov rax, V_FALSE
+    mov rcx, V_TRUE
+    cmovnz rax, rcx
+    ret
+.eq3:
+    mov rdi, rsi
+    mov rsi, rdx
+    call strict_eq
+    jmp .bool
+.ne3:
+    mov rdi, rsi
+    mov rsi, rdx
+    call strict_eq
+    xor eax, 1
+    jmp .bool
+.eq2:
+    mov rdi, rsi
+    mov rsi, rdx
+    call loose_eq
+    jmp .bool
+.ne2:
+    mov rdi, rsi
+    mov rsi, rdx
+    call loose_eq
+    xor eax, 1
+    jmp .bool
+.lt:
+    mov rdi, rsi
+    mov rsi, rdx
+    call js_cmp
+    cmp eax, -1
+    sete al
+    movzx eax, al
+    jmp .bool
+.gt:
+    mov rdi, rsi
+    mov rsi, rdx
+    call js_cmp
+    cmp eax, 1
+    sete al
+    movzx eax, al
+    jmp .bool
+.le:
+    mov rdi, rsi
+    mov rsi, rdx
+    call js_cmp
+    cmp eax, 0
+    setle al
+    movzx eax, al
+    jmp .bool
+.ge:
+    mov rdi, rsi
+    mov rsi, rdx
+    call js_cmp
+    cmp eax, 0
+    sete cl
+    cmp eax, 1
+    sete al
+    or al, cl
+    movzx eax, al
+    jmp .bool
+.inst:
+    mov rdi, rsi
+    mov rsi, rdx
+    call instance_of
+    jmp .bool
+.in:
+    mov rax, rdx
+    shr rax, 48
+    cmp eax, 0xFFFB
+    je .inok
+    lea rdi, [m_inop]
+    call throw_type
+.inok:
+    push rdx
+    mov rdi, rsi
+    call key_from_value
+    pop rdi
+    mov rcx, PTR_MASK
+    and rdi, rcx
+    mov rsi, rax
+    call has_property
+    jmp .bool
+
+numop:                          ; edi = operatore, rsi = a, rdx = b
+    push rbx
+    push r12
+    push r13
+    mov r13d, edi
+    mov r12, rdx
+    mov rdi, rsi
+    call to_number
+    mov rbx, rax
+    mov rdi, r12
+    call to_number
+    movq xmm1, rax
+    movq xmm0, rbx
+    cmp r13d, '-'
+    je .sub
+    cmp r13d, '*'
+    je .mul
+    cmp r13d, '/'
+    je .div
+    cmp r13d, '%'
+    je .mod
+    cmp r13d, P_POW
+    je .pow
+    ; bit a bit
+    mov rdi, rbx
+    call to_int32
+    mov r12d, eax
+    movq rdi, xmm1
+    call to_int32
+    mov ecx, eax
+    mov eax, r12d
+    cmp r13d, '&'
+    je .and
+    cmp r13d, '|'
+    je .or
+    cmp r13d, '^'
+    je .xor
+    cmp r13d, P_SHL
+    je .shl
+    cmp r13d, P_SHR
+    je .shr
+    shr eax, cl                 ; >>>
+    call u32_to_num
+    jmp .out
+.and:
+    and eax, ecx
+    jmp .sg
+.or:
+    or eax, ecx
+    jmp .sg
+.xor:
+    xor eax, ecx
+    jmp .sg
+.shl:
+    shl eax, cl
+    jmp .sg
+.shr:
+    sar eax, cl
+.sg:
+    call i32_to_num
+    jmp .out
+.sub:
+    subsd xmm0, xmm1
+    jmp .fin
+.mul:
+    mulsd xmm0, xmm1
+    jmp .fin
+.div:
+    divsd xmm0, xmm1
+    jmp .fin
+.mod:
+    call fmod_d
+    jmp .fin
+.pow:
+    call pow_d
+.fin:
+    movq rax, xmm0
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; compound_base: edi = operatore di assegnamento -> eax = operatore semplice
+compound_base:
+    mov eax, '+'
+    cmp edi, P_ADDEQ
+    je .r
+    mov eax, '-'
+    cmp edi, P_SUBEQ
+    je .r
+    mov eax, '*'
+    cmp edi, P_MULEQ
+    je .r
+    mov eax, '/'
+    cmp edi, P_DIVEQ
+    je .r
+    mov eax, '%'
+    cmp edi, P_MODEQ
+    je .r
+    mov eax, '&'
+    cmp edi, P_ANDEQ
+    je .r
+    mov eax, '|'
+    cmp edi, P_OREQ
+    je .r
+    mov eax, '^'
+.r:
+    ret
+
+; lassign_skip: edi = operatore, rsi = valore attuale -> 0 aritmetico, 1 salta, 2 assegna il lato destro
+lassign_skip:
+    cmp edi, P_ANDANDEQ
+    je .and
+    cmp edi, P_OROREQ
+    je .or
+    cmp edi, P_NULLEQ
+    je .nul
+    xor eax, eax
+    ret
+.and:
+    mov rdi, rsi
+    call to_bool
+    test eax, eax
+    jz .skip
+    mov eax, 2
+    ret
+.or:
+    mov rdi, rsi
+    call to_bool
+    test eax, eax
+    jnz .skip
+    mov eax, 2
+    ret
+.nul:
+    mov rax, rsi
+    IS_NULLISH
+    ja .skip
+    mov eax, 2
+    ret
+.skip:
+    mov eax, 1
+    ret
+
+; ============================================================================
+;  Oggetti e prototipi
+; ============================================================================
+; fn_prototype: rdi = funzione (puntatore) -> rax = prototipo (puntatore), lo crea se manca
+fn_prototype:
+    push rbx
+    mov rbx, rdi
+    mov rsi, [k_prototype]
+    call obj_find
+    test rax, rax
+    jz .mk
+    mov rax, [rax + 8]
+    mov rcx, PTR_MASK
+    and rax, rcx
+    pop rbx
+    ret
+.mk:
+    mov rdi, [proto_object]
+    call obj_new
+    push rax
+    mov rdx, OBJ_TAG
+    or rdx, rbx
+    mov rdi, rax
+    mov rsi, [k_constructor]
+    call obj_put
+    mov rdx, OBJ_TAG
+    or rdx, [rsp]
+    mov rdi, rbx
+    mov rsi, [k_prototype]
+    call obj_put
+    pop rax
+    pop rbx
+    ret
+
+; instance_of: rdi = valore, rsi = funzione (valore) -> eax
+instance_of:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov rax, rsi
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .bad
+    mov r12, PTR_MASK
+    and r12, rsi
+    mov eax, [r12 + O_CLASS]
+    cmp eax, C_FUNCTION
+    je .ok
+    cmp eax, C_NATIVE
+    jne .bad
+.ok:
+    mov rax, rbx
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .no
+    mov rdi, r12
+    call fn_prototype
+    mov rcx, PTR_MASK
+    and rbx, rcx
+    mov rbx, [rbx + O_PROTO]
+.l:
+    test rbx, rbx
+    jz .no
+    cmp rbx, rax
+    je .yes
+    mov rbx, [rbx + O_PROTO]
+    jmp .l
+.yes:
+    mov eax, 1
+    jmp .r
+.no:
+    xor eax, eax
+.r:
+    pop r12
+    pop rbx
+    ret
+.bad:
+    lea rdi, [m_instof]
+    call throw_type
+
+; parse_index: rdi = stringa -> rax = indice, o -1
+parse_index:
+    mov ecx, [rdi + JS_LEN]
+    test ecx, ecx
+    jz .no
+    cmp ecx, 9
+    ja .no
+    lea rsi, [rdi + JS_DATA]
+    xor eax, eax
+.l:
+    movzx edx, byte [rsi]
+    sub edx, '0'
+    cmp edx, 9
+    ja .no
+    imul eax, eax, 10
+    add eax, edx
+    inc rsi
+    dec ecx
+    jnz .l
+    ret
+.no:
+    mov rax, -1
+    ret
+
+; has_property: rdi = oggetto (puntatore), rsi = chiave -> eax
+has_property:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rsi
+.l:
+    test rbx, rbx
+    jz .no
+    mov rdi, rbx
+    mov rsi, r12
+    call obj_find
+    test rax, rax
+    jnz .yes
+    cmp dword [rbx + O_CLASS], C_ARRAY
+    jne .up
+    cmp r12, [k_length]
+    je .yes
+    mov rdi, r12
+    call parse_index
+    cmp rax, -1
+    je .up
+    cmp eax, [rbx + O_LENGTH]
+    jb .yes
+.up:
+    mov rbx, [rbx + O_PROTO]
+    jmp .l
+.yes:
+    mov eax, 1
+    jmp .r
+.no:
+    xor eax, eax
+.r:
+    pop r12
+    pop rbx
+    ret
+
+; copy_props: rdi = oggetto di destinazione (puntatore), rsi = valore sorgente
+copy_props:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov rbx, rdi
+    mov rax, rsi
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .r
+    mov r12, PTR_MASK
+    and r12, rsi
+    cmp dword [r12 + O_CLASS], C_ARRAY
+    jne .props
+    xor r13d, r13d
+.al:
+    cmp r13d, [r12 + O_LENGTH]
+    jae .props
+    cvtsi2sd xmm0, r13
+    movq rax, xmm0
+    push rax
+    mov rdi, rax
+    call num_to_str
+    mov rsi, rax
+    pop rax
+    mov rcx, [r12 + O_X]
+    mov rdx, [rcx + r13*8]
+    mov rdi, rbx
+    call obj_put
+    inc r13
+    jmp .al
+.props:
+    xor r13d, r13d
+.pl:
+    cmp r13d, [r12 + O_COUNT]
+    jae .r
+    mov rax, r13
+    shl rax, 4
+    add rax, [r12 + O_PROPS]
+    mov rsi, [rax]
+    mov rdx, [rax + 8]
+    mov rdi, rbx
+    call obj_put
+    inc r13
+    jmp .pl
+.r:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; iterate_to_array: rdi = valore, rsi = array di destinazione (puntatore): ne aggiunge gli elementi
+iterate_to_array:
+    push rbx
+    push r12
+    push r13
+    mov r12, rsi
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFB
+    je .obj
+    cmp eax, 0xFFFA
+    je .str
+    jmp .bad
+.obj:
+    mov rbx, PTR_MASK
+    and rbx, rdi
+    cmp dword [rbx + O_CLASS], C_ARRAY
+    jne .bad
+    xor r13d, r13d
+.ol:
+    cmp r13d, [rbx + O_LENGTH]
+    jae .r
+    mov rcx, [rbx + O_X]
+    mov rsi, [rcx + r13*8]
+    mov rdi, r12
+    call arr_push
+    inc r13
+    jmp .ol
+.str:
+    mov rbx, PTR_MASK
+    and rbx, rdi
+    xor r13d, r13d
+.sl:
+    cmp r13d, [rbx + JS_LEN]
+    jae .r
+    movzx eax, byte [rbx + JS_DATA + r13]
+    mov ecx, 1
+    cmp eax, 0xC0
+    jb .go
+    mov ecx, 2
+    cmp eax, 0xE0
+    jb .go
+    mov ecx, 3
+    cmp eax, 0xF0
+    jb .go
+    mov ecx, 4
+.go:
+    mov eax, [rbx + JS_LEN]
+    sub eax, r13d
+    cmp ecx, eax
+    jbe .len
+    mov ecx, eax
+.len:
+    lea rdi, [rbx + JS_DATA]
+    add rdi, r13
+    mov esi, ecx
+    push rcx
+    call str_new
+    pop rcx
+    add r13d, ecx
+    mov rsi, STR_TAG
+    or rsi, rax
+    mov rdi, r12
+    call arr_push
+    jmp .sl
+.r:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.bad:
+    lea rdi, [m_notiter]
+    call throw_type
+
+; collect_keys: rdi = valore, rsi = array di destinazione: i nomi delle proprieta' (per for-in)
+collect_keys:
+    push rbx
+    push r12
+    push r13
+    mov r12, rsi
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFB
+    je .obj
+    cmp eax, 0xFFFA
+    jne .r
+    mov rbx, PTR_MASK
+    and rbx, rdi
+    mov ecx, [rbx + JS_LEN]
+    mov r13d, ecx
+    xor ebx, ebx
+    jmp .idx
+.obj:
+    mov rbx, PTR_MASK
+    and rbx, rdi
+    xor r13d, r13d
+    cmp dword [rbx + O_CLASS], C_ARRAY
+    jne .props
+    mov r13d, [rbx + O_LENGTH]
+.idx:
+    xor eax, eax
+    push rax
+.il:
+    cmp [rsp], r13
+    jae .idone
+    mov rax, [rsp]
+    cvtsi2sd xmm0, rax
+    movq rdi, xmm0
+    call num_to_str
+    mov rsi, STR_TAG
+    or rsi, rax
+    mov rdi, r12
+    call arr_push
+    inc qword [rsp]
+    jmp .il
+.idone:
+    pop rax
+    test rbx, rbx
+    jz .r
+.props:
+    xor r13d, r13d
+.pl:
+    cmp r13d, [rbx + O_COUNT]
+    jae .r
+    mov rax, r13
+    shl rax, 4
+    add rax, [rbx + O_PROPS]
+    mov rsi, [rax]
+    mov rcx, STR_TAG
+    or rsi, rcx
+    mov rdi, r12
+    call arr_push
+    inc r13
+    jmp .pl
+.r:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; copy_scope: rdi = ambiente -> rax = copia (stesse variabili, stesso genitore)
+copy_scope:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov rdi, [rbx + SC_PARENT]
+    call scope_new
+    mov r12, rax
+    mov rax, [rbx + SC_KIND]
+    mov [r12 + SC_KIND], rax
+    mov rax, [rbx + SC_THIS]
+    mov [r12 + SC_THIS], rax
+    xor r13d, r13d
+.l:
+    cmp r13d, [rbx + SC_COUNT]
+    jae .r
+    mov rax, r13
+    shl rax, 4
+    add rax, [rbx + SC_VARS]
+    mov rsi, [rax]
+    mov rdx, [rax + 8]
+    mov rdi, r12
+    call scope_define
+    inc r13
+    jmp .l
+.r:
+    mov rax, r12
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ============================================================================
+;  Espressioni
+; ============================================================================
+eval:                           ; rdi = nodo, rsi = ambiente -> rax
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rsi
+    mov eax, [rbx]
+    cmp eax, E_SPREAD
+    ja ev_bad
+    lea rcx, [rel ev_tab]
+    jmp [rcx + rax*8]
+ev_ret:
+    pop r12
+    pop rbx
+    ret
+ev_bad:
+    lea rdi, [m_args]
+    call throw_type
+m_args: db "espressione non valida", 0
+
+ev_num:
+    mov rax, [rbx + JN_A]
+    jmp ev_ret
+ev_str:
+    mov rax, [rbx + JN_A]
+    mov rcx, STR_TAG
+    or rax, rcx
+    jmp ev_ret
+ev_ident:
+    mov rdi, r12
+    mov rsi, [rbx + JN_A]
+    call get_var
+    jmp ev_ret
+ev_true:
+    mov rax, V_TRUE
+    jmp ev_ret
+ev_false:
+    mov rax, V_FALSE
+    jmp ev_ret
+ev_null:
+    mov rax, V_NULL
+    jmp ev_ret
+ev_undef:
+    mov rax, V_UNDEF
+    jmp ev_ret
+ev_this:
+    mov rdi, r12
+    call lookup_this
+    jmp ev_ret
+
+ev_array:
+    push r13
+    push r14
+    xor edi, edi
+    call arr_new
+    mov r14, rax
+    mov r13, [rbx + JN_A]
+.l:
+    test r13, r13
+    jz .d
+    cmp dword [r13], E_SPREAD
+    je .sp
+    mov rdi, r13
+    mov rsi, r12
+    call eval
+    mov rdi, r14
+    mov rsi, rax
+    call arr_push
+    jmp .n
+.sp:
+    mov rdi, [r13 + JN_A]
+    mov rsi, r12
+    call eval
+    mov rdi, rax
+    mov rsi, r14
+    call iterate_to_array
+.n:
+    mov r13, [r13 + JN_NEXT]
+    jmp .l
+.d:
+    mov rax, OBJ_TAG
+    or rax, r14
+    pop r14
+    pop r13
+    jmp ev_ret
+
+ev_object:
+    push r13
+    push r14
+    push r15
+    mov rdi, [proto_object]
+    call obj_new
+    mov r14, rax
+    mov r13, [rbx + JN_A]
+.l:
+    test r13, r13
+    jz .d
+    cmp dword [r13 + JN_OP], 2
+    je .sp
+    mov rsi, [r13 + JN_A]
+    test dword [r13 + JN_FLAGS], 1
+    jz .k
+    mov rdi, rsi
+    mov rsi, r12
+    call eval
+    mov rdi, rax
+    call key_from_value
+    mov rsi, rax
+.k:
+    mov r15, rsi
+    mov rdi, [r13 + JN_B]
+    mov rsi, r12
+    call eval
+    mov rdx, rax
+    mov rdi, r14
+    mov rsi, r15
+    call obj_put
+    jmp .n
+.sp:
+    mov rdi, [r13 + JN_B]
+    mov rsi, r12
+    call eval
+    mov rsi, rax
+    mov rdi, r14
+    call copy_props
+.n:
+    mov r13, [r13 + JN_NEXT]
+    jmp .l
+.d:
+    mov rax, OBJ_TAG
+    or rax, r14
+    pop r15
+    pop r14
+    pop r13
+    jmp ev_ret
+
+ev_func:
+    mov rdi, rbx
+    mov rsi, r12
+    call make_closure
+    jmp ev_ret
+
+ev_unary:
+    mov rdi, [rbx + JN_A]
+    mov rsi, r12
+    call eval
+    mov ecx, [rbx + JN_OP]
+    cmp ecx, '!'
+    je .not
+    cmp ecx, 'v'
+    je .void
+    push rcx
+    mov rdi, rax
+    call to_number
+    pop rcx
+    cmp ecx, '-'
+    jne .plus
+    btc rax, 63
+    jmp ev_ret
+.plus:
+    cmp ecx, '+'
+    je ev_ret
+    mov rdi, rax
+    call to_int32
+    not eax
+    call i32_to_num
+    jmp ev_ret
+.not:
+    mov rdi, rax
+    call to_bool
+    test eax, eax
+    mov rax, V_TRUE
+    mov rcx, V_FALSE
+    cmovnz rax, rcx
+    jmp ev_ret
+.void:
+    mov rax, V_UNDEF
+    jmp ev_ret
+
+ev_binary:
+    push r13
+    mov rdi, [rbx + JN_A]
+    mov rsi, r12
+    call eval
+    mov r13, rax
+    mov rdi, [rbx + JN_B]
+    mov rsi, r12
+    call eval
+    mov rdx, rax
+    mov rsi, r13
+    mov edi, [rbx + JN_OP]
+    call binop_apply
+    pop r13
+    jmp ev_ret
+
+ev_logical:
+    push r13
+    mov rdi, [rbx + JN_A]
+    mov rsi, r12
+    call eval
+    mov r13, rax
+    mov ecx, [rbx + JN_OP]
+    cmp ecx, P_ANDAND
+    je .and
+    cmp ecx, P_OROR
+    je .or
+    mov rax, r13                ; ??
+    IS_NULLISH
+    ja .keep
+    jmp .rhs
+.and:
+    mov rdi, r13
+    call to_bool
+    test eax, eax
+    jz .keep
+    jmp .rhs
+.or:
+    mov rdi, r13
+    call to_bool
+    test eax, eax
+    jnz .keep
+.rhs:
+    mov rdi, [rbx + JN_B]
+    mov rsi, r12
+    call eval
+    pop r13
+    jmp ev_ret
+.keep:
+    mov rax, r13
+    pop r13
+    jmp ev_ret
+
+ev_cond:
+    mov rdi, [rbx + JN_A]
+    mov rsi, r12
+    call eval
+    mov rdi, rax
+    call to_bool
+    test eax, eax
+    mov rdi, [rbx + JN_C]
+    jz .e
+    mov rdi, [rbx + JN_B]
+.e:
+    mov rsi, r12
+    call eval
+    jmp ev_ret
+
+ev_seq:
+    mov rdi, [rbx + JN_A]
+    mov rsi, r12
+    call eval
+    mov rdi, [rbx + JN_B]
+    mov rsi, r12
+    call eval
+    jmp ev_ret
+
+ev_spread:
+    mov rdi, [rbx + JN_A]
+    mov rsi, r12
+    call eval
+    jmp ev_ret
+
+ev_member:
+    mov rdi, [rbx + JN_A]
+    mov rsi, r12
+    call eval
+    test dword [rbx + JN_FLAGS], 1
+    jz .go
+    mov rcx, rax
+    push rax
+    mov rax, rcx
+    IS_NULLISH
+    pop rax
+    ja .go
+    mov rax, V_UNDEF
+    jmp ev_ret
+.go:
+    mov rdi, rax
+    mov rsi, [rbx + JN_B]
+    call get_member
+    jmp ev_ret
+
+ev_index:
+    mov rdi, [rbx + JN_A]
+    mov rsi, r12
+    call eval
+    push rax
+    test dword [rbx + JN_FLAGS], 1
+    jz .go
+    IS_NULLISH
+    ja .go
+    pop rax
+    mov rax, V_UNDEF
+    jmp ev_ret
+.go:
+    mov rdi, [rbx + JN_B]
+    mov rsi, r12
+    call eval
+    mov rsi, rax
+    pop rdi
+    call get_index
+    jmp ev_ret
+
+ev_template:
+    push r13
+    push r14
+    mov r13, [str_empty]
+    mov r14, [rbx + JN_A]
+.l:
+    test r14, r14
+    jz .d
+    mov rdi, r14
+    mov rsi, r12
+    call eval
+    mov rdi, rax
+    call to_string
+    mov rdi, r13
+    mov rsi, rax
+    call str_concat
+    mov r13, rax
+    mov r14, [r14 + JN_NEXT]
+    jmp .l
+.d:
+    mov rax, STR_TAG
+    or rax, r13
+    pop r14
+    pop r13
+    jmp ev_ret
+
+ev_typeof:
+    mov rdi, [rbx + JN_A]
+    cmp dword [rdi], E_IDENT
+    jne .gen
+    mov rsi, [rdi + JN_A]
+    mov rdi, r12
+    call get_var_soft
+    test edx, edx
+    jnz .have
+    mov rax, STR_TAG
+    or rax, [str_undefined]
+    jmp ev_ret
+.gen:
+    mov rsi, r12
+    call eval
+.have:
+    mov rdi, rax
+    call js_typeof
+    mov rcx, STR_TAG
+    or rax, rcx
+    jmp ev_ret
+
+ev_delete:
+    mov rax, [rbx + JN_A]
+    mov ecx, [rax]
+    cmp ecx, E_MEMBER
+    je .m
+    cmp ecx, E_INDEX
+    je .i
+    mov rax, V_TRUE
+    jmp ev_ret
+.m:
+    mov rdi, [rax + JN_A]
+    mov rsi, r12
+    call eval
+    mov rdx, [rbx + JN_A]
+    mov rsi, [rdx + JN_B]
+    jmp .do
+.i:
+    mov rdi, [rax + JN_A]
+    mov rsi, r12
+    call eval
+    push rax
+    mov rdx, [rbx + JN_A]
+    mov rdi, [rdx + JN_B]
+    mov rsi, r12
+    call eval
+    mov rdi, rax
+    call key_from_value
+    mov rsi, rax
+    pop rax
+.do:
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .t
+    mov rdi, PTR_MASK
+    and rdi, rax
+    call obj_delete
+.t:
+    mov rax, V_TRUE
+    jmp ev_ret
+
+; ---- bersagli di assegnamento: r13 = nodo, r12 = ambiente; r15 = oggetto, rbp = indice ----
+tgt_prep:
+    xor r15d, r15d
+    xor ebp, ebp
+    mov eax, [r13]
+    cmp eax, E_MEMBER
+    je .m
+    cmp eax, E_INDEX
+    je .i
+    ret
+.m:
+    mov rdi, [r13 + JN_A]
+    mov rsi, r12
+    call eval
+    mov r15, rax
+    ret
+.i:
+    mov rdi, [r13 + JN_A]
+    mov rsi, r12
+    call eval
+    mov r15, rax
+    mov rdi, [r13 + JN_B]
+    mov rsi, r12
+    call eval
+    mov rbp, rax
+    ret
+tgt_fetch:
+    mov eax, [r13]
+    cmp eax, E_IDENT
+    je .id
+    cmp eax, E_MEMBER
+    je .m
+    mov rdi, r15
+    mov rsi, rbp
+    jmp get_index
+.id:
+    mov rdi, r12
+    mov rsi, [r13 + JN_A]
+    jmp get_var
+.m:
+    mov rdi, r15
+    mov rsi, [r13 + JN_B]
+    jmp get_member
+tgt_store:                      ; rdx = valore
+    mov eax, [r13]
+    cmp eax, E_IDENT
+    je .id
+    cmp eax, E_MEMBER
+    je .m
+    mov rdi, r15
+    mov rsi, rbp
+    jmp set_index
+.id:
+    mov rdi, r12
+    mov rsi, [r13 + JN_A]
+    jmp set_var
+.m:
+    mov rdi, r15
+    mov rsi, [r13 + JN_B]
+    jmp set_member
+
+ev_assign:
+    push r13
+    push r14
+    push r15
+    push rbp
+    mov r13, [rbx + JN_A]
+    mov r14d, [rbx + JN_OP]
+    mov eax, [r13]
+    cmp eax, E_IDENT
+    je .simple
+    cmp eax, E_MEMBER
+    je .simple
+    cmp eax, E_INDEX
+    je .simple
+    mov rdi, [rbx + JN_B]
+    mov rsi, r12
+    call eval
+    push rax
+    mov rdi, r13
+    mov rsi, rax
+    mov rdx, r12
+    xor ecx, ecx
+    call assign_pattern
+    pop rax
+    jmp .out
+.simple:
+    call tgt_prep
+    cmp r14d, '='
+    je .plain
+    call tgt_fetch
+    push rax
+    mov edi, r14d
+    mov rsi, rax
+    call lassign_skip
+    cmp eax, 1
+    je .skip
+    cmp eax, 2
+    je .lval
+    mov rdi, [rbx + JN_B]
+    mov rsi, r12
+    call eval
+    mov rdx, rax
+    pop rsi
+    mov edi, r14d
+    call compound_base
+    mov edi, eax
+    call binop_apply
+    jmp .store
+.lval:
+    add rsp, 8
+.plain:
+    mov rdi, [rbx + JN_B]
+    mov rsi, r12
+    call eval
+.store:
+    push rax
+    mov rdx, rax
+    call tgt_store
+    pop rax
+    jmp .out
+.skip:
+    pop rax
+.out:
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    jmp ev_ret
+
+ev_update:
+    push r13
+    push r14
+    push r15
+    push rbp
+    mov r13, [rbx + JN_A]
+    mov eax, [r13]
+    cmp eax, E_IDENT
+    je .ok
+    cmp eax, E_MEMBER
+    je .ok
+    cmp eax, E_INDEX
+    je .ok
+    lea rdi, [m_args]
+    call throw_type
+.ok:
+    cmp eax, E_IDENT
+    jne .slow
+    mov rdi, r12
+    mov rsi, [r13 + JN_A]
+    call scope_find
+    test rax, rax
+    jz .slow
+    test byte [rax], 1
+    jnz .slow
+    mov rcx, [rax + 8]
+    mov rdx, rcx
+    shr rdx, 48
+    cmp edx, 0xFFF9
+    jae .slow
+    movq xmm0, rcx
+    movq xmm1, [rel one_d]
+    cmp dword [rbx + JN_OP], P_INC
+    jne .fdec
+    addsd xmm0, xmm1
+    jmp .fst
+.fdec:
+    subsd xmm0, xmm1
+.fst:
+    movq rdx, xmm0
+    mov [rax + 8], rdx
+    mov rax, rdx
+    test dword [rbx + JN_FLAGS], 1
+    jz .out
+    mov rax, rcx
+    jmp .out
+.slow:
+    call tgt_prep
+    call tgt_fetch
+    mov rdi, rax
+    call to_number
+    mov r14, rax                ; vecchio valore
+    movq xmm0, rax
+    movq xmm1, [rel one_d]
+    cmp dword [rbx + JN_OP], P_INC
+    jne .dec
+    addsd xmm0, xmm1
+    jmp .st
+.dec:
+    subsd xmm0, xmm1
+.st:
+    movq rdx, xmm0
+    push rdx
+    call tgt_store
+    pop rax
+    test dword [rbx + JN_FLAGS], 1
+    jz .out
+    mov rax, r14
+.out:
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    jmp ev_ret
+
+; argomenti: r13 = lista di nodi, r12 = ambiente -> rax = array (puntatore)
+eval_args:
+    push rbx
+    push r14
+    xor edi, edi
+    call arr_new
+    mov rbx, rax
+.l:
+    test r13, r13
+    jz .d
+    cmp dword [r13], E_SPREAD
+    je .sp
+    mov rdi, r13
+    mov rsi, r12
+    call eval
+    mov rdi, rbx
+    mov rsi, rax
+    call arr_push
+    jmp .n
+.sp:
+    mov rdi, [r13 + JN_A]
+    mov rsi, r12
+    call eval
+    mov rdi, rax
+    mov rsi, rbx
+    call iterate_to_array
+.n:
+    mov r13, [r13 + JN_NEXT]
+    jmp .l
+.d:
+    mov rax, rbx
+    pop r14
+    pop rbx
+    ret
+
+; BUILD_ARGS: valuta gli argomenti del nodo rbx (lista in JN_B) sulla pila macchina, senza toccare
+; la memoria della pagina. Dopo: [rsp] = quanti, [rsp + 8] = byte del blocco, rbp = gli argomenti.
+; Chi lo usa chiude con  add rsp, [rsp + 8]
+%macro BUILD_ARGS 0
+    mov r13, [rbx + JN_B]
+    xor ecx, ecx
+    xor eax, eax
+    mov rsi, r13
+%%cnt:
+    test rsi, rsi
+    jz %%cd
+    cmp dword [rsi], E_SPREAD
+    jne %%c1
+    mov eax, 1
+%%c1:
+    inc ecx
+    mov rsi, [rsi + JN_NEXT]
+    jmp %%cnt
+%%cd:
+    test eax, eax
+    jnz %%spread
+    lea rax, [rcx*8 + 32 + 15]
+    and rax, -16
+    sub rsp, rax
+    mov [rsp], rcx
+    mov [rsp + 8], rax
+    mov qword [rsp + 16], 0
+    lea rbp, [rsp + 24]
+%%fill:
+    test r13, r13
+    jz %%done
+    mov rdi, r13
+    mov rsi, r12
+    call eval
+    mov rcx, [rsp + 16]
+    mov [rbp + rcx*8], rax
+    inc rcx
+    mov [rsp + 16], rcx
+    mov r13, [r13 + JN_NEXT]
+    jmp %%fill
+%%spread:
+    call eval_args
+    mov rbp, rax
+    sub rsp, 32
+    mov eax, [rbp + O_LENGTH]
+    mov [rsp], rax
+    mov qword [rsp + 8], 32
+    mov rbp, [rbp + O_X]
+%%done:
+%endmacro
+
+ev_call:
+    push r13
+    push r14
+    push r15
+    push rbp
+    mov r13, [rbx + JN_A]
+    mov eax, [r13]
+    cmp eax, E_MEMBER
+    je .mem
+    cmp eax, E_INDEX
+    je .idx
+    mov rdi, r13
+    mov rsi, r12
+    call eval
+    mov r14, rax
+    mov r15, V_UNDEF
+    jmp .have
+.mem:
+    mov rdi, [r13 + JN_A]
+    mov rsi, r12
+    call eval
+    mov r15, rax
+    test dword [r13 + JN_FLAGS], 1
+    jz .mget
+    IS_NULLISH
+    ja .mget
+    mov rax, V_UNDEF
+    jmp .out
+.mget:
+    mov rdi, r15
+    mov rsi, [r13 + JN_B]
+    call get_member
+    mov r14, rax
+    jmp .have
+.idx:
+    mov rdi, [r13 + JN_A]
+    mov rsi, r12
+    call eval
+    mov r15, rax
+    test dword [r13 + JN_FLAGS], 1
+    jz .iget
+    IS_NULLISH
+    ja .iget
+    mov rax, V_UNDEF
+    jmp .out
+.iget:
+    mov rdi, [r13 + JN_B]
+    mov rsi, r12
+    call eval
+    mov rsi, rax
+    mov rdi, r15
+    call get_index
+    mov r14, rax
+.have:
+    test dword [rbx + JN_FLAGS], 1
+    jz .args
+    mov rax, r14
+    IS_NULLISH
+    ja .args
+    mov rax, V_UNDEF
+    jmp .out
+.args:
+    BUILD_ARGS
+    mov rax, r14
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .nf
+    mov rax, PTR_MASK
+    and rax, r14
+    mov ecx, [rax + O_CLASS]
+    cmp ecx, C_FUNCTION
+    je .go
+    cmp ecx, C_NATIVE
+    jne .nf
+.go:
+    mov rdi, r14
+    mov rsi, r15
+    mov rdx, rbp
+    mov rcx, [rsp]
+    call call_function
+    add rsp, [rsp + 8]
+.out:
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    jmp ev_ret
+.nf:
+    mov r13, [rbx + JN_A]
+    mov eax, [r13]
+    lea rdi, [c_expr]
+    cmp eax, E_IDENT
+    jne .nm
+    mov rdi, [r13 + JN_A]
+    add rdi, JS_DATA
+    jmp .thr
+.nm:
+    cmp eax, E_MEMBER
+    jne .thr
+    mov rdi, [r13 + JN_B]
+    add rdi, JS_DATA
+.thr:
+    call throw_not_function_str
+c_expr: db "expression", 0
+
+ev_new:
+    push r13
+    push r14
+    push r15
+    push rbp
+    mov rdi, [rbx + JN_A]
+    mov rsi, r12
+    call eval
+    mov r14, rax
+    BUILD_ARGS
+    mov rax, r14
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .nf
+    mov r13, PTR_MASK
+    and r13, r14
+    mov eax, [r13 + O_CLASS]
+    cmp eax, C_FUNCTION
+    je .ok
+    cmp eax, C_NATIVE
+    jne .nf
+.ok:
+    mov rdi, r13
+    call fn_prototype
+    mov rdi, rax
+    call obj_new
+    mov r15, OBJ_TAG
+    or r15, rax
+    mov dword [new_flag], 1
+    mov rdi, r14
+    mov rsi, r15
+    mov rdx, rbp
+    mov rcx, [rsp]
+    call call_function
+    add rsp, [rsp + 8]
+    mov dword [new_flag], 0
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    je .out
+    mov rax, r15
+.out:
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    jmp ev_ret
+.nf:
+    lea rdi, [c_ctor]
+    call throw_not_function_str
+c_ctor: db "constructor", 0
+
+; ============================================================================
+;  Destrutturazione e assegnamento a un modello
+; ============================================================================
+; assign_pattern: rdi = bersaglio (nodo), rsi = valore, rdx = ambiente, ecx = 0 assegna, 1 let, 2 const
+assign_pattern:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    mov rbx, rdi
+    mov r13, rsi
+    mov r12, rdx
+    mov r14d, ecx
+    mov eax, [rbx]
+    cmp eax, E_IDENT
+    je .id
+    cmp eax, E_MEMBER
+    je .mem
+    cmp eax, E_INDEX
+    je .idx
+    cmp eax, E_ARRAY
+    je .arr
+    cmp eax, E_OBJECT
+    je .obj
+    cmp eax, E_ASSIGN
+    je .dflt
+    lea rdi, [m_args]
+    call throw_type
+.id:
+    mov rdi, r12
+    mov rsi, [rbx + JN_A]
+    mov rdx, r13
+    test r14d, r14d
+    jz .setv
+    cmp r14d, 2
+    jne .def
+    or rsi, 1
+.def:
+    call scope_define
+    jmp .out
+.setv:
+    call set_var
+    jmp .out
+.mem:
+    mov rdi, [rbx + JN_A]
+    mov rsi, r12
+    call eval
+    mov rdi, rax
+    mov rsi, [rbx + JN_B]
+    mov rdx, r13
+    call set_member
+    jmp .out
+.idx:
+    mov rdi, [rbx + JN_A]
+    mov rsi, r12
+    call eval
+    mov r15, rax
+    mov rdi, [rbx + JN_B]
+    mov rsi, r12
+    call eval
+    mov rsi, rax
+    mov rdi, r15
+    mov rdx, r13
+    call set_index
+    jmp .out
+.dflt:
+    mov rax, V_UNDEF
+    cmp r13, rax
+    jne .dgo
+    mov rdi, [rbx + JN_B]
+    mov rsi, r12
+    call eval
+    mov r13, rax
+.dgo:
+    mov rdi, [rbx + JN_A]
+    mov rsi, r13
+    mov rdx, r12
+    mov ecx, r14d
+    call assign_pattern
+    jmp .out
+.arr:
+    xor edi, edi
+    call arr_new
+    mov r15, rax
+    mov rdi, r13
+    mov rsi, r15
+    call iterate_to_array
+    mov rbp, [rbx + JN_A]
+    xor ebx, ebx                ; indice (rbx: il nodo non serve piu')
+.al:
+    test rbp, rbp
+    jz .out
+    mov eax, [rbp]
+    cmp eax, E_UNDEF
+    je .an
+    cmp eax, E_SPREAD
+    je .rest
+    mov rdi, r15
+    mov esi, ebx
+    call arr_get
+    mov rdi, rbp
+    mov rsi, rax
+    mov rdx, r12
+    mov ecx, r14d
+    call assign_pattern
+.an:
+    inc ebx
+    mov rbp, [rbp + JN_NEXT]
+    jmp .al
+.rest:
+    xor edi, edi
+    call arr_new
+    mov r13, rax
+.rl:
+    cmp ebx, [r15 + O_LENGTH]
+    jae .rdone
+    mov rdi, r15
+    mov esi, ebx
+    call arr_get
+    mov rdi, r13
+    mov rsi, rax
+    call arr_push
+    inc ebx
+    jmp .rl
+.rdone:
+    mov rdi, [rbp + JN_A]
+    mov rsi, OBJ_TAG
+    or rsi, r13
+    mov rdx, r12
+    mov ecx, r14d
+    call assign_pattern
+    jmp .out
+.obj:
+    mov rax, r13
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFF9
+    jne .oknn
+    IS_NULLISH
+    ja .oknn
+    lea rdi, [m_nonobj]
+    call throw_type
+.oknn:
+    mov rbp, [rbx + JN_A]
+.ol:
+    test rbp, rbp
+    jz .out
+    cmp dword [rbp + JN_OP], 2
+    je .orest
+    mov rsi, [rbp + JN_A]
+    test dword [rbp + JN_FLAGS], 1
+    jz .ok
+    mov rdi, rsi
+    mov rsi, r12
+    call eval
+    mov rdi, rax
+    call key_from_value
+    mov rsi, rax
+.ok:
+    mov rdi, r13
+    call get_member
+    mov rdi, [rbp + JN_B]
+    mov rsi, rax
+    mov rdx, r12
+    mov ecx, r14d
+    call assign_pattern
+    jmp .on
+.orest:
+    mov rdi, [proto_object]
+    call obj_new
+    mov r15, rax
+    mov rdi, rax
+    mov rsi, r13
+    call copy_props
+    mov rdi, [rbp + JN_B]
+    mov rsi, OBJ_TAG
+    or rsi, r15
+    mov rdx, r12
+    mov ecx, r14d
+    call assign_pattern
+.on:
+    mov rbp, [rbp + JN_NEXT]
+    jmp .ol
+.out:
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ============================================================================
+;  Istruzioni
+; ============================================================================
+exec:                           ; rdi = nodo, rsi = ambiente -> eax = esito
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rsi
+    mov eax, [rbx]
+    sub eax, S_EXPR
+    cmp eax, S_CASE - S_EXPR
+    ja ev_bad
+    lea rcx, [rel ex_tab]
+    jmp [rcx + rax*8]
+ex_ret:
+    pop r12
+    pop rbx
+    ret
+ex_zero:
+    xor eax, eax
+    jmp ex_ret
+ex_expr:
+    mov rdi, [rbx + JN_A]
+    mov rsi, r12
+    call eval
+    xor eax, eax
+    jmp ex_ret
+
+ex_var:
+    push r13
+    push r14
+    push r15
+    mov r13, [rbx + JN_A]
+    mov r14d, [rbx + JN_OP]
+.l:
+    test r13, r13
+    jz .d
+    mov r15, [r13 + JN_A]       ; bersaglio
+    cmp dword [r15], E_IDENT
+    jne .pat
+    mov rax, [r13 + JN_B]
+    test rax, rax
+    jz .noinit
+    mov rdi, rax
+    mov rsi, r12
+    call eval
+    mov rdx, rax
+    jmp .bind
+.noinit:
+    test r14d, r14d
+    jz .n
+    mov rdx, V_UNDEF
+.bind:
+    mov rsi, [r15 + JN_A]
+    mov rdi, r12
+    test r14d, r14d
+    jz .setv
+    cmp r14d, 2
+    jne .def
+    or rsi, 1
+.def:
+    call scope_define
+    jmp .n
+.setv:
+    call set_var
+    jmp .n
+.pat:
+    mov rdi, [r13 + JN_B]
+    mov rsi, r12
+    call eval
+    mov rdi, r15
+    mov rsi, rax
+    mov rdx, r12
+    mov ecx, r14d
+    call assign_pattern
+.n:
+    mov r13, [r13 + JN_NEXT]
+    jmp .l
+.d:
+    xor eax, eax
+    pop r15
+    pop r14
+    pop r13
+    jmp ex_ret
+
+ex_if:
+    mov rdi, [rbx + JN_A]
+    mov rsi, r12
+    call eval
+    mov rdi, rax
+    call to_bool
+    test eax, eax
+    jz .else
+    mov rdi, [rbx + JN_B]
+    jmp .run
+.else:
+    mov rdi, [rbx + JN_C]
+    test rdi, rdi
+    jz ex_zero
+.run:
+    mov rsi, r12
+    call exec
+    jmp ex_ret
+
+; dopo il corpo di un ciclo: eax = esito -> CF=1 se si deve uscire dal ciclo con eax
+%macro LOOP_STATUS 1
+    cmp eax, X_BREAK
+    je %1_brk
+    cmp eax, X_RETURN
+    je ex_ret
+%endmacro
+
+ex_while:
+.l:
+    mov rdi, [rbx + JN_A]
+    mov rsi, r12
+    call eval
+    mov rdi, rax
+    call to_bool
+    test eax, eax
+    jz ex_zero
+    mov rdi, [rbx + JN_B]
+    mov rsi, r12
+    call exec
+    cmp eax, X_BREAK
+    je ex_zero
+    cmp eax, X_RETURN
+    je ex_ret
+    jmp .l
+
+ex_dowhile:
+.l:
+    mov rdi, [rbx + JN_B]
+    mov rsi, r12
+    call exec
+    cmp eax, X_BREAK
+    je ex_zero
+    cmp eax, X_RETURN
+    je ex_ret
+    mov rdi, [rbx + JN_A]
+    mov rsi, r12
+    call eval
+    mov rdi, rax
+    call to_bool
+    test eax, eax
+    jnz .l
+    jmp ex_zero
+
+ex_for:
+    push r13
+    mov r13, r12
+    test dword [rbx + JN_FLAGS], JF_LET
+    jz .init
+    mov rdi, r12
+    call scope_new
+    mov r13, rax
+.init:
+    mov rdi, [rbx + JN_A]
+    test rdi, rdi
+    jz .l
+    mov rsi, r13
+    call exec
+.l:
+    mov rdi, [rbx + JN_B]
+    test rdi, rdi
+    jz .body
+    mov rsi, r13
+    call eval
+    mov rdi, rax
+    call to_bool
+    test eax, eax
+    jz .zero
+.body:
+    mov rdi, [rbx + JN_D]
+    mov rsi, r13
+    call exec
+    cmp eax, X_BREAK
+    je .zero
+    cmp eax, X_RETURN
+    je .out
+    mov eax, [rbx + JN_FLAGS]
+    and eax, JF_LET | JF_CLOSURE
+    cmp eax, JF_LET | JF_CLOSURE
+    jne .upd
+    mov rdi, r13
+    call copy_scope
+    mov r13, rax
+.upd:
+    mov rdi, [rbx + JN_C]
+    test rdi, rdi
+    jz .l
+    mov rsi, r13
+    call eval
+    jmp .l
+.zero:
+    xor eax, eax
+.out:
+    pop r13
+    jmp ex_ret
+
+ex_forin:
+    push r13
+    push r14
+    push r15
+    push rbp
+    mov rdi, [rbx + JN_B]
+    mov rsi, r12
+    call eval
+    mov r15, rax
+    xor edi, edi
+    call arr_new
+    mov r13, rax
+    mov rdi, r15
+    mov rsi, r13
+    cmp dword [rbx + JN_OP], 1
+    jne .keys
+    call iterate_to_array
+    jmp .go
+.keys:
+    call collect_keys
+.go:
+    xor ebp, ebp
+.l:
+    cmp ebp, [r13 + O_LENGTH]
+    jae .zero
+    mov rdi, r13
+    mov esi, ebp
+    call arr_get
+    mov r15, rax
+    inc ebp
+    mov r14, r12                ; ambiente dell'iterazione
+    mov rdi, [rbx + JN_A]
+    xor ecx, ecx                ; modo
+    cmp dword [rdi], S_VAR
+    jne .bind
+    mov ecx, [rdi + JN_OP]
+    mov rax, [rdi + JN_A]       ; la S_DECL
+    mov rdi, [rax + JN_A]       ; il bersaglio
+    test ecx, ecx
+    jz .bind
+    push rcx
+    push rdi
+    mov rdi, r12
+    call scope_new
+    mov r14, rax
+    pop rdi
+    pop rcx
+.bind:
+    mov rsi, r15
+    mov rdx, r14
+    call assign_pattern
+    mov rdi, [rbx + JN_C]
+    mov rsi, r14
+    call exec
+    cmp r14, r12
+    je .nofree
+    push rax
+    mov rdi, r14
+    call scope_free
+    pop rax
+.nofree:
+    cmp eax, X_BREAK
+    je .zero
+    cmp eax, X_RETURN
+    je .out
+    jmp .l
+.zero:
+    xor eax, eax
+.out:
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    jmp ex_ret
+
+ex_return:
+    mov rax, V_UNDEF
+    mov rdi, [rbx + JN_A]
+    test rdi, rdi
+    jz .s
+    mov rsi, r12
+    call eval
+.s:
+    mov [ret_val], rax
+    mov eax, X_RETURN
+    jmp ex_ret
+ex_break:
+    mov eax, X_BREAK
+    jmp ex_ret
+ex_continue:
+    mov eax, X_CONTINUE
+    jmp ex_ret
+
+ex_block:
+    push r13
+    mov r13, r12
+    test dword [rbx + JN_FLAGS], JF_SCOPE
+    jz .run
+    mov rdi, r12
+    call scope_new
+    mov r13, rax
+    mov rdi, [rbx + JN_A]
+    mov rsi, r13
+    call hoist_functions
+.run:
+    mov rdi, [rbx + JN_A]
+    mov rsi, r13
+    call exec_list
+    cmp r13, r12
+    je .nofree
+    push rax
+    mov rdi, r13
+    call scope_free
+    pop rax
+.nofree:
+    pop r13
+    jmp ex_ret
+
+ex_throw:
+    mov rdi, [rbx + JN_A]
+    mov rsi, r12
+    call eval
+    mov rdi, rax
+    jmp js_throw
+
+ex_try:
+    push r13
+    push r14
+    push r15
+    push rbp
+    lea rdi, [exec]
+    mov rsi, [rbx + JN_A]
+    mov rdx, r12
+    call run_protected
+    mov r13d, eax
+    mov r14d, edx
+    test r14d, r14d
+    jz .afterc
+    mov r15, [exc_val]
+    cmp qword [rbx + JN_C], 0
+    je .afterc
+    mov rdi, r12
+    call scope_new
+    mov rbp, rax
+    mov rsi, [rbx + JN_B]
+    test rsi, rsi
+    jz .nocv
+    mov rsi, [rsi + JN_A]
+    mov rdi, rbp
+    mov rdx, r15
+    call scope_define
+.nocv:
+    xor r14d, r14d
+    cmp qword [rbx + JN_D], 0
+    je .plain
+    lea rdi, [exec]
+    mov rsi, [rbx + JN_C]
+    mov rdx, rbp
+    call run_protected
+    mov r13d, eax
+    mov r14d, edx
+    test r14d, r14d
+    jz .afterc
+    mov r15, [exc_val]
+    jmp .afterc
+.plain:
+    mov rdi, [rbx + JN_C]
+    mov rsi, rbp
+    call exec
+    mov r13d, eax
+.afterc:
+    mov rax, [rbx + JN_D]
+    test rax, rax
+    jz .nofin
+    push qword [ret_val]
+    mov rdi, rax
+    mov rsi, r12
+    call exec
+    pop rcx
+    test eax, eax
+    jnz .out
+    mov [ret_val], rcx
+.nofin:
+    test r14d, r14d
+    jz .ok
+    mov rdi, r15
+    call js_throw
+.ok:
+    mov eax, r13d
+.out:
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    jmp ex_ret
+
+ex_switch:
+    push r13
+    push r14
+    push r15
+    mov rdi, [rbx + JN_A]
+    mov rsi, r12
+    call eval
+    mov r13, rax
+    mov rdi, r12
+    call scope_new
+    mov r15, rax
+    mov r14, [rbx + JN_B]
+.find:
+    test r14, r14
+    jz .nomatch
+    mov rdi, [r14 + JN_A]
+    test rdi, rdi
+    jz .nx
+    mov rsi, r15
+    call eval
+    mov rdi, r13
+    mov rsi, rax
+    call strict_eq
+    test eax, eax
+    jnz .run
+.nx:
+    mov r14, [r14 + JN_NEXT]
+    jmp .find
+.nomatch:
+    mov r14, [rbx + JN_B]
+.dl:
+    test r14, r14
+    jz .zero
+    cmp qword [r14 + JN_A], 0
+    je .run
+    mov r14, [r14 + JN_NEXT]
+    jmp .dl
+.run:
+    test r14, r14
+    jz .zero
+    mov rdi, [r14 + JN_B]
+    mov rsi, r15
+    call exec_list
+    test eax, eax
+    jnz .stop
+    mov r14, [r14 + JN_NEXT]
+    jmp .run
+.stop:
+    cmp eax, X_BREAK
+    jne .out
+.zero:
+    xor eax, eax
+.out:
+    pop r15
+    pop r14
+    pop r13
+    jmp ex_ret
+
+js_eval_init:
+    ret
+
+section .rodata
+align 8
+ev_tab:
+    dq ev_bad, ev_num, ev_str, ev_ident, ev_true, ev_false, ev_null, ev_undef, ev_this
+    dq ev_array, ev_object, ev_func, ev_unary, ev_binary, ev_logical, ev_assign, ev_update
+    dq ev_cond, ev_call, ev_new, ev_member, ev_index, ev_seq, ev_template, ev_bad
+    dq ev_typeof, ev_delete, ev_spread
+ex_tab:
+    dq ex_expr, ex_var, ex_if, ex_for, ex_forin, ex_while, ex_dowhile, ex_return
+    dq ex_break, ex_continue, ex_block, ex_zero, ex_try, ex_throw, ex_switch, ex_zero
+    dq ev_bad, ev_bad

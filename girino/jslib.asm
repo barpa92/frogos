@@ -1,0 +1,1159 @@
+; =============================================================================
+;  Girino - jslib.asm: le funzioni native (le poche che servono davvero in
+;  assembly); il resto della libreria standard e' in prelude.js, scritto in
+;  JavaScript e interpretato da Girino stesso all'apertura di ogni pagina.
+;  Una nativa riceve: rdi = this, rsi = argomenti, rdx = quanti, rcx = la
+;  funzione, r8d = 1 se chiamata con new.
+; =============================================================================
+bits 64
+%include "g.inc"
+%include "js.inc"
+
+extern palloc, str_new, str_from_c, str_concat, intern_c, obj_new, arr_new, arr_push
+extern obj_find, obj_put, obj_get, native_new, key_from_value, to_string, to_number, to_bool
+extern global_obj, proto_object, proto_function, proto_array, proto_string, proto_number
+extern proto_boolean, proto_error, k_length, k_prototype, k_constructor, k_name, k_message
+extern str_empty, str_undefined, num_to_str, call_function, collect_keys, parse_index
+extern pow_d, fmod_d, fn_prototype, js_run_script, throw_type, make_error, js_throw
+extern num_is_int, str_to_num, js_typeof, get_member
+
+%macro ARG 2                    ; ARG registro, indice -> il valore, o undefined
+    mov %1, V_UNDEF
+    cmp rdx, %2
+    jbe %%s
+    mov %1, [rsi + %2*8]
+%%s:
+%endmacro
+
+%macro DEF 3                    ; DEF oggetto, "nome", funzione
+section .rodata
+%%n: db %2, 0
+section .text
+    mov rdi, %1
+    lea rsi, [%%n]
+    lea rdx, [%3]
+    call def_native
+%endmacro
+
+section .rodata
+align 8
+half_d:     dq 0.5
+two52:      dq 4503599627370496.0
+e_d:        dq 2.718281828459045
+pi_d:       dq 3.141592653589793
+rnd_mul:    dq 6364136223846793005
+rnd_add:    dq 1442695040888963407
+inv2_53:    dq 1.1102230246251565e-16
+c_Object:   db "Object", 0
+c_Function: db "Function", 0
+c_Array:    db "Array", 0
+c_String:   db "String", 0
+c_Number:   db "Number", 0
+c_Boolean:  db "Boolean", 0
+c_Error:    db "Error", 0
+c_TypeError: db "TypeError", 0
+c_RangeError: db "RangeError", 0
+c_ReferenceError: db "ReferenceError", 0
+c_SyntaxError: db "SyntaxError", 0
+c_EvalError: db "EvalError", 0
+c_Math:     db "Math", 0
+c_PI:       db "PI", 0
+c_E:        db "E", 0
+c_window:   db "window", 0
+c_globalThis: db "globalThis", 0
+c_NaN:      db "NaN", 0
+c_Infinity: db "Infinity", 0
+c_undefined: db "undefined", 0
+prelude:    incbin "prelude.js"
+prelude_end:
+
+section .bss
+rnd_state:  resq 1
+nl_byte:    resb 8
+
+section .text
+global js_lib_init, console_write
+
+; def_native: rdi = oggetto (puntatore), rsi = nome (C), rdx = codice -> rax = funzione (puntatore)
+def_native:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov r13, rdx
+    mov rdi, rsi
+    call intern_c
+    mov r12, rax
+    mov rdi, r13
+    mov rsi, r12
+    call native_new
+    mov r13, rax
+    mov rdx, OBJ_TAG
+    or rdx, rax
+    mov rdi, rbx
+    mov rsi, r12
+    call obj_put
+    mov rax, r13
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; def_ctor: rdi = dove metterlo (puntatore), rsi = nome (C), rdx = codice, rcx = prototipo (puntatore)
+def_ctor:
+    push rbx
+    push r12
+    mov r12, rcx
+    call def_native
+    mov rbx, rax
+    mov rdx, OBJ_TAG
+    or rdx, r12
+    mov rdi, rbx
+    mov rsi, [k_prototype]
+    call obj_put
+    mov rdx, OBJ_TAG
+    or rdx, rbx
+    mov rdi, r12
+    mov rsi, [k_constructor]
+    call obj_put
+    mov rax, rbx
+    pop r12
+    pop rbx
+    ret
+
+; global_def: rdi = nome (C), rsi = valore
+global_def:
+    push rbx
+    mov rbx, rsi
+    call intern_c
+    mov rsi, rax
+    mov rdi, [global_obj]
+    mov rdx, rbx
+    call obj_put
+    pop rbx
+    ret
+
+; ---------------------------------------------------------------------------------
+; console_write: rdi = stringa, esi = livello (2 = errore) -> scrive riga su stdout/stderr
+console_write:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12d, 1
+    cmp esi, 2
+    jne .w
+    mov r12d, 2
+.w:
+    mov edi, r12d
+    lea rsi, [rbx + JS_DATA]
+    mov edx, [rbx + JS_LEN]
+    test edx, edx
+    jz .nl
+    SYS 1
+.nl:
+    mov byte [nl_byte], 10
+    mov edi, r12d
+    lea rsi, [nl_byte]
+    mov edx, 1
+    SYS 1
+    pop r12
+    pop rbx
+    ret
+
+nat_print:                      ; __print(testo, livello)
+    push rbx
+    ARG rax, 1
+    movq xmm0, rax
+    cvttsd2si ebx, xmm0
+    ARG rdi, 0
+    call to_string
+    mov rdi, rax
+    mov esi, ebx
+    call console_write
+    mov rax, V_UNDEF
+    pop rbx
+    ret
+
+; ---- numeri e matematica ----------------------------------------------------------
+; num_arg: rdi = valore -> xmm0
+%macro NUM0 0
+    ARG rdi, 0
+    call to_number
+%endmacro
+
+nat_floor:
+    NUM0
+    call floor_d
+    movq rax, xmm0
+    ret
+nat_ceil:
+    NUM0
+    call ceil_d
+    movq rax, xmm0
+    ret
+nat_trunc:
+    NUM0
+    movsd xmm1, [rel two52]
+    movq rax, xmm0
+    btr rax, 63
+    movq xmm2, rax
+    ucomisd xmm2, xmm1
+    jae .r
+    ucomisd xmm0, xmm0
+    jp .r
+    cvttsd2si rax, xmm0
+    cvtsi2sd xmm0, rax
+.r:
+    movq rax, xmm0
+    ret
+nat_sqrt:
+    NUM0
+    sqrtsd xmm0, xmm0
+    movq rax, xmm0
+    ret
+
+floor_d:                        ; xmm0 -> xmm0
+    movq rax, xmm0
+    btr rax, 63
+    movq xmm2, rax
+    ucomisd xmm2, [rel two52]
+    jae .r
+    ucomisd xmm0, xmm0
+    jp .r
+    cvttsd2si rax, xmm0
+    cvtsi2sd xmm1, rax
+    ucomisd xmm1, xmm0
+    jbe .ok
+    mov rax, 1
+    cvtsi2sd xmm2, rax
+    subsd xmm1, xmm2
+.ok:
+    movsd xmm0, xmm1
+.r:
+    ret
+ceil_d:
+    movq rax, xmm0
+    btr rax, 63
+    movq xmm2, rax
+    ucomisd xmm2, [rel two52]
+    jae .r
+    ucomisd xmm0, xmm0
+    jp .r
+    cvttsd2si rax, xmm0
+    cvtsi2sd xmm1, rax
+    ucomisd xmm1, xmm0
+    jae .ok
+    mov rax, 1
+    cvtsi2sd xmm2, rax
+    addsd xmm1, xmm2
+.ok:
+    movsd xmm0, xmm1
+.r:
+    ret
+
+nat_sin:
+    NUM0
+    sub rsp, 8
+    movsd [rsp], xmm0
+    fld qword [rsp]
+    fsin
+    fstp qword [rsp]
+    mov rax, [rsp]
+    add rsp, 8
+    ret
+nat_cos:
+    NUM0
+    sub rsp, 8
+    movsd [rsp], xmm0
+    fld qword [rsp]
+    fcos
+    fstp qword [rsp]
+    mov rax, [rsp]
+    add rsp, 8
+    ret
+nat_atan2:
+    push rbx
+    ARG rdi, 1
+    call to_number
+    mov rbx, rax
+    ARG rdi, 0
+    call to_number
+    sub rsp, 16
+    movsd [rsp], xmm0           ; y
+    mov [rsp + 8], rbx          ; x
+    fld qword [rsp]
+    fld qword [rsp + 8]
+    fpatan
+    fstp qword [rsp]
+    mov rax, [rsp]
+    add rsp, 16
+    pop rbx
+    ret
+nat_log:
+    NUM0
+    sub rsp, 8
+    movsd [rsp], xmm0
+    fldln2
+    fld qword [rsp]
+    fyl2x
+    fstp qword [rsp]
+    mov rax, [rsp]
+    add rsp, 8
+    ret
+nat_log2:
+    NUM0
+    sub rsp, 8
+    movsd [rsp], xmm0
+    fld1
+    fld qword [rsp]
+    fyl2x
+    fstp qword [rsp]
+    mov rax, [rsp]
+    add rsp, 8
+    ret
+nat_log10:
+    NUM0
+    sub rsp, 8
+    movsd [rsp], xmm0
+    fldlg2
+    fld qword [rsp]
+    fyl2x
+    fstp qword [rsp]
+    mov rax, [rsp]
+    add rsp, 8
+    ret
+nat_exp:
+    NUM0
+    movsd xmm1, xmm0
+    movsd xmm0, [rel e_d]
+    call pow_d
+    movq rax, xmm0
+    ret
+nat_pow:
+    push rbx
+    ARG rdi, 1
+    call to_number
+    mov rbx, rax
+    ARG rdi, 0
+    call to_number
+    movq xmm1, rbx
+    call pow_d
+    movq rax, xmm0
+    pop rbx
+    ret
+nat_random:
+    mov rax, [rnd_state]
+    test rax, rax
+    jnz .have
+    rdtsc
+    shl rdx, 32
+    or rax, rdx
+    or rax, 1
+.have:
+    imul rax, [rel rnd_mul]
+    add rax, [rel rnd_add]
+    mov [rnd_state], rax
+    shr rax, 11
+    cvtsi2sd xmm0, rax
+    mulsd xmm0, [rel inv2_53]
+    movq rax, xmm0
+    ret
+nat_now:
+    sub rsp, 16
+    mov edi, 0                  ; CLOCK_REALTIME
+    mov rsi, rsp
+    SYS 228
+    mov rax, [rsp]
+    imul rax, 1000
+    mov rcx, [rsp + 8]
+    mov rdx, rcx
+    mov rcx, 1000000
+    mov rax, [rsp + 8]
+    xor edx, edx
+    div rcx
+    mov rcx, rax
+    mov rax, [rsp]
+    imul rax, 1000
+    add rax, rcx
+    add rsp, 16
+    cvtsi2sd xmm0, rax
+    movq rax, xmm0
+    ret
+
+; ---- conversioni ----------------------------------------------------------------
+nat_String:
+    cmp rdx, 0
+    jne .a
+    mov rax, STR_TAG
+    or rax, [str_empty]
+    ret
+.a:
+    mov rdi, [rsi]
+    call to_string
+    mov rcx, STR_TAG
+    or rax, rcx
+    ret
+nat_Number:
+    cmp rdx, 0
+    jne .a
+    xor eax, eax
+    ret
+.a:
+    mov rdi, [rsi]
+    jmp to_number
+nat_Boolean:
+    cmp rdx, 0
+    je .f
+    mov rdi, [rsi]
+    call to_bool
+    test eax, eax
+    mov rax, V_FALSE
+    mov rcx, V_TRUE
+    cmovnz rax, rcx
+    ret
+.f:
+    mov rax, V_FALSE
+    ret
+nat_Object:
+    cmp rdx, 0
+    je .new
+    mov rax, [rsi]
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    je .r
+.new:
+    mov rdi, [proto_object]
+    call obj_new
+    mov rcx, OBJ_TAG
+    or rax, rcx
+.r:
+    ret
+nat_Function:
+    mov rdi, .m
+    call throw_type
+.m: db "Function() non e' supportato", 0
+nat_Array:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rsi
+    mov r12, rdx
+    xor edi, edi
+    call arr_new
+    mov r13, rax
+    cmp r12, 1
+    jne .list
+    mov rax, [rbx]
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFF9
+    jb .len
+.list:
+    xor ecx, ecx
+.l:
+    cmp rcx, r12
+    jae .d
+    push rcx
+    mov rdi, r13
+    mov rsi, [rbx + rcx*8]
+    call arr_push
+    pop rcx
+    inc rcx
+    jmp .l
+.len:
+    movq xmm0, rax
+    cvttsd2si r12, xmm0
+    xor ecx, ecx
+.f:
+    cmp rcx, r12
+    jae .d
+    push rcx
+    mov rdi, r13
+    mov rsi, V_UNDEF
+    call arr_push
+    pop rcx
+    inc rcx
+    jmp .f
+.d:
+    mov rax, OBJ_TAG
+    or rax, r13
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; errori: la funzione porta nel suo O_Y il prototipo
+nat_Error:
+    push rbx
+    push r12
+    mov rbx, rsi
+    mov r12, rdx
+    mov rdi, rcx
+    call fn_prototype
+    mov rdi, rax
+    call obj_new
+    mov dword [rax + O_CLASS], C_ERROR
+    push rax
+    test r12, r12
+    jz .done
+    mov rdi, [rbx]
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFF9
+    je .done
+    call to_string
+    mov rdx, STR_TAG
+    or rdx, rax
+    mov rdi, [rsp]
+    mov rsi, [k_message]
+    call obj_put
+.done:
+    pop rax
+    mov rcx, OBJ_TAG
+    or rax, rcx
+    pop r12
+    pop rbx
+    ret
+
+; ---- funzioni ----------------------------------------------------------------------
+nat_call:                       ; f.call(questo, ...)
+    mov rax, rdi                ; la funzione
+    mov rdi, rax
+    xor r9d, r9d
+    mov rax, V_UNDEF
+    test rdx, rdx
+    jz .go
+    mov rax, [rsi]
+    add rsi, 8
+    dec rdx
+.go:
+    mov rcx, rdx
+    mov rdx, rsi
+    mov rsi, rax
+    jmp call_function
+
+nat_apply:                      ; f.apply(questo, array)
+    push rbx
+    mov rbx, rdi
+    mov rax, V_UNDEF
+    xor r8d, r8d
+    xor r9d, r9d
+    cmp rdx, 0
+    je .go
+    mov rax, [rsi]
+    cmp rdx, 1
+    je .go
+    mov rcx, [rsi + 8]
+    mov rdi, rcx
+    shr rdi, 48
+    cmp edi, 0xFFFB
+    jne .go
+    mov rdi, PTR_MASK
+    and rcx, rdi
+    cmp dword [rcx + O_CLASS], C_ARRAY
+    jne .go
+    mov r8, [rcx + O_X]
+    mov r9d, [rcx + O_LENGTH]
+.go:
+    mov rdi, rbx
+    mov rsi, rax
+    mov rdx, r8
+    mov rcx, r9
+    pop rbx
+    jmp call_function
+
+nat_fname:                      ; __fname(f)
+    mov rax, [rsi]
+    mov rcx, PTR_MASK
+    and rax, rcx
+    mov ecx, [rax + O_CLASS]
+    cmp ecx, C_NATIVE
+    jne .js
+    mov rax, [rax + O_Y]
+    jmp .s
+.js:
+    mov rax, [rax + O_X]
+    mov rcx, [rax + JN_NAME]
+    mov rax, [rax + JN_C]
+    test rax, rax
+    jnz .s
+    mov rax, rcx
+    test rax, rax
+    jnz .s
+    mov rax, [str_empty]
+.s:
+    mov rcx, STR_TAG
+    or rax, rcx
+    ret
+
+; ---- array ----------------------------------------------------------------------------
+nat_push:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov rcx, PTR_MASK
+    and rbx, rcx
+    mov r12, rsi
+    mov r13, rdx
+    xor ecx, ecx
+.l:
+    cmp rcx, r13
+    jae .d
+    push rcx
+    mov rdi, rbx
+    mov rsi, [r12 + rcx*8]
+    call arr_push
+    pop rcx
+    inc rcx
+    jmp .l
+.d:
+    mov eax, [rbx + O_LENGTH]
+    cvtsi2sd xmm0, rax
+    movq rax, xmm0
+    pop r13
+    pop r12
+    pop rbx
+    ret
+nat_pop:
+    mov rax, PTR_MASK
+    and rdi, rax
+    mov eax, [rdi + O_LENGTH]
+    test eax, eax
+    jz .e
+    dec eax
+    mov [rdi + O_LENGTH], eax
+    mov rcx, [rdi + O_X]
+    mov rax, [rcx + rax*8]
+    ret
+.e:
+    mov rax, V_UNDEF
+    ret
+nat_isArray:
+    mov rax, [rsi]
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .no
+    mov rcx, PTR_MASK
+    and rax, rcx
+    cmp dword [rax + O_CLASS], C_ARRAY
+    jne .no
+    mov rax, V_TRUE
+    ret
+.no:
+    mov rax, V_FALSE
+    ret
+nat_classof:                    ; __classOf(v): classe dell'oggetto, -1 se non lo e'
+    mov rax, [rsi]
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .no
+    mov rcx, PTR_MASK
+    and rax, rcx
+    mov eax, [rax + O_CLASS]
+    cvtsi2sd xmm0, rax
+    movq rax, xmm0
+    ret
+.no:
+    mov rax, -1
+    cvtsi2sd xmm0, rax
+    movq rax, xmm0
+    ret
+
+; ---- oggetti ----------------------------------------------------------------------------
+nat_keys:
+    push rbx
+    mov rbx, [rsi]
+    xor edi, edi
+    call arr_new
+    push rax
+    mov rdi, rbx
+    mov rsi, rax
+    call collect_keys
+    pop rax
+    mov rcx, OBJ_TAG
+    or rax, rcx
+    pop rbx
+    ret
+nat_hasown:                     ; __hasOwn(o, k)
+    push rbx
+    push r12
+    mov rbx, [rsi]
+    mov rdi, [rsi + 8]
+    call key_from_value
+    mov r12, rax
+    mov rax, rbx
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .no
+    mov rcx, PTR_MASK
+    and rbx, rcx
+    mov rdi, rbx
+    mov rsi, r12
+    call obj_find
+    test rax, rax
+    jnz .yes
+    cmp dword [rbx + O_CLASS], C_ARRAY
+    jne .no
+    mov rdi, r12
+    call parse_index
+    cmp rax, -1
+    je .no
+    cmp eax, [rbx + O_LENGTH]
+    jb .yes
+.no:
+    mov rax, V_FALSE
+    jmp .r
+.yes:
+    mov rax, V_TRUE
+.r:
+    pop r12
+    pop rbx
+    ret
+nat_getproto:
+    mov rax, [rsi]
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .n
+    mov rcx, PTR_MASK
+    and rax, rcx
+    mov rax, [rax + O_PROTO]
+    test rax, rax
+    jz .n
+    mov rcx, OBJ_TAG
+    or rax, rcx
+    ret
+.n:
+    mov rax, V_NULL
+    ret
+nat_setproto:
+    mov rax, [rsi]
+    mov rdx, [rsi + 8]
+    mov rcx, PTR_MASK
+    and rax, rcx
+    mov rcx, rdx
+    shr rcx, 48
+    xor r8d, r8d
+    cmp ecx, 0xFFFB
+    jne .s
+    mov r8, PTR_MASK
+    and r8, rdx
+.s:
+    mov [rax + O_PROTO], r8
+    mov rax, V_UNDEF
+    ret
+nat_create:
+    mov rdx, [rsi]
+    mov rcx, rdx
+    shr rcx, 48
+    xor edi, edi
+    cmp ecx, 0xFFFB
+    jne .m
+    mov rdi, PTR_MASK
+    and rdi, rdx
+.m:
+    call obj_new
+    mov rcx, OBJ_TAG
+    or rax, rcx
+    ret
+
+; ---- stringhe (a byte) -----------------------------------------------------------------
+%macro STRARG 2                 ; STRARG registro, indice -> puntatore alla stringa
+    mov %1, [rsi + %2*8]
+    and %1, r10
+%endmacro
+
+nat_charcodeat:
+    mov r10, PTR_MASK
+    STRARG r8, 0
+    movq xmm0, [rsi + 8]
+    cvttsd2si rcx, xmm0
+    movzx eax, byte [r8 + JS_DATA + rcx]
+    cmp eax, 0xC0
+    jb .r
+    mov edx, [r8 + JS_LEN]
+    sub edx, ecx
+    lea r9, [r8 + JS_DATA + rcx]
+    cmp eax, 0xE0
+    jb .two
+    cmp eax, 0xF0
+    jb .three
+    and eax, 7
+    shl eax, 18
+    cmp edx, 4
+    jb .r
+    movzx edx, byte [r9 + 1]
+    and edx, 0x3F
+    shl edx, 12
+    or eax, edx
+    movzx edx, byte [r9 + 2]
+    and edx, 0x3F
+    shl edx, 6
+    or eax, edx
+    movzx edx, byte [r9 + 3]
+    and edx, 0x3F
+    or eax, edx
+    jmp .r
+.three:
+    and eax, 0xF
+    shl eax, 12
+    cmp edx, 3
+    jb .r
+    movzx edx, byte [r9 + 1]
+    and edx, 0x3F
+    shl edx, 6
+    or eax, edx
+    movzx edx, byte [r9 + 2]
+    and edx, 0x3F
+    or eax, edx
+    jmp .r
+.two:
+    and eax, 0x1F
+    shl eax, 6
+    cmp edx, 2
+    jb .r
+    movzx edx, byte [r9 + 1]
+    and edx, 0x3F
+    or eax, edx
+.r:
+    cvtsi2sd xmm0, eax
+    movq rax, xmm0
+    ret
+
+nat_fromcharcode:
+    sub rsp, 16
+    movq xmm0, [rsi]
+    cvttsd2si eax, xmm0
+    lea rdi, [rsp]
+    cmp eax, 0x80
+    jb .one
+    cmp eax, 0x800
+    jb .two
+    cmp eax, 0x10000
+    jb .three
+    mov ecx, eax
+    shr ecx, 18
+    or cl, 0xF0
+    mov [rdi], cl
+    mov ecx, eax
+    shr ecx, 12
+    and cl, 0x3F
+    or cl, 0x80
+    mov [rdi + 1], cl
+    mov ecx, eax
+    shr ecx, 6
+    and cl, 0x3F
+    or cl, 0x80
+    mov [rdi + 2], cl
+    and al, 0x3F
+    or al, 0x80
+    mov [rdi + 3], al
+    mov esi, 4
+    jmp .mk
+.three:
+    mov ecx, eax
+    shr ecx, 12
+    or cl, 0xE0
+    mov [rdi], cl
+    mov ecx, eax
+    shr ecx, 6
+    and cl, 0x3F
+    or cl, 0x80
+    mov [rdi + 1], cl
+    and al, 0x3F
+    or al, 0x80
+    mov [rdi + 2], al
+    mov esi, 3
+    jmp .mk
+.two:
+    mov ecx, eax
+    shr ecx, 6
+    or cl, 0xC0
+    mov [rdi], cl
+    and al, 0x3F
+    or al, 0x80
+    mov [rdi + 1], al
+    mov esi, 2
+    jmp .mk
+.one:
+    mov [rdi], al
+    mov esi, 1
+.mk:
+    call str_new
+    add rsp, 16
+    mov rcx, STR_TAG
+    or rax, rcx
+    ret
+
+nat_slice:                      ; __slice(s, da, a)
+    mov r10, PTR_MASK
+    STRARG r8, 0
+    movq xmm0, [rsi + 8]
+    cvttsd2si rax, xmm0
+    movq xmm0, [rsi + 16]
+    cvttsd2si rcx, xmm0
+    sub rcx, rax
+    lea rdi, [r8 + JS_DATA + rax]
+    mov rsi, rcx
+    call str_new
+    mov rcx, STR_TAG
+    or rax, rcx
+    ret
+
+nat_indexof:                    ; __indexOf(s, cerca, da)
+    mov r10, PTR_MASK
+    STRARG r8, 0
+    STRARG r9, 1
+    movq xmm0, [rsi + 16]
+    cvttsd2si rcx, xmm0         ; posizione di partenza
+    mov r10d, [r8 + JS_LEN]
+    mov r11d, [r9 + JS_LEN]
+    sub r10, r11                ; ultima posizione utile
+    js .no
+.l:
+    cmp rcx, r10
+    jg .no
+    xor edx, edx
+.c:
+    cmp edx, r11d
+    jae .yes
+    lea rax, [rcx + rdx]
+    mov al, [r8 + JS_DATA + rax]
+    cmp al, [r9 + JS_DATA + rdx]
+    jne .n
+    inc edx
+    jmp .c
+.n:
+    inc rcx
+    jmp .l
+.yes:
+    cvtsi2sd xmm0, rcx
+    movq rax, xmm0
+    ret
+.no:
+    mov rax, -1
+    cvtsi2sd xmm0, rax
+    movq rax, xmm0
+    ret
+
+%macro CASEMAP 3                ; CASEMAP nome, da, a
+%1:
+    push rbx
+    mov rdi, [rsi]
+    mov rax, PTR_MASK
+    and rdi, rax
+    mov rbx, rdi
+    lea rdi, [rbx + JS_DATA]
+    mov esi, [rbx + JS_LEN]
+    call str_new
+    mov rbx, rax
+    mov ecx, [rbx + JS_LEN]
+    lea rdx, [rbx + JS_DATA]
+%%l:
+    test ecx, ecx
+    jz %%d
+    mov al, [rdx]
+    cmp al, %2
+    jb %%n
+    cmp al, %3
+    ja %%n
+    xor al, 0x20
+    mov [rdx], al
+%%n:
+    inc rdx
+    dec ecx
+    jmp %%l
+%%d:
+    mov rax, STR_TAG
+    or rax, rbx
+    pop rbx
+    ret
+%endmacro
+    CASEMAP nat_upper, 'a', 'z'
+    CASEMAP nat_lower, 'A', 'Z'
+
+; numero -> testo con base (solo 10 qui; le altre nel prelude)
+nat_tostr:                      ; Object.prototype.toString: il testo di this
+    mov rdi, rdi
+    call to_string
+    mov rcx, STR_TAG
+    or rax, rcx
+    ret
+nat_numstr:
+    mov rdi, [rsi]
+    call to_string
+    mov rcx, STR_TAG
+    or rax, rcx
+    ret
+
+; ---- avvio: crea il mondo ------------------------------------------------------------
+js_lib_init:
+    push rbx
+    push r12
+    ; il mondo
+    lea rdi, [c_window]
+    mov rax, OBJ_TAG
+    or rax, [global_obj]
+    mov rsi, rax
+    call global_def
+    lea rdi, [c_globalThis]
+    mov rax, OBJ_TAG
+    or rax, [global_obj]
+    mov rsi, rax
+    call global_def
+    lea rdi, [c_NaN]
+    mov rsi, 0x7FF8000000000000
+    call global_def
+    lea rdi, [c_Infinity]
+    mov rsi, 0x7FF0000000000000
+    call global_def
+    lea rdi, [c_undefined]
+    mov rsi, V_UNDEF
+    call global_def
+    ; costruttori
+    mov rdi, [global_obj]
+    lea rsi, [c_Object]
+    lea rdx, [nat_Object]
+    mov rcx, [proto_object]
+    call def_ctor
+    mov rdi, [global_obj]
+    lea rsi, [c_Function]
+    lea rdx, [nat_Function]
+    mov rcx, [proto_function]
+    call def_ctor
+    mov rdi, [global_obj]
+    lea rsi, [c_Array]
+    lea rdx, [nat_Array]
+    mov rcx, [proto_array]
+    call def_ctor
+    mov rdi, [global_obj]
+    lea rsi, [c_String]
+    lea rdx, [nat_String]
+    mov rcx, [proto_string]
+    call def_ctor
+    mov rdi, [global_obj]
+    lea rsi, [c_Number]
+    lea rdx, [nat_Number]
+    mov rcx, [proto_number]
+    call def_ctor
+    mov rdi, [global_obj]
+    lea rsi, [c_Boolean]
+    lea rdx, [nat_Boolean]
+    mov rcx, [proto_boolean]
+    call def_ctor
+    ; Error e i suoi discendenti
+    mov rdi, [global_obj]
+    lea rsi, [c_Error]
+    lea rdx, [nat_Error]
+    mov rcx, [proto_error]
+    call def_ctor
+    ; i discendenti di Error: ognuno ha il suo prototipo, figlio di quello di Error
+    lea rdi, [c_TypeError]
+    call mk_error_type
+    lea rdi, [c_RangeError]
+    call mk_error_type
+    lea rdi, [c_ReferenceError]
+    call mk_error_type
+    lea rdi, [c_SyntaxError]
+    call mk_error_type
+    lea rdi, [c_EvalError]
+    call mk_error_type
+    ; nome sul prototipo di Error
+    lea rdi, [c_Error]
+    call str_from_c
+    mov rdx, STR_TAG
+    or rdx, rax
+    mov rdi, [proto_error]
+    mov rsi, [k_name]
+    call obj_put
+    ; Math
+    mov rdi, [proto_object]
+    call obj_new
+    mov rbx, rax
+    lea rdi, [c_Math]
+    mov rsi, OBJ_TAG
+    or rsi, rbx
+    call global_def
+    DEF rbx, "floor", nat_floor
+    DEF rbx, "ceil", nat_ceil
+    DEF rbx, "trunc", nat_trunc
+    DEF rbx, "sqrt", nat_sqrt
+    DEF rbx, "sin", nat_sin
+    DEF rbx, "cos", nat_cos
+    DEF rbx, "atan2", nat_atan2
+    DEF rbx, "log", nat_log
+    DEF rbx, "log2", nat_log2
+    DEF rbx, "log10", nat_log10
+    DEF rbx, "exp", nat_exp
+    DEF rbx, "pow", nat_pow
+    DEF rbx, "random", nat_random
+    lea rdi, [c_PI]
+    call intern_c
+    mov rsi, rax
+    mov rdi, rbx
+    mov rdx, [rel pi_d]
+    call obj_put
+    lea rdi, [c_E]
+    call intern_c
+    mov rsi, rax
+    mov rdi, rbx
+    mov rdx, [rel e_d]
+    call obj_put
+    ; funzioni di servizio per il prelude
+    DEF [global_obj], "__print", nat_print
+    DEF [global_obj], "__charCodeAt", nat_charcodeat
+    DEF [global_obj], "__fromCharCode", nat_fromcharcode
+    DEF [global_obj], "__slice", nat_slice
+    DEF [global_obj], "__indexOf", nat_indexof
+    DEF [global_obj], "__upper", nat_upper
+    DEF [global_obj], "__lower", nat_lower
+    DEF [global_obj], "__keys", nat_keys
+    DEF [global_obj], "__hasOwn", nat_hasown
+    DEF [global_obj], "__getProto", nat_getproto
+    DEF [global_obj], "__setProto", nat_setproto
+    DEF [global_obj], "__create", nat_create
+    DEF [global_obj], "__isArray", nat_isArray
+    DEF [global_obj], "__classOf", nat_classof
+    DEF [global_obj], "__fname", nat_fname
+    DEF [global_obj], "__now", nat_now
+    DEF [global_obj], "__str", nat_numstr
+    DEF [proto_function], "call", nat_call
+    DEF [proto_function], "apply", nat_apply
+    DEF [proto_object], "toString", nat_tostr
+    DEF [proto_array], "push", nat_push
+    DEF [proto_array], "pop", nat_pop
+    ; il prelude
+    lea rdi, [prelude]
+    mov esi, prelude_end - prelude
+    call js_run_script
+    pop r12
+    pop rbx
+    ret
+
+; mk_error_type: rdi = nome (C): costruttore + prototipo figlio di Error
+mk_error_type:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov rdi, [proto_error]
+    call obj_new
+    mov r12, rax
+    mov rdi, rbx
+    call str_from_c
+    mov rdx, STR_TAG
+    or rdx, rax
+    mov rdi, r12
+    mov rsi, [k_name]
+    call obj_put
+    mov rdi, [global_obj]
+    mov rsi, rbx
+    lea rdx, [nat_Error]
+    mov rcx, r12
+    call def_ctor
+    pop r12
+    pop rbx
+    ret

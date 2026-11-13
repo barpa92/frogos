@@ -1,0 +1,2083 @@
+; =============================================================================
+;  Girino - jsparse.asm: dal testo all'albero del programma
+;  Discesa ricorsiva; le espressioni binarie con la tabella delle precedenze.
+;  Ci sono: var/let/const (anche [a, b] e {a, b}), funzioni, frecce, if, for,
+;  for-in/of, while, do, switch, try/catch/finally, throw, template, oggetti e
+;  array letterali (spread e scorciatoie), ?. e ??. Non ci sono classi,
+;  espressioni regolari, generatori, async.
+; =============================================================================
+bits 64
+%include "g.inc"
+%include "js.inc"
+
+extern palloc, str_new, intern_c, intern_bytes, str_escape
+extern next_token, lex_set, throw_syntax
+extern lx_pos, lx_end, tok_type, tok_nl, tok_val, tok_len, lx_line
+
+%assign kwi 0
+%macro KW 1
+KW_%1 equ kwi * 8
+%assign kwi kwi + 1
+%endmacro
+KW var
+KW let
+KW const
+KW function
+KW if
+KW else
+KW for
+KW while
+KW do
+KW return
+KW break
+KW continue
+KW throw
+KW try
+KW catch
+KW finally
+KW switch
+KW case
+KW default
+KW new
+KW typeof
+KW delete
+KW void
+KW in
+KW of
+KW instanceof
+KW true
+KW false
+KW null
+KW undefined
+KW this
+KW class
+KW arguments
+KW_COUNT equ kwi
+
+section .rodata
+kwnames:
+    db "var", 0, "let", 0, "const", 0, "function", 0, "if", 0, "else", 0, "for", 0, "while", 0
+    db "do", 0, "return", 0, "break", 0, "continue", 0, "throw", 0, "try", 0, "catch", 0
+    db "finally", 0, "switch", 0, "case", 0, "default", 0, "new", 0, "typeof", 0, "delete", 0
+    db "void", 0, "in", 0, "of", 0, "instanceof", 0, "true", 0, "false", 0, "null", 0
+    db "undefined", 0, "this", 0, "class", 0, "arguments", 0
+m_unexpected: db "token inatteso", 0
+m_expected:  db "manca un simbolo atteso", 0
+m_semi:      db "manca il punto e virgola", 0
+m_ident:     db "serve un nome", 0
+m_target:    db "bersaglio dell'assegnamento non valido", 0
+m_class:     db "le classi non sono supportate", 0
+m_args:      db "argomento non valido", 0
+
+section .bss
+kw:             resq KW_COUNT
+var_list:       resq 1
+decl_count:     resq 1
+func_count:     resq 1
+uses_args:      resq 1
+
+section .text
+global js_parse_init, js_parse_program, kw
+
+js_parse_init:
+    push rbx
+    lea rbx, [kwnames]
+    xor r8d, r8d
+.l:
+    cmp r8d, KW_COUNT
+    jae .d
+    mov rdi, rbx
+    push r8
+    call intern_c
+    pop r8
+    mov [kw + r8*8], rax
+.s:
+    cmp byte [rbx], 0
+    je .e
+    inc rbx
+    jmp .s
+.e:
+    inc rbx
+    inc r8d
+    jmp .l
+.d:
+    pop rbx
+    ret
+
+; --- attrezzi --------------------------------------------------------------------------
+node_new:                       ; edi = tipo -> rax
+    push rdi
+    mov edi, JN_SIZEOF
+    call palloc
+    pop rdi
+    mov [rax], edi
+    mov rcx, [lx_line]
+    mov [rax + JN_LINE], ecx
+    ret
+
+; macro: salta a LBL se il token non e' la punteggiatura C
+%macro IFNP 2
+    cmp dword [tok_type], TK_PUNCT
+    jne %2
+    cmp qword [tok_val], %1
+    jne %2
+%endmacro
+%macro IFNKW 2
+    cmp dword [tok_type], TK_IDENT
+    jne %2
+    mov rax, [tok_val]
+    cmp rax, [kw + %1]
+    jne %2
+%endmacro
+
+expect:                         ; edi = codice
+    cmp dword [tok_type], TK_PUNCT
+    jne .bad
+    movsxd rax, edi
+    cmp [tok_val], rax
+    jne .bad
+    jmp next_token
+.bad:
+    lea rdi, [m_expected]
+    jmp throw_syntax
+
+consume_semi:
+    IFNP ';', .no
+    jmp next_token
+.no:
+    IFNP '}', .a
+    ret
+.a:
+    cmp dword [tok_type], TK_EOF
+    je .ok
+    cmp dword [tok_nl], 0
+    jne .ok
+    lea rdi, [m_semi]
+    jmp throw_syntax
+.ok:
+    ret
+
+; ============================================================================
+;  Programma e istruzioni
+; ============================================================================
+; js_parse_program: rdi = testo, rsi = byte -> rax = nodo S_BLOCK con le istruzioni (a)
+; e le variabili dichiarate con var (d)
+js_parse_program:
+    push rbx
+    push r12
+    mov qword [var_list], 0
+    mov qword [decl_count], 0
+    mov qword [func_count], 0
+    call lex_set
+    mov edi, S_BLOCK
+    call node_new
+    mov rbx, rax
+    mov esi, TK_EOF
+    call parse_list
+    mov [rbx + JN_A], rax
+    mov rax, [var_list]
+    mov [rbx + JN_D], rax
+    mov rax, rbx
+    pop r12
+    pop rbx
+    ret
+
+; parse_list: esi = TK_EOF o 0 (fino a '}') -> rax = primo nodo
+parse_list:
+    push rbx
+    push r12
+    push r13
+    xor r12d, r12d
+    xor r13d, r13d
+    mov ebx, esi
+.l:
+    cmp dword [tok_type], TK_EOF
+    je .end
+    test ebx, ebx
+    jnz .st
+    IFNP '}', .st
+    jmp .end
+.st:
+    call parse_statement
+    test r12, r12
+    jnz .app
+    mov r12, rax
+    mov r13, rax
+    jmp .l
+.app:
+    mov [r13 + JN_NEXT], rax
+    mov r13, rax
+    jmp .l
+.end:
+    mov rax, r12
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+parse_block:                    ; '{' istruzioni '}' -> S_BLOCK
+    push rbx
+    push r12
+    mov r12, [decl_count]
+    mov edi, '{'
+    call expect
+    mov edi, S_BLOCK
+    call node_new
+    mov rbx, rax
+    xor esi, esi
+    call parse_list
+    mov [rbx + JN_A], rax
+    mov edi, '}'
+    call expect
+    cmp [decl_count], r12
+    je .r
+    or dword [rbx + JN_FLAGS], JF_SCOPE
+.r:
+    mov rax, rbx
+    pop r12
+    pop rbx
+    ret
+
+parse_statement:
+    IFNP '{', .n1
+    jmp parse_block
+.n1:
+    IFNP ';', .n2
+    call next_token
+    mov edi, S_EMPTY
+    jmp node_new
+.n2:
+    cmp dword [tok_type], TK_IDENT
+    jne parse_expr_stmt
+    mov rax, [tok_val]
+    cmp rax, [kw + KW_var]
+    je .var
+    cmp rax, [kw + KW_let]
+    je .let
+    cmp rax, [kw + KW_const]
+    je .const
+    cmp rax, [kw + KW_function]
+    je .func
+    cmp rax, [kw + KW_if]
+    je parse_if
+    cmp rax, [kw + KW_for]
+    je parse_for
+    cmp rax, [kw + KW_while]
+    je parse_while
+    cmp rax, [kw + KW_do]
+    je parse_do
+    cmp rax, [kw + KW_return]
+    je parse_return
+    cmp rax, [kw + KW_break]
+    je .break
+    cmp rax, [kw + KW_continue]
+    je .continue
+    cmp rax, [kw + KW_throw]
+    je parse_throw
+    cmp rax, [kw + KW_try]
+    je parse_try
+    cmp rax, [kw + KW_switch]
+    je parse_switch
+    cmp rax, [kw + KW_class]
+    je .class
+    jmp parse_expr_stmt
+.var:
+    xor edi, edi
+    jmp parse_var_stmt
+.let:
+    mov edi, 1
+    jmp parse_var_stmt
+.const:
+    mov edi, 2
+    jmp parse_var_stmt
+.func:
+    push rbx
+    mov edi, S_FUNC
+    call node_new
+    mov rbx, rax
+    mov edi, 1
+    call parse_function
+    mov [rbx + JN_A], rax
+    inc qword [decl_count]
+    mov rax, rbx
+    pop rbx
+    ret
+.break:
+    mov edi, S_BREAK
+    jmp .jump
+.continue:
+    mov edi, S_CONTINUE
+.jump:
+    push rdi
+    call next_token
+    cmp dword [tok_type], TK_IDENT      ; etichette: ignorate
+    jne .j1
+    cmp dword [tok_nl], 0
+    jne .j1
+    call next_token
+.j1:
+    call consume_semi
+    pop rdi
+    jmp node_new
+.class:
+    lea rdi, [m_class]
+    jmp throw_syntax
+
+parse_expr_stmt:
+    push rbx
+    mov edi, S_EXPR
+    call node_new
+    mov rbx, rax
+    call parse_expression
+    mov [rbx + JN_A], rax
+    call consume_semi
+    mov rax, rbx
+    pop rbx
+    ret
+
+; parse_var_stmt: edi = 0 var, 1 let, 2 const
+parse_var_stmt:
+    push rbx
+    push r12
+    mov r12d, edi
+    call next_token
+    mov edi, S_VAR
+    call node_new
+    mov rbx, rax
+    mov [rbx + JN_OP], r12d
+    mov edi, r12d
+    call parse_var_list
+    mov [rbx + JN_A], rax
+    call consume_semi
+    test r12d, r12d
+    jz .r
+    inc qword [decl_count]
+.r:
+    mov rax, rbx
+    pop r12
+    pop rbx
+    ret
+
+; parse_var_list: edi = tipo -> rax = lista di S_DECL
+parse_var_list:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r14d, edi
+    xor r12d, r12d
+    xor r13d, r13d
+.l:
+    mov edi, S_DECL
+    call node_new
+    mov rbx, rax
+    IFNP '[', .a
+    jmp .pat
+.a:
+    IFNP '{', .id
+.pat:
+    call parse_primary          ; il "bersaglio" e' un letterale: [a, b] o {a, b}
+    mov [rbx + JN_A], rax
+    jmp .init
+.id:
+    cmp dword [tok_type], TK_IDENT
+    jne .noident
+    mov edi, E_IDENT
+    call node_new
+    mov rcx, [tok_val]
+    mov [rax + JN_A], rcx
+    mov [rbx + JN_A], rax
+    test r14d, r14d
+    jnz .nv
+    mov rdi, rax
+    call add_var
+.nv:
+    call next_token
+.init:
+    IFNP '=', .noinit
+    call next_token
+    call parse_assign
+    mov [rbx + JN_B], rax
+    cmp dword [rax], E_FUNC
+    jne .noinit
+    cmp qword [rax + JN_NAME], 0
+    jne .noinit
+    mov rcx, [rbx + JN_A]
+    cmp dword [rcx], E_IDENT
+    jne .noinit
+    mov rcx, [rcx + JN_A]
+    mov [rax + JN_NAME], rcx
+.noinit:
+    test r12, r12
+    jnz .app
+    mov r12, rbx
+    mov r13, rbx
+    jmp .more
+.app:
+    mov [r13 + JN_NEXT], rbx
+    mov r13, rbx
+.more:
+    IFNP ',', .done
+    call next_token
+    jmp .l
+.done:
+    mov rax, r12
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.noident:
+    lea rdi, [m_ident]
+    jmp throw_syntax
+
+; add_var: rdi = nodo E_IDENT -> lo aggiunge alle variabili var della funzione
+add_var:
+    push rbx
+    mov rbx, rdi
+    mov edi, E_IDENT
+    call node_new
+    mov rcx, [rbx + JN_A]
+    mov [rax + JN_A], rcx
+    mov rcx, [var_list]
+    mov [rax + JN_NEXT], rcx
+    mov [var_list], rax
+    pop rbx
+    ret
+
+parse_if:
+    push rbx
+    call next_token
+    mov edi, S_IF
+    call node_new
+    mov rbx, rax
+    mov edi, '('
+    call expect
+    call parse_expression
+    mov [rbx + JN_A], rax
+    mov edi, ')'
+    call expect
+    call parse_statement
+    mov [rbx + JN_B], rax
+    IFNKW KW_else, .r
+    call next_token
+    call parse_statement
+    mov [rbx + JN_C], rax
+.r:
+    mov rax, rbx
+    pop rbx
+    ret
+
+parse_while:
+    push rbx
+    call next_token
+    mov edi, S_WHILE
+    call node_new
+    mov rbx, rax
+    mov edi, '('
+    call expect
+    call parse_expression
+    mov [rbx + JN_A], rax
+    mov edi, ')'
+    call expect
+    call parse_statement
+    mov [rbx + JN_B], rax
+    mov rax, rbx
+    pop rbx
+    ret
+
+parse_do:
+    push rbx
+    call next_token
+    mov edi, S_DOWHILE
+    call node_new
+    mov rbx, rax
+    call parse_statement
+    mov [rbx + JN_B], rax
+    IFNKW KW_while, .bad
+    call next_token
+    mov edi, '('
+    call expect
+    call parse_expression
+    mov [rbx + JN_A], rax
+    mov edi, ')'
+    call expect
+    IFNP ';', .r
+    call next_token
+.r:
+    mov rax, rbx
+    pop rbx
+    ret
+.bad:
+    lea rdi, [m_expected]
+    jmp throw_syntax
+
+parse_return:
+    push rbx
+    call next_token
+    mov edi, S_RETURN
+    call node_new
+    mov rbx, rax
+    cmp dword [tok_nl], 0
+    jne .none
+    IFNP ';', .a
+    jmp .none
+.a:
+    IFNP '}', .b
+    jmp .none
+.b:
+    cmp dword [tok_type], TK_EOF
+    je .none
+    call parse_expression
+    mov [rbx + JN_A], rax
+.none:
+    call consume_semi
+    mov rax, rbx
+    pop rbx
+    ret
+
+parse_throw:
+    push rbx
+    call next_token
+    mov edi, S_THROW
+    call node_new
+    mov rbx, rax
+    call parse_expression
+    mov [rbx + JN_A], rax
+    call consume_semi
+    mov rax, rbx
+    pop rbx
+    ret
+
+parse_try:
+    push rbx
+    call next_token
+    mov edi, S_TRY
+    call node_new
+    mov rbx, rax
+    call parse_block
+    mov [rbx + JN_A], rax
+    IFNKW KW_catch, .fin
+    call next_token
+    IFNP '(', .nocatchvar
+    call next_token
+    cmp dword [tok_type], TK_IDENT
+    jne .bad
+    mov edi, E_IDENT
+    call node_new
+    mov rcx, [tok_val]
+    mov [rax + JN_A], rcx
+    mov [rbx + JN_B], rax
+    call next_token
+    mov edi, ')'
+    call expect
+.nocatchvar:
+    call parse_block
+    mov [rbx + JN_C], rax
+.fin:
+    IFNKW KW_finally, .r
+    call next_token
+    call parse_block
+    mov [rbx + JN_D], rax
+.r:
+    mov rax, rbx
+    pop rbx
+    ret
+.bad:
+    lea rdi, [m_ident]
+    jmp throw_syntax
+
+parse_switch:
+    push rbx
+    push r12
+    push r13
+    call next_token
+    mov edi, S_SWITCH
+    call node_new
+    mov rbx, rax
+    mov edi, '('
+    call expect
+    call parse_expression
+    mov [rbx + JN_A], rax
+    mov edi, ')'
+    call expect
+    mov edi, '{'
+    call expect
+    xor r12d, r12d
+    xor r13d, r13d
+.case:
+    IFNP '}', .c1
+    jmp .end
+.c1:
+    mov edi, S_CASE
+    call node_new
+    push rax
+    IFNKW KW_case, .def
+    call next_token
+    call parse_expression
+    mov rcx, rax
+    pop rax
+    push rax
+    mov [rax + JN_A], rcx
+    jmp .colon
+.def:
+    IFNKW KW_default, .bad
+    call next_token
+.colon:
+    mov edi, ':'
+    call expect
+    ; istruzioni fino al prossimo case/default/'}'
+    xor r8d, r8d
+    push r8
+    xor r9d, r9d
+    push r9
+.st:
+    IFNP '}', .s1
+    jmp .stend
+.s1:
+    cmp dword [tok_type], TK_IDENT
+    jne .s2
+    mov rax, [tok_val]
+    cmp rax, [kw + KW_case]
+    je .stend
+    cmp rax, [kw + KW_default]
+    je .stend
+.s2:
+    cmp dword [tok_type], TK_EOF
+    je .stend
+    call parse_statement
+    mov r9, [rsp]
+    test r9, r9
+    jnz .sapp
+    mov [rsp + 8], rax
+    mov [rsp], rax
+    jmp .st
+.sapp:
+    mov [r9 + JN_NEXT], rax
+    mov [rsp], rax
+    jmp .st
+.stend:
+    pop r9
+    pop r8                      ; r8 = primo statement
+    pop rax                     ; il nodo S_CASE
+    mov [rax + JN_B], r8
+    test r12, r12
+    jnz .capp
+    mov r12, rax
+    mov r13, rax
+    jmp .case
+.capp:
+    mov [r13 + JN_NEXT], rax
+    mov r13, rax
+    jmp .case
+.end:
+    call next_token
+    mov [rbx + JN_B], r12
+    mov rax, rbx
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.bad:
+    lea rdi, [m_expected]
+    jmp throw_syntax
+
+parse_for:
+    push rbx
+    push r12
+    push r13
+    push r14
+    sub rsp, 64                 ; [rsp] stato del lessico (48 byte), [rsp + 48] nome
+    mov r13, [func_count]
+    call next_token
+    mov edi, '('
+    call expect
+    mov rdi, rsp
+    call save_lex
+    mov r12d, -1                ; tipo di dichiarazione: -1 nessuna
+    cmp dword [tok_type], TK_IDENT
+    jne .head
+    mov rax, [tok_val]
+    cmp rax, [kw + KW_var]
+    jne .l1
+    xor r12d, r12d
+    jmp .kind
+.l1:
+    cmp rax, [kw + KW_let]
+    jne .l2
+    mov r12d, 1
+    jmp .kind
+.l2:
+    cmp rax, [kw + KW_const]
+    jne .head
+    mov r12d, 2
+.kind:
+    call next_token
+.head:                          ; for-in/of ha la forma  nome of|in ...
+    cmp dword [tok_type], TK_IDENT
+    jne .plain
+    mov rax, [tok_val]
+    mov [rsp + 48], rax
+    call next_token
+    IFNKW KW_of, .tryin
+    mov r14d, 1
+    jmp .forin
+.tryin:
+    IFNKW KW_in, .plain
+    xor r14d, r14d
+.forin:
+    mov edi, S_FORIN
+    call node_new
+    mov rbx, rax
+    mov [rbx + JN_OP], r14d
+    mov edi, E_IDENT
+    call node_new
+    mov rcx, [rsp + 48]
+    mov [rax + JN_A], rcx
+    mov r8, rax                 ; bersaglio
+    cmp r12d, -1
+    je .settarget
+    mov edi, S_VAR
+    call node_new
+    mov [rax + JN_OP], r12d
+    mov r9, rax
+    mov edi, S_DECL
+    call node_new
+    mov [rax + JN_A], r8
+    mov [r9 + JN_A], rax
+    test r12d, r12d
+    jnz .vt
+    mov rdi, r8
+    push r9
+    call add_var
+    pop r9
+.vt:
+    mov r8, r9
+.settarget:
+    mov [rbx + JN_A], r8
+    call next_token             ; oltre of / in
+    call parse_assign
+    mov [rbx + JN_B], rax
+    mov edi, ')'
+    call expect
+    call parse_statement
+    mov [rbx + JN_C], rax
+    cmp r12d, 1
+    jl .fcl
+    or dword [rbx + JN_FLAGS], JF_LET
+.fcl:
+    cmp [func_count], r13
+    je .fr
+    or dword [rbx + JN_FLAGS], JF_CLOSURE
+.fr:
+    mov rax, rbx
+    jmp .ret
+.plain:
+    mov rdi, rsp
+    call restore_lex
+    mov edi, S_FOR
+    call node_new
+    mov rbx, rax
+    cmp r12d, -1
+    jne .decl
+    IFNP ';', .expr
+    jmp .semi1
+.expr:
+    call parse_expression
+    mov r8, rax
+    mov edi, S_EXPR
+    call node_new
+    mov [rax + JN_A], r8
+    mov [rbx + JN_A], rax
+    jmp .semi1
+.decl:
+    call next_token             ; oltre var/let/const
+    mov edi, S_VAR
+    call node_new
+    mov [rax + JN_OP], r12d
+    push rax
+    mov edi, r12d
+    call parse_var_list
+    pop rcx
+    mov [rcx + JN_A], rax
+    mov [rbx + JN_A], rcx
+    test r12d, r12d
+    jz .semi1
+    or dword [rbx + JN_FLAGS], JF_LET
+.semi1:
+    mov edi, ';'
+    call expect
+    IFNP ';', .test
+    jmp .semi2
+.test:
+    call parse_expression
+    mov [rbx + JN_B], rax
+.semi2:
+    mov edi, ';'
+    call expect
+    IFNP ')', .upd
+    jmp .rp
+.upd:
+    call parse_expression
+    mov [rbx + JN_C], rax
+.rp:
+    mov edi, ')'
+    call expect
+    call parse_statement
+    mov [rbx + JN_D], rax
+    cmp [func_count], r13
+    je .nc
+    or dword [rbx + JN_FLAGS], JF_CLOSURE
+.nc:
+    mov rax, rbx
+.ret:
+    add rsp, 64
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; save_lex/restore_lex: rdi = 48 byte di stato
+save_lex:
+    mov rax, [lx_pos]
+    mov [rdi], rax
+    mov eax, [tok_type]
+    mov [rdi + 8], eax
+    mov eax, [tok_nl]
+    mov [rdi + 12], eax
+    mov rax, [tok_val]
+    mov [rdi + 16], rax
+    mov rax, [tok_len]
+    mov [rdi + 24], rax
+    mov rax, [lx_line]
+    mov [rdi + 32], rax
+    mov rax, [lx_end]
+    mov [rdi + 40], rax
+    ret
+restore_lex:
+    mov rax, [rdi]
+    mov [lx_pos], rax
+    mov eax, [rdi + 8]
+    mov [tok_type], eax
+    mov eax, [rdi + 12]
+    mov [tok_nl], eax
+    mov rax, [rdi + 16]
+    mov [tok_val], rax
+    mov rax, [rdi + 24]
+    mov [tok_len], rax
+    mov rax, [rdi + 32]
+    mov [lx_line], rax
+    mov rax, [rdi + 40]
+    mov [lx_end], rax
+    ret
+
+; ============================================================================
+;  Funzioni
+; ============================================================================
+; parse_function: edi = 1 se e' una dichiarazione -> rax = nodo E_FUNC (il token e' "function")
+parse_function:
+    push rbx
+    call next_token
+    mov edi, E_FUNC
+    call node_new
+    mov rbx, rax
+    inc qword [func_count]
+    cmp dword [tok_type], TK_IDENT
+    jne .params
+    mov rcx, [tok_val]
+    mov [rbx + JN_C], rcx
+    call next_token
+.params:
+    call parse_params
+    call parse_func_body
+    mov rax, rbx
+    pop rbx
+    ret
+
+; parse_params: rbx = nodo funzione, il token e' '(' -> parametri in a
+parse_params:
+    push r12
+    push r13
+    mov edi, '('
+    call expect
+    xor r12d, r12d
+    xor r13d, r13d
+.l:
+    IFNP ')', .p
+    jmp .end
+.p:
+    IFNP P_ELLIPSIS, .id
+    call next_token
+    mov r13d, 1                 ; parametro "resto"
+.id:
+    cmp dword [tok_type], TK_IDENT
+    jne .bad
+    mov edi, E_IDENT
+    call node_new
+    mov rcx, [tok_val]
+    mov [rax + JN_A], rcx
+    mov [rax + JN_OP], r13d
+    push rax
+    call next_token
+    IFNP '=', .nodef
+    call next_token
+    call parse_assign
+    mov rcx, [rsp]
+    mov [rcx + JN_B], rax
+.nodef:
+    pop rax
+    test r12, r12
+    jnz .app
+    mov [rbx + JN_A], rax
+    mov r12, rax
+    jmp .more
+.app:
+    mov [r12 + JN_NEXT], rax
+    mov r12, rax
+.more:
+    IFNP ',', .end
+    call next_token
+    jmp .l
+.end:
+    mov edi, ')'
+    call expect
+    pop r13
+    pop r12
+    ret
+.bad:
+    lea rdi, [m_ident]
+    jmp throw_syntax
+
+; parse_func_body: rbx = nodo funzione, il token e' '{' -> istruzioni in b, var in d
+parse_func_body:
+    push r12
+    push r13
+    mov r12, [var_list]
+    mov r13, [uses_args]
+    mov qword [var_list], 0
+    mov qword [uses_args], 0
+    mov edi, '{'
+    call expect
+    xor esi, esi
+    call parse_list
+    mov [rbx + JN_B], rax
+    mov edi, '}'
+    call expect
+    mov rax, [var_list]
+    mov [rbx + JN_D], rax
+    cmp qword [uses_args], 0
+    je .na
+    or dword [rbx + JN_FLAGS], JF_ARGS
+.na:
+    mov [var_list], r12
+    mov [uses_args], r13
+    pop r13
+    pop r12
+    ret
+
+; parse_arrow: il token e' il nome del parametro o '(' -> rax = E_FUNC
+parse_arrow:
+    push rbx
+    push r12
+    push r13
+    mov edi, E_FUNC
+    call node_new
+    mov rbx, rax
+    inc qword [func_count]
+    or dword [rbx + JN_FLAGS], JF_ARROW
+    cmp dword [tok_type], TK_IDENT
+    jne .paren
+    mov edi, E_IDENT
+    call node_new
+    mov rcx, [tok_val]
+    mov [rax + JN_A], rcx
+    mov [rbx + JN_A], rax
+    call next_token
+    jmp .arrow
+.paren:
+    call parse_params
+.arrow:
+    mov edi, P_ARROW
+    call expect
+    IFNP '{', .expr
+    call parse_func_body
+    jmp .done
+.expr:                          ; corpo a espressione: return <espressione>
+    mov r12, [var_list]
+    mov r13, [uses_args]
+    mov qword [var_list], 0
+    call parse_assign
+    mov r8, rax
+    mov edi, S_RETURN
+    call node_new
+    mov [rax + JN_A], r8
+    mov [rbx + JN_B], rax
+    mov [var_list], r12
+    mov [uses_args], r13
+.done:
+    mov rax, rbx
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; is_arrow_ahead: il token e' un identificatore o '(' -> eax = 1 se segue una freccia
+is_arrow_ahead:
+    push rbx
+    sub rsp, 48
+    mov rdi, rsp
+    call save_lex
+    xor ebx, ebx
+    cmp dword [tok_type], TK_IDENT
+    jne .paren
+    call next_token
+    jmp .check
+.paren:
+    call next_token             ; oltre '('
+    mov ecx, 1
+.scan:
+    cmp dword [tok_type], TK_EOF
+    je .no
+    cmp dword [tok_type], TK_PUNCT
+    jne .adv
+    cmp qword [tok_val], '('
+    jne .c2
+    inc ecx
+    jmp .adv
+.c2:
+    cmp qword [tok_val], ')'
+    jne .adv
+    dec ecx
+    jz .close
+.adv:
+    push rcx
+    call next_token
+    pop rcx
+    jmp .scan
+.close:
+    call next_token
+.check:
+    cmp dword [tok_type], TK_PUNCT
+    jne .no
+    cmp qword [tok_val], P_ARROW
+    jne .no
+    mov ebx, 1
+.no:
+    mov rdi, rsp
+    call restore_lex
+    add rsp, 48
+    mov eax, ebx
+    pop rbx
+    ret
+
+; ============================================================================
+;  Espressioni
+; ============================================================================
+parse_expression:
+    push rbx
+    call parse_assign
+    mov rbx, rax
+.l:
+    IFNP ',', .done
+    call next_token
+    call parse_assign
+    mov r8, rax
+    push r8
+    mov edi, E_SEQ
+    call node_new
+    pop r8
+    mov [rax + JN_A], rbx
+    mov [rax + JN_B], r8
+    mov rbx, rax
+    jmp .l
+.done:
+    mov rax, rbx
+    pop rbx
+    ret
+
+parse_assign:
+    push rbx
+    push r12
+    cmp dword [tok_type], TK_IDENT
+    jne .p
+    mov rax, [tok_val]
+    cmp rax, [kw + KW_function]     ; le parole chiave non sono parametri
+    je .norm
+    cmp rax, [kw + KW_new]
+    je .norm
+    cmp rax, [kw + KW_typeof]
+    je .norm
+    call is_arrow_ahead
+    test eax, eax
+    jz .norm
+    call parse_arrow
+    jmp .out
+.p:
+    IFNP '(', .norm
+    call is_arrow_ahead
+    test eax, eax
+    jz .norm
+    call parse_arrow
+    jmp .out
+.norm:
+    call parse_conditional
+    mov rbx, rax
+    cmp dword [tok_type], TK_PUNCT
+    jne .ret
+    mov rax, [tok_val]
+    mov r12d, eax
+    cmp eax, '='
+    je .assign
+    cmp eax, P_ADDEQ
+    je .assign
+    cmp eax, P_SUBEQ
+    je .assign
+    cmp eax, P_MULEQ
+    je .assign
+    cmp eax, P_DIVEQ
+    je .assign
+    cmp eax, P_MODEQ
+    je .assign
+    cmp eax, P_ANDEQ
+    je .assign
+    cmp eax, P_OREQ
+    je .assign
+    cmp eax, P_XOREQ
+    je .assign
+    cmp eax, P_ANDANDEQ
+    je .assign
+    cmp eax, P_OROREQ
+    je .assign
+    cmp eax, P_NULLEQ
+    je .assign
+    jmp .ret
+.assign:
+    mov eax, [rbx]
+    cmp eax, E_IDENT
+    je .okt
+    cmp eax, E_MEMBER
+    je .okt
+    cmp eax, E_INDEX
+    je .okt
+    cmp eax, E_ARRAY
+    je .okt
+    cmp eax, E_OBJECT
+    je .okt
+    lea rdi, [m_target]
+    jmp throw_syntax
+.okt:
+    call next_token
+    call parse_assign
+    mov r8, rax
+    push r8
+    mov edi, E_ASSIGN
+    call node_new
+    pop r8
+    mov [rax + JN_OP], r12d
+    mov [rax + JN_A], rbx
+    mov [rax + JN_B], r8
+    mov rbx, rax
+.ret:
+    mov rax, rbx
+.out:
+    pop r12
+    pop rbx
+    ret
+
+parse_conditional:
+    push rbx
+    push r12
+    mov edi, 1
+    call parse_binary
+    mov rbx, rax
+    IFNP '?', .done
+    call next_token
+    call parse_assign
+    mov r12, rax
+    mov edi, ':'
+    call expect
+    call parse_assign
+    mov r8, rax
+    push r8
+    mov edi, E_COND
+    call node_new
+    pop r8
+    mov [rax + JN_A], rbx
+    mov [rax + JN_B], r12
+    mov [rax + JN_C], r8
+    mov rbx, rax
+.done:
+    mov rax, rbx
+    pop r12
+    pop rbx
+    ret
+
+; binop: il token attuale -> eax = precedenza (0 = non e' un operatore binario), edx = codice
+binop:
+    cmp dword [tok_type], TK_PUNCT
+    jne .kw
+    mov rdx, [tok_val]
+    mov eax, 1
+    cmp edx, P_NULLISH
+    je .r
+    mov eax, 2
+    cmp edx, P_OROR
+    je .r
+    mov eax, 3
+    cmp edx, P_ANDAND
+    je .r
+    mov eax, 4
+    cmp edx, '|'
+    je .r
+    mov eax, 5
+    cmp edx, '^'
+    je .r
+    mov eax, 6
+    cmp edx, '&'
+    je .r
+    mov eax, 7
+    cmp edx, P_EQ2
+    je .r
+    cmp edx, P_NE2
+    je .r
+    cmp edx, P_EQ3
+    je .r
+    cmp edx, P_NE3
+    je .r
+    mov eax, 8
+    cmp edx, '<'
+    je .r
+    cmp edx, '>'
+    je .r
+    cmp edx, P_LE
+    je .r
+    cmp edx, P_GE
+    je .r
+    mov eax, 9
+    cmp edx, P_SHL
+    je .r
+    cmp edx, P_SHR
+    je .r
+    cmp edx, P_USHR
+    je .r
+    mov eax, 10
+    cmp edx, '+'
+    je .r
+    cmp edx, '-'
+    je .r
+    mov eax, 11
+    cmp edx, '*'
+    je .r
+    cmp edx, '/'
+    je .r
+    cmp edx, '%'
+    je .r
+    mov eax, 12
+    cmp edx, P_POW
+    je .r
+    xor eax, eax
+.r:
+    ret
+.kw:
+    cmp dword [tok_type], TK_IDENT
+    jne .none
+    mov rcx, [tok_val]
+    cmp rcx, [kw + KW_in]
+    jne .k2
+    mov eax, 8
+    mov edx, OP_IN
+    ret
+.k2:
+    cmp rcx, [kw + KW_instanceof]
+    jne .none
+    mov eax, 8
+    mov edx, OP_INSTANCEOF
+    ret
+.none:
+    xor eax, eax
+    ret
+
+parse_binary:                   ; edi = precedenza minima
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12d, edi
+    call parse_unary
+    mov rbx, rax
+.l:
+    call binop
+    test eax, eax
+    jz .done
+    cmp eax, r12d
+    jb .done
+    mov r13d, eax
+    mov r14d, edx
+    call next_token
+    lea edi, [r13 + 1]
+    cmp r14d, P_POW
+    jne .rhs
+    mov edi, r13d               ; ** si associa a destra
+.rhs:
+    call parse_binary
+    push rax
+    mov edi, E_BINARY
+    cmp r14d, P_ANDAND
+    je .lg
+    cmp r14d, P_OROR
+    je .lg
+    cmp r14d, P_NULLISH
+    jne .mk
+.lg:
+    mov edi, E_LOGICAL
+.mk:
+    call node_new
+    pop r8
+    mov [rax + JN_OP], r14d
+    mov [rax + JN_A], rbx
+    mov [rax + JN_B], r8
+    mov rbx, rax
+    jmp .l
+.done:
+    mov rax, rbx
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+parse_unary:
+    push rbx
+    push r12
+    cmp dword [tok_type], TK_PUNCT
+    jne .kw
+    mov rax, [tok_val]
+    cmp eax, '!'
+    je .un
+    cmp eax, '-'
+    je .un
+    cmp eax, '+'
+    je .un
+    cmp eax, '~'
+    je .un
+    cmp eax, P_INC
+    je .upd
+    cmp eax, P_DEC
+    je .upd
+    jmp .post
+.un:
+    mov r12d, eax
+    call next_token
+    call parse_unary
+    mov r8, rax
+    push r8
+    mov edi, E_UNARY
+    call node_new
+    pop r8
+    mov [rax + JN_OP], r12d
+    mov [rax + JN_A], r8
+    jmp .out
+.upd:
+    mov r12d, eax
+    call next_token
+    call parse_unary
+    mov r8, rax
+    push r8
+    mov edi, E_UPDATE
+    call node_new
+    pop r8
+    mov [rax + JN_OP], r12d
+    mov [rax + JN_A], r8
+    jmp .out
+.kw:
+    cmp dword [tok_type], TK_IDENT
+    jne .post
+    mov rax, [tok_val]
+    cmp rax, [kw + KW_typeof]
+    jne .k1
+    mov r12d, E_TYPEOF
+    jmp .kwun
+.k1:
+    cmp rax, [kw + KW_delete]
+    jne .k2
+    mov r12d, E_DELETE
+    jmp .kwun
+.k2:
+    cmp rax, [kw + KW_void]
+    jne .post
+    mov r12d, E_UNARY
+.kwun:
+    call next_token
+    call parse_unary
+    mov r8, rax
+    push r8
+    mov edi, r12d
+    call node_new
+    pop r8
+    mov [rax + JN_A], r8
+    cmp r12d, E_UNARY
+    jne .out
+    mov dword [rax + JN_OP], 'v'
+    jmp .out
+.post:
+    call parse_call
+    mov rbx, rax
+    cmp dword [tok_nl], 0
+    jne .nopost
+    cmp dword [tok_type], TK_PUNCT
+    jne .nopost
+    mov rax, [tok_val]
+    cmp eax, P_INC
+    je .pp
+    cmp eax, P_DEC
+    jne .nopost
+.pp:
+    mov r12d, eax
+    call next_token
+    mov edi, E_UPDATE
+    call node_new
+    mov [rax + JN_OP], r12d
+    mov dword [rax + JN_FLAGS], 1       ; suffisso
+    mov [rax + JN_A], rbx
+    jmp .out
+.nopost:
+    mov rax, rbx
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; parse_args: il token e' '(' -> rax = lista (primo nodo, 0 se vuota)
+parse_args:
+    push rbx
+    push r12
+    mov edi, '('
+    call expect
+    xor ebx, ebx
+    xor r12d, r12d
+.l:
+    IFNP ')', .a
+    jmp .end
+.a:
+    IFNP P_ELLIPSIS, .e
+    call next_token
+    call parse_assign
+    mov r8, rax
+    push r8
+    mov edi, E_SPREAD
+    call node_new
+    pop r8
+    mov [rax + JN_A], r8
+    jmp .have
+.e:
+    call parse_assign
+.have:
+    test rbx, rbx
+    jnz .app
+    mov rbx, rax
+    mov r12, rax
+    jmp .more
+.app:
+    mov [r12 + JN_NEXT], rax
+    mov r12, rax
+.more:
+    IFNP ',', .end
+    call next_token
+    jmp .l
+.end:
+    mov edi, ')'
+    call expect
+    mov rax, rbx
+    pop r12
+    pop rbx
+    ret
+
+parse_call:
+    push rbx
+    push r12
+    IFNKW KW_new, .prim
+    call parse_new
+    jmp .have
+.prim:
+    call parse_primary
+.have:
+    mov rbx, rax
+.l:
+    cmp dword [tok_type], TK_PUNCT
+    jne .done
+    mov rax, [tok_val]
+    cmp eax, '.'
+    je .dot
+    cmp eax, P_QDOT
+    je .qdot
+    cmp eax, '['
+    je .idx
+    cmp eax, '('
+    je .call
+    jmp .done
+.dot:
+    xor r12d, r12d
+    jmp .name
+.qdot:
+    mov r12d, 1
+    call next_token
+    IFNP '(', .q1
+    jmp .callq
+.q1:
+    IFNP '[', .q2
+    jmp .idxq
+.q2:
+    jmp .name2
+.name:
+    call next_token
+.name2:
+    cmp dword [tok_type], TK_IDENT
+    jne .bad
+    mov edi, E_MEMBER
+    call node_new
+    mov [rax + JN_A], rbx
+    mov rcx, [tok_val]
+    mov [rax + JN_B], rcx
+    mov [rax + JN_FLAGS], r12d
+    mov rbx, rax
+    call next_token
+    jmp .l
+.idx:
+    xor r12d, r12d
+    jmp .idx1
+.idxq:
+    mov r12d, 1
+.idx1:
+    call next_token
+    call parse_expression
+    mov r8, rax
+    push r8
+    mov edi, ']'
+    call expect
+    mov edi, E_INDEX
+    call node_new
+    pop r8
+    mov [rax + JN_A], rbx
+    mov [rax + JN_B], r8
+    mov [rax + JN_FLAGS], r12d
+    mov rbx, rax
+    jmp .l
+.call:
+    xor r12d, r12d
+    jmp .call1
+.callq:
+    mov r12d, 1
+.call1:
+    call parse_args
+    mov r8, rax
+    push r8
+    mov edi, E_CALL
+    call node_new
+    pop r8
+    mov [rax + JN_A], rbx
+    mov [rax + JN_B], r8
+    mov [rax + JN_FLAGS], r12d
+    mov rbx, rax
+    jmp .l
+.done:
+    mov rax, rbx
+    pop r12
+    pop rbx
+    ret
+.bad:
+    lea rdi, [m_ident]
+    jmp throw_syntax
+
+parse_new:                      ; new X(args)
+    push rbx
+    push r12
+    call next_token
+    IFNKW KW_new, .p
+    call parse_new
+    jmp .have
+.p:
+    call parse_primary
+.have:
+    mov rbx, rax
+.l:                             ; solo membri: new a.b.C(...)
+    cmp dword [tok_type], TK_PUNCT
+    jne .args
+    mov rax, [tok_val]
+    cmp eax, '.'
+    jne .br
+    call next_token
+    cmp dword [tok_type], TK_IDENT
+    jne .bad
+    mov edi, E_MEMBER
+    call node_new
+    mov [rax + JN_A], rbx
+    mov rcx, [tok_val]
+    mov [rax + JN_B], rcx
+    mov rbx, rax
+    call next_token
+    jmp .l
+.br:
+    cmp eax, '['
+    jne .args
+    call next_token
+    call parse_expression
+    mov r8, rax
+    push r8
+    mov edi, ']'
+    call expect
+    mov edi, E_INDEX
+    call node_new
+    pop r8
+    mov [rax + JN_A], rbx
+    mov [rax + JN_B], r8
+    mov rbx, rax
+    jmp .l
+.args:
+    xor r12d, r12d
+    IFNP '(', .mk
+    call parse_args
+    mov r12, rax
+.mk:
+    mov edi, E_NEW
+    call node_new
+    mov [rax + JN_A], rbx
+    mov [rax + JN_B], r12
+    pop r12
+    pop rbx
+    ret
+.bad:
+    lea rdi, [m_ident]
+    jmp throw_syntax
+
+parse_primary:
+    push rbx
+    push r12
+    mov eax, [tok_type]
+    cmp eax, TK_NUM
+    je .num
+    cmp eax, TK_STR
+    je .str
+    cmp eax, TK_TEMPLATE
+    je .tmpl
+    cmp eax, TK_IDENT
+    je .ident
+    cmp eax, TK_PUNCT
+    jne .bad
+    mov rax, [tok_val]
+    cmp eax, '('
+    je .paren
+    cmp eax, '['
+    je .array
+    cmp eax, '{'
+    je .object
+.bad:
+    lea rdi, [m_unexpected]
+    jmp throw_syntax
+.num:
+    mov edi, E_NUM
+    call node_new
+    mov rcx, [tok_val]
+    mov [rax + JN_A], rcx
+    jmp .adv
+.str:
+    mov edi, E_STR
+    call node_new
+    mov rcx, [tok_val]
+    mov [rax + JN_A], rcx
+    jmp .adv
+.adv:
+    mov rbx, rax
+    call next_token
+    mov rax, rbx
+    jmp .out
+.paren:
+    call next_token
+    call parse_expression
+    mov rbx, rax
+    mov edi, ')'
+    call expect
+    mov rax, rbx
+    jmp .out
+.tmpl:
+    call parse_template
+    jmp .out
+.ident:
+    mov rax, [tok_val]
+    mov edi, E_TRUE
+    cmp rax, [kw + KW_true]
+    je .lit
+    mov edi, E_FALSE
+    cmp rax, [kw + KW_false]
+    je .lit
+    mov edi, E_NULL
+    cmp rax, [kw + KW_null]
+    je .lit
+    mov edi, E_UNDEF
+    cmp rax, [kw + KW_undefined]
+    je .lit
+    mov edi, E_THIS
+    cmp rax, [kw + KW_this]
+    je .lit
+    cmp rax, [kw + KW_function]
+    jne .id
+    xor edi, edi
+    call parse_function
+    jmp .out
+.id:
+    cmp rax, [kw + KW_class]
+    je .cls
+    cmp rax, [kw + KW_arguments]
+    jne .id2
+    mov qword [uses_args], 1
+.id2:
+    mov edi, E_IDENT
+    call node_new
+    mov rcx, [tok_val]
+    mov [rax + JN_A], rcx
+    jmp .adv
+.cls:
+    lea rdi, [m_class]
+    jmp throw_syntax
+.lit:
+    call node_new
+    jmp .adv
+; ---- [a, b, ...c] ----
+.array:
+    call next_token
+    mov edi, E_ARRAY
+    call node_new
+    mov rbx, rax
+    xor r12d, r12d
+.al:
+    IFNP ']', .a1
+    jmp .aend
+.a1:
+    IFNP ',', .a2
+    mov edi, E_UNDEF            ; buco: [1,,3]
+    call node_new
+    push rax
+    call next_token
+    pop rax
+    jmp .aapp
+.a2:
+    IFNP P_ELLIPSIS, .a3
+    call next_token
+    call parse_assign
+    mov r8, rax
+    push r8
+    mov edi, E_SPREAD
+    call node_new
+    pop r8
+    mov [rax + JN_A], r8
+    jmp .a4
+.a3:
+    call parse_assign
+.a4:
+    push rax
+    IFNP ',', .a5
+    call next_token
+.a5:
+    pop rax
+.aapp:
+    test r12, r12
+    jnz .a6
+    mov [rbx + JN_A], rax
+    mov r12, rax
+    jmp .al
+.a6:
+    mov [r12 + JN_NEXT], rax
+    mov r12, rax
+    jmp .al
+.aend:
+    mov edi, ']'
+    call expect
+    mov rax, rbx
+    jmp .out
+; ---- { chiave: valore, ... } ----
+.object:
+    call parse_object
+    jmp .out
+.out:
+    pop r12
+    pop rbx
+    ret
+
+parse_object:                   ; il token e' '{'
+    push rbx
+    push r12
+    push r13
+    call next_token
+    mov edi, E_OBJECT
+    call node_new
+    mov rbx, rax
+    xor r12d, r12d
+.l:
+    IFNP '}', .k
+    jmp .end
+.k:
+    mov edi, E_PROP
+    call node_new
+    mov r13, rax
+    IFNP P_ELLIPSIS, .key
+    call next_token             ; ...altro : si copiano le proprieta'
+    call parse_assign
+    mov [r13 + JN_B], rax
+    mov dword [r13 + JN_OP], 2
+    jmp .link
+.key:
+    mov eax, [tok_type]
+    cmp eax, TK_IDENT
+    je .kid
+    cmp eax, TK_STR
+    je .kstr
+    cmp eax, TK_NUM
+    je .knum
+    IFNP '[', .bad
+    call next_token             ; [espressione]: chiave calcolata
+    call parse_assign
+    mov [r13 + JN_A], rax
+    mov dword [r13 + JN_FLAGS], 1
+    mov edi, ']'
+    call expect
+    jmp .after
+.knum:
+    mov rdi, [tok_val]
+    call num_key
+    mov [r13 + JN_A], rax
+    call next_token
+    jmp .after
+.kstr:
+    mov rcx, [tok_val]
+    mov [r13 + JN_A], rcx
+    call next_token
+    jmp .after
+.kid:
+    mov rcx, [tok_val]
+    mov [r13 + JN_A], rcx
+    call next_token
+    IFNP ',', .kid2                 ; scorciatoia: { a, b }
+    jmp .short
+.kid2:
+    IFNP '}', .after
+.short:
+    mov edi, E_IDENT
+    call node_new
+    mov rcx, [r13 + JN_A]
+    mov [rax + JN_A], rcx
+    mov [r13 + JN_B], rax
+    jmp .link
+.after:
+    IFNP ':', .method
+    call next_token
+    call parse_assign
+    mov [r13 + JN_B], rax
+    jmp .link
+.method:                        ; metodo: nome(parametri) { ... }
+    IFNP '(', .bad
+    mov edi, E_FUNC
+    call node_new
+    push rbx
+    mov rbx, rax
+    inc qword [func_count]
+    call parse_params
+    call parse_func_body
+    mov rax, rbx
+    pop rbx
+    mov rcx, [r13 + JN_A]
+    test dword [r13 + JN_FLAGS], 1
+    jnz .nonm
+    mov [rax + JN_NAME], rcx
+.nonm:
+    mov [r13 + JN_B], rax
+.link:
+    test r12, r12
+    jnz .app
+    mov [rbx + JN_A], r13
+    mov r12, r13
+    jmp .more
+.app:
+    mov [r12 + JN_NEXT], r13
+    mov r12, r13
+.more:
+    IFNP ',', .end
+    call next_token
+    jmp .l
+.end:
+    mov edi, '}'
+    call expect
+    mov rax, rbx
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.bad:
+    lea rdi, [m_unexpected]
+    jmp throw_syntax
+
+; num_key: rdi = bit del numero -> rax = chiave (stringa unica con le sue cifre)
+num_key:
+    extern num_to_str
+    call num_to_str
+    mov rdi, rax
+    extern intern_str
+    jmp intern_str
+
+; parse_template: il token e' TK_TEMPLATE -> rax = nodo E_TEMPLATE
+parse_template:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 56
+    mov r12, [tok_val]
+    mov rax, [tok_len]
+    lea r13, [r12 + rax]
+    call next_token             ; oltre il modello: il lessico torna al token seguente
+    mov edi, E_TEMPLATE
+    call node_new
+    mov rbx, rax
+    xor r14d, r14d              ; coda della lista
+    mov rax, r13
+    sub rax, r12
+    lea rdi, [rax + 16]
+    call palloc
+    mov r15, rax                ; buffer del testo
+.seg:
+    mov rdi, r15
+.t:
+    cmp r12, r13
+    jae .textend
+    mov al, [r12]
+    cmp al, '$'
+    jne .nd
+    lea rcx, [r12 + 1]
+    cmp rcx, r13
+    jae .nd
+    cmp byte [rcx], '{'
+    je .textend
+.nd:
+    cmp al, '\'
+    jne .copy
+    inc r12
+    cmp r12, r13
+    jae .textend
+    mov al, [r12]
+    cmp al, 'n'
+    jne .e1
+    mov al, 10
+    jmp .copy
+.e1:
+    cmp al, 't'
+    jne .e2
+    mov al, 9
+    jmp .copy
+.e2:
+    cmp al, 'r'
+    jne .copy
+    mov al, 13
+.copy:
+    mov [rdi], al
+    inc rdi
+    inc r12
+    jmp .t
+.textend:
+    mov rsi, rdi
+    sub rsi, r15
+    jz .noText
+    mov rdi, r15
+    call str_new
+    push rax
+    mov edi, E_STR
+    call node_new
+    pop rcx
+    mov [rax + JN_A], rcx
+    call .append
+.noText:
+    cmp r12, r13
+    jae .done
+    add r12, 2                  ; oltre "${"
+    mov rcx, r12
+    mov edx, 1                  ; profondita'
+.f:
+    cmp rcx, r13
+    jae .unterm
+    mov al, [rcx]
+    cmp al, '{'
+    jne .f1
+    inc edx
+    jmp .fn
+.f1:
+    cmp al, '}'
+    jne .f2
+    dec edx
+    jz .found
+    jmp .fn
+.f2:
+    cmp al, '"'
+    je .fq
+    cmp al, "'"
+    jne .fn
+.fq:
+    mov r8b, al
+.fq1:
+    inc rcx
+    cmp rcx, r13
+    jae .unterm
+    mov al, [rcx]
+    cmp al, '\'
+    jne .fq2
+    inc rcx
+    jmp .fq1
+.fq2:
+    cmp al, r8b
+    jne .fq1
+.fn:
+    inc rcx
+    jmp .f
+.found:
+    mov [rsp + 48], rcx         ; la '}' di chiusura
+    mov rdi, rsp
+    call save_lex
+    mov rdi, r12
+    mov rsi, [rsp + 48]
+    sub rsi, r12
+    call lex_set
+    call parse_expression
+    push rax
+    cmp dword [tok_type], TK_EOF
+    je .eok
+    lea rdi, [m_unexpected]
+    jmp throw_syntax
+.eok:
+    mov rdi, rsp
+    add rdi, 8
+    call restore_lex
+    pop rax
+    call .append
+    mov r12, [rsp + 48]
+    inc r12
+    jmp .seg
+.unterm:
+    lea rdi, [m_expected]
+    jmp throw_syntax
+.done:
+    mov rax, rbx
+    add rsp, 56
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.append:                        ; rax = nodo da aggiungere alla lista di rbx
+    test r14, r14
+    jnz .ap2
+    mov [rbx + JN_A], rax
+    mov r14, rax
+    ret
+.ap2:
+    mov [r14 + JN_NEXT], rax
+    mov r14, rax
+    ret
