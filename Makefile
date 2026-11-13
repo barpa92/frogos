@@ -179,7 +179,11 @@ run-desktop: build/frog.bin $(INITRD) $(DESKTOP)
 test: all
 	python3 tools/test.py
 
+# crittografia e TLS di Girino (sul PC: servono nasm, python3-cryptography, openssl)
+test-crypto:
+	python3 girino/tests/crypto.py
+
 clean:
 	rm -rf build
 
-.PHONY: all run run-serial run-disk run-disk-serial rootdisk alpine run-alpine run-alpine-serial desktop run-desktop test clean
+.PHONY: test-crypto all run run-serial run-disk run-disk-serial rootdisk alpine run-alpine run-alpine-serial desktop run-desktop test clean

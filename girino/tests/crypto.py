@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Prove della crittografia e del TLS di Girino, sul PC (sono normali programmi Linux).
+Confronta SHA-256, HMAC, X25519, ChaCha20-Poly1305 con le librerie standard e fa un
+handshake TLS 1.3 vero contro 'openssl s_server'.   Uso: python3 girino/tests/crypto.py"""
+import hashlib, hmac, os, subprocess, sys, tempfile, time, socket
+from cryptography.hazmat.primitives.ciphers.aead import ChaCha20Poly1305
+from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+
+G = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+T = tempfile.mkdtemp()
+def build():
+    for f in ("sha256", "x25519", "chacha", "tls"):
+        subprocess.check_call(["nasm", "-f", "elf64", "-I", G, f"{G}/{f}.asm", "-o", f"{T}/{f}.o"])
+    for f in ("ctest", "tlstest"):
+        subprocess.check_call(["nasm", "-f", "elf64", f"{G}/tests/{f}.asm", "-o", f"{T}/{f}.o"])
+    objs = [f"{T}/{o}.o" for o in ("sha256", "x25519", "chacha", "tls")]
+    subprocess.check_call(["ld", "-o", f"{T}/ctest", f"{T}/ctest.o"] + objs[:3])
+    subprocess.check_call(["ld", "-o", f"{T}/tlstest", f"{T}/tlstest.o"] + objs)
+res = []
+def check(name, ok):
+    print(("  [OK] " if ok else "  [KO] ") + name); res.append(ok)
+def run(mode, data):
+    return subprocess.run([f"{T}/ctest", mode], input=data, capture_output=True)
+
+build()
+print("--- crittografia ---")
+check("SHA-256 (0..300 byte, anche a pezzi)", all(run("sha", d).stdout == hashlib.sha256(d).digest()
+      for d in (os.urandom(n) for n in range(0, 300, 7))) and
+      all(run("i", bytes([c]) + d).stdout == hashlib.sha256(d).digest() for c in (3, 64, 65) for d in (os.urandom(n) for n in (0, 55, 56, 64, 300))))
+ok = True
+for kl in (0, 1, 32, 64, 65, 200):
+    k, m = os.urandom(kl), os.urandom(77)
+    ok &= run("hmac", bytes([kl]) + k + m).stdout == hmac.new(k, m, "sha256").digest()
+check("HMAC-SHA256 (chiavi corte e lunghe)", ok)
+k = bytes.fromhex("a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4")
+u = bytes.fromhex("e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c")
+check("X25519: vettore RFC 7748", run("x", k + u).stdout.hex() == "c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552")
+ok = True
+for _ in range(50):
+    a, b = X25519PrivateKey.generate(), X25519PrivateKey.generate()
+    raw = lambda p: p.private_bytes_raw()
+    pub = b.public_key().public_bytes_raw()
+    ok &= run("x", raw(a) + pub).stdout == a.exchange(X25519PublicKey.from_public_bytes(pub))
+check("X25519: 50 scambi contro la libreria", ok)
+ok = True
+for n in (0, 1, 15, 16, 17, 63, 64, 65, 1000, 16385):
+    for al in (0, 5, 16, 17):
+        key, nc, aad, d = os.urandom(32), os.urandom(12), os.urandom(al), os.urandom(n)
+        ref = ChaCha20Poly1305(key).encrypt(nc, d, aad)
+        ok &= run("e", key + nc + bytes([al]) + aad + d).stdout == ref
+        p = run("d", key + nc + bytes([al]) + aad + ref)
+        ok &= p.returncode == 0 and p.stdout == d
+        if n:
+            bad = bytearray(ref); bad[n // 2] ^= 1
+            ok &= run("d", key + nc + bytes([al]) + aad + bytes(bad)).returncode != 0
+check("ChaCha20-Poly1305: cifra, decifra, manomissione", ok)
+
+print("--- TLS 1.3 contro openssl s_server ---")
+if subprocess.run(["which", "openssl"], capture_output=True).returncode:
+    print("  (openssl non c'e': salto)")
+else:
+    subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+                    "-keyout", f"{T}/k.pem", "-out", f"{T}/c.pem", "-days", "2", "-subj", "/CN=localhost"], capture_output=True)
+    www = f"{T}/www"; os.makedirs(www)
+    open(f"{www}/index.html", "w").write("ciao dal server TLS\n")
+    big = os.urandom(300000); open(f"{www}/grande.bin", "wb").write(big)
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()
+    srv = subprocess.Popen(["openssl", "s_server", "-accept", str(port), "-cert", f"{T}/c.pem", "-key", f"{T}/k.pem",
+                            "-ciphersuites", "TLS_CHACHA20_POLY1305_SHA256", "-tls1_3", "-WWW", "-quiet"],
+                           cwd=www, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    time.sleep(1)
+    try:
+        o = subprocess.run([f"{T}/tlstest", str(port), "/index.html"], capture_output=True)
+        check("handshake e pagina piccola", o.returncode == 0 and b"ciao dal server TLS" in o.stdout)
+        o = subprocess.run([f"{T}/tlstest", str(port), "/grande.bin"], capture_output=True)
+        body = o.stdout.split(b"\r\n\r\n", 1)[-1] if b"\r\n\r\n" in o.stdout else o.stdout.split(b"\n\n", 1)[-1]
+        check("300 KB in molti record, identici", body == big)
+    finally:
+        srv.kill()
+print(f"\nRISULTATO: {sum(res)}/{len(res)} test passati")
+sys.exit(0 if all(res) else 1)

@@ -262,8 +262,12 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
 - **DOM**: getElementById, querySelector(All) con selettori completi, createElement, appendChild,
   innerHTML, textContent, attributi, classList, style, eventi (bubbling, preventDefault),
   setTimeout/setInterval, location, history. Ogni modifica reimpagina la pagina.
-- **Rete**: HTTP/1.1 con DNS, redirect e chunked. HTTPS (TLS) non ancora.
+- **Rete**: HTTP/1.1 con DNS, redirect e chunked; **HTTPS** con TLS 1.3 scritto in assembly
+  (X25519 + ChaCha20-Poly1305, SHA-256/HMAC/HKDF: `sha256.asm`, `x25519.asm`, `chacha.asm`, `tls.asm`).
+  Le primitive sono confrontate con hashlib/cryptography e il TLS con `openssl s_server`
+  (`make test-crypto`). `girino --get URL` scarica una pagina e ne scrive il contenuto.
+  **Il certificato del server non e' ancora verificato**: la connessione e' cifrata ma non autenticata.
 
-Limiti: font monospazio, niente immagini, niente classi/regex/generatori/async/Map/Set,
+Limiti: niente verifica dei certificati, solo ChaCha20-Poly1305 (niente AES-GCM, quindi qualche server potrebbe rifiutare), font monospazio, niente immagini, niente classi/regex/generatori/async/Map/Set,
 niente GC (arena azzerata a ogni navigazione), niente eventi da tastiera nelle pagine.
 Pagina di prova: `girino /usr/share/girino/js.html`. Test: `python3 tools/test.py girino`.
