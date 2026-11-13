@@ -10,7 +10,7 @@ bits 64
 %include "g.inc"
 %include "js.inc"
 
-extern palloc, str_new, str_from_c, str_concat, intern_c, intern_str, intern_bytes
+extern gc_free_last, galloc, palloc, str_new, str_from_c, str_concat, intern_c, intern_str, intern_bytes
 extern def_accessor
 extern obj_new, arr_new, arr_push, obj_find, obj_get, obj_put, get_member, set_member
 extern get_index, set_index, to_string, to_number, to_bool, js_typeof, strict_eq, loose_eq
@@ -58,7 +58,7 @@ m_paren:    db ")", 0
 c_this:     db "this", 0
 
 section .text
-global scope_free, js_throw, throw_type, throw_type_key, throw_syntax, throw_ref, throw_range, throw_error_msg
+global js_stack_top, stack_saved, cur_gen, gen_reg, scope_free, js_throw, throw_type, throw_type_key, throw_syntax, throw_ref, throw_range, throw_error_msg
 global make_error, scope_new, scope_define, get_var, set_var, call_function, run_protected
 global eval, exec, exec_list, report_exception
 global to_str_hook_native, make_closure, lookup_this, iterate_to_array, has_property, to_int32
@@ -332,7 +332,7 @@ to_str_hook_native:             ; oggetti DOM e simili: nessun testo speciale
 scope_new:                      ; rdi = genitore -> rax  (le prime 6 variabili stanno dentro)
     push rdi
     mov edi, SC_SIZEOF + 96
-    call palloc
+    call galloc
     pop rdi
     mov [rax + SC_PARENT], rdi
     lea rcx, [rax + SC_SIZEOF]
@@ -343,18 +343,7 @@ scope_new:                      ; rdi = genitore -> rax  (le prime 6 variabili s
 ; scope_free: rdi = ambiente appena creato. Se dopo di lui non e' stato allocato nulla
 ; (niente chiusure, oggetti o stringhe che lo ricordino) la sua memoria torna disponibile.
 scope_free:
-    lea rax, [rdi + SC_SIZEOF + 96 + 8]
-    cmp rax, [page_ptr]
-    jne .r
-    mov rcx, rdi
-    mov [page_ptr], rcx
-    xor eax, eax
-    mov ecx, (SC_SIZEOF + 96 + 8) / 8
-    push rdi
-    rep stosq
-    pop rdi
-.r:
-    ret
+    jmp gc_free_last
 
 ; scope_define: rdi = ambiente, rsi = nome (| 1 se const), rdx = valore
 scope_define:
@@ -394,7 +383,7 @@ scope_define:
     push r8
     lea rdi, [r8*8]
     shl rdi, 1
-    call palloc
+    call galloc
     pop r8
     mov rdi, rax
     mov rsi, [rbx + SC_VARS]
@@ -938,6 +927,20 @@ script_thunk:
 
 ; js_page_init: prepara il mondo JavaScript di una pagina (dopo page_reset)
 js_page_init:
+.gs:
+    mov r8, [gen_reg]          ; pile di generatori rimaste dalla pagina precedente
+    test r8, r8
+    jz .gsd
+    mov rax, [r8 + G_REG]
+    mov [gen_reg], rax
+    mov rdi, [r8 + G_STACK]
+    test rdi, rdi
+    jz .gs
+    mov esi, GEN_STACK
+    SYS 11
+    jmp .gs
+.gsd:
+    mov qword [cur_gen], 0
     call js_val_init
     call js_parse_init
     xor edi, edi
@@ -1036,6 +1039,7 @@ drain_kw:   resq 1
 asyncrun_kw: resq 1
 regex_kw:   resq 1
 cur_gen:    resq 1
+gen_reg:    resq 1
 gen_proto:  resq 1
 gen_starting: resd 2
 gen_result: resq 1
@@ -3196,7 +3200,8 @@ G_CALLER_HT   equ 96
 G_DEPTH       equ 104
 G_CALLER_DEPTH equ 112
 G_PREV        equ 120
-G_SIZEOF      equ 128
+G_REG         equ 128
+G_SIZEOF      equ 144
 GEN_STACK     equ 256*1024
 
 ; coro_switch: rdi = dove salvare l'rsp attuale, rsi = nuovo rsp
@@ -3316,6 +3321,9 @@ gen_resume:
     xor r9d, r9d
     SYS 9
     mov [rbx + G_STACK], rax
+    mov rcx, [gen_reg]
+    mov [rbx + G_REG], rcx
+    mov [gen_reg], rbx
     lea rcx, [rax + GEN_STACK - 32]
     lea rdx, [rel gen_tramp]
     mov [rcx], rdx              ; "indirizzo di ritorno" della prima ripresa
@@ -3353,6 +3361,18 @@ gen_resume:
     mov esi, GEN_STACK
     SYS 11                      ; la pila non serve piu'
     mov qword [rbx + G_STACK], 0
+    lea rcx, [gen_reg]          ; fuori dall'elenco delle pile
+.unl:
+    mov rax, [rcx]
+    test rax, rax
+    jz .out
+    cmp rax, rbx
+    je .unf
+    lea rcx, [rax + G_REG]
+    jmp .unl
+.unf:
+    mov rax, [rbx + G_REG]
+    mov [rcx], rax
 .out:
     mov rdi, [rbx + G_XFER]
     cmp qword [rbx + G_OUTKIND], 2

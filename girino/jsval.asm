@@ -10,7 +10,7 @@ bits 64
 %include "js.inc"
 
 extern fn_prototype
-extern palloc, call_function, throw_type, throw_type_key, to_str_hook_native
+extern galloc, palloc, call_function, throw_type, throw_type_key, to_str_hook_native
 
 INTERN_BITS equ 16
 INTERN_SIZE equ 1 << INTERN_BITS
@@ -114,7 +114,7 @@ str_new:
     mov rbx, rdi
     mov r12, rsi
     lea rdi, [rsi + 9]
-    call palloc
+    call galloc
     mov [rax + JS_LEN], r12d
     lea rdi, [rax + JS_DATA]
     mov rsi, rbx
@@ -245,7 +245,7 @@ str_concat:                     ; rdi = a, rsi = b -> rax
     mov ecx, [rsi + JS_LEN]
     lea r13, [rax + rcx]
     lea rdi, [r13 + 9]
-    call palloc
+    call galloc
     mov [rax + JS_LEN], r13d
     lea rdi, [rax + JS_DATA]
     lea rsi, [rbx + JS_DATA]
@@ -319,7 +319,7 @@ make_str_val:                   ; rdi = stringa -> rax = valore
 obj_new:                        ; rdi = prototipo -> rax = oggetto
     push rdi
     mov edi, O_SIZEOF
-    call palloc
+    call galloc
     pop rdi
     mov [rax + O_PROTO], rdi
     ret
@@ -334,7 +334,7 @@ arr_new:                        ; edi = capacita' -> rax = array vuoto
     jz .r
     push rax
     lea rdi, [rbx*8]
-    call palloc
+    call galloc
     mov rcx, rax
     pop rax
     mov [rax + O_X], rcx
@@ -358,7 +358,7 @@ arr_push:                       ; rdi = array, rsi = valore
 .g:
     push r8
     lea rdi, [r8*8]
-    call palloc
+    call galloc
     pop r8
     mov rdi, rax
     mov rsi, [rbx + O_X]
@@ -451,7 +451,7 @@ obj_hbuild:
     jmp .c
 .cd:
     lea rdi, [r12*4 + 8]
-    call palloc
+    call galloc
     mov [rax], r12d
     mov [rbx + O_SCOPE], rax
     mov r8, rax
@@ -562,7 +562,7 @@ obj_put:                        ; rdi = oggetto, rsi = chiave, rdx = valore
     push r8
     lea rdi, [r8*8]
     shl rdi, 1
-    call palloc
+    call galloc
     pop r8
     mov rdi, rax
     mov rsi, [rbx + O_PROPS]

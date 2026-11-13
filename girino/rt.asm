@@ -11,8 +11,13 @@ bits 64
 ARENA_SIZE  equ 512 << 20       ; spazio di indirizzi, non memoria: le pagine arrivano all'uso
 PERM_SIZE   equ 16 << 20
 
+section .data
+global gc_data_start
+gc_data_start: dq 0
+
 section .bss
-global page_base, page_ptr
+global page_base, page_ptr, scr_base, scr_ptr, perm_base, perm_ptr
+perm_base:  resq 1
 page_base:  resq 1
 page_ptr:   resq 1
 perm_ptr:   resq 1
@@ -27,7 +32,9 @@ global salloc, scratch_reset
 global rt_init, palloc, perm_alloc, page_reset, out_str, out_cstr, out_num, out_char, out_flush
 global mem_eq, cstr_len, read_file, utf8_next, parse_uint, fatal, memcpy_, lower_buf, str_eq_c
 
+extern gc_init, gc_reset
 rt_init:
+    call gc_init
     xor edi, edi
     mov esi, ARENA_SIZE
     mov edx, 3                  ; PROT_READ | PROT_WRITE
@@ -45,6 +52,7 @@ rt_init:
     xor r9d, r9d
     SYS 9
     mov [perm_ptr], rax
+    mov [perm_base], rax
     xor edi, edi
     mov esi, ARENA_SIZE
     mov edx, 3
@@ -111,7 +119,7 @@ page_reset:
     mov rax, [page_base]
     mov [page_ptr], rax
 .ret:
-    ret
+    jmp gc_reset
 
 ; --- uscita su stdout, con un piccolo buffer ------------------------------------
 out_flush:

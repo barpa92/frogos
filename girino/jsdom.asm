@@ -10,7 +10,7 @@ bits 64
 %include "g.inc"
 %include "js.inc"
 
-extern palloc, str_new, str_from_c, str_concat, intern_c, obj_new, arr_new, arr_push, obj_put
+extern galloc, palloc, str_new, str_from_c, str_concat, intern_c, obj_new, arr_new, arr_push, obj_put
 extern obj_find, to_string, to_number, to_bool, key_from_value, call_function, js_call_safe
 extern js_run_script, global_obj, proto_object, str_empty, hook_get, hook_set, throw_type
 extern node_new, node_append, node_remove, get_attr, set_attr, tag_lookup, text_node_new, html_parse
@@ -907,7 +907,7 @@ g_text:                         ; textContent e simili
     call text_walk
     mov r12, rax
     lea rdi, [rax + 16]
-    call palloc
+    call galloc
     mov [rax + JS_LEN], r12d
     push rax
     lea rsi, [rax + JS_DATA]

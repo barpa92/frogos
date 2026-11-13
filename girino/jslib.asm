@@ -9,7 +9,7 @@ bits 64
 %include "g.inc"
 %include "js.inc"
 
-extern palloc, str_new, str_from_c, str_concat, intern_c, obj_new, arr_new, arr_push
+extern galloc, palloc, str_new, str_from_c, str_concat, intern_c, obj_new, arr_new, arr_push
 extern def_accessor, nat_gen_next, nat_gen_throw, nat_gen_return, nat_ret_this, gen_proto, sym_iterator
 extern obj_find, obj_put, obj_get, native_new, key_from_value, to_string, to_number, to_bool
 extern global_obj, proto_object, proto_function, proto_array, proto_string, proto_number
@@ -716,7 +716,7 @@ nat_join:                       ; __join(array, separatore) -> stringa, in un so
     and rbp, rax                ; separatore
     mov r12d, [rbx + O_LENGTH]
     lea rdi, [r12*8 + 8]
-    call palloc
+    call galloc
     mov r13, rax                ; vettore delle stringhe
     xor r14d, r14d              ; lunghezza totale
     xor r15d, r15d
@@ -757,7 +757,7 @@ nat_join:                       ; __join(array, separatore) -> stringa, in un so
     add r14, rax
 .nosep:
     lea rdi, [r14 + 9]
-    call palloc
+    call galloc
     mov [rax + JS_LEN], r14d
     lea rdi, [rax + JS_DATA]
     mov r14, rax

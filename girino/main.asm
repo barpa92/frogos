@@ -28,7 +28,9 @@ s_text:     db "#text ", 0
 section .text
 extern net_msg, fetch, cur_url, copy_cstr
 global _start
+extern os_stack_top
 _start:
+    mov [os_stack_top], rsp
     mov r12, [rsp]              ; argc
     lea r13, [rsp + 8]          ; argv
     call rt_init
