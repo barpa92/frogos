@@ -257,7 +257,12 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
 - **HTML**: parser tollerante, ~90 tag, attributi, entita'.
 - **CSS**: selettori (tag, id, classe, discendente, figlio...), colori, margini, bordi, display, larghezze.
   Media query (`@media`, `<link media>`, `<style media>`, `matchMedia`) valutate sull'area della pagina, tema chiaro,
-  puntatore fine, 1 dppx; `display:table` con celle senza riga. Non gestiti: `position`, `@supports`, `@import`.
+  puntatore fine, 1 dppx; `display:table` con celle senza riga. `position` absolute/fixed (fuori dal flusso,
+  disposti alla fine sopra il resto, rispetto all'antenato posizionato o alla finestra), relative e sticky
+  (spostati, nel flusso), top/right/bottom/left/inset; testo nascosto ai soli occhi (1px, clip, clip-path,
+  absolute con opacity: 0) non disegnato. Pseudo-classi: :not(a, b), :first/last/only-child, :empty,
+  :checked, :disabled, :enabled; :hover/:focus/:active... non valgono mai (nessuna interazione al caricamento).
+  Non gestiti: z-index, overflow (ritaglio), float, @supports, @import; fixed non resta fermo scorrendo.
 - **JavaScript**: interprete ad albero con valori NaN-boxed, stringhe internalizzate, chiusure,
   let/const, destrutturazione, arrow, spread/rest, template, try/catch, for-of/in, eccezioni.
   Solo poche primitive sono native; il resto della libreria standard (`girino/prelude.js`)
