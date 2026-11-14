@@ -1,9 +1,11 @@
-pagina altezza=380 sfondo=#ffffff
+pagina altezza=412 sfondo=#ffffff
 RETT 50 100 400 200 #eeeeee
 TESTO 50 100 44 16 #000000 256 "flusso"
 TESTO 30 321 64 16 #0000ff 256 "spostato"
 TESTO 0 348 32 16 #000000 256 "dopo"
 TESTO 36 348 28 16 #000000 256 "fine"
+TESTO 0 380 69 16 #000000 256 "etichetta"
+TESTO 73 380 126 16 #000000 256 "resta (animazioni)"
 RETT 0 0 800 16 #000080
 TESTO 0 0 96 16 #ffffff 256 "testata fissa"
 TESTO 70 110 91 16 #ff0000 256 "alto sinistra"

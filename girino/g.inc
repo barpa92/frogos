@@ -109,6 +109,7 @@ SF_MLAUTO   equ 1               ; margin-left: auto
 SF_MRAUTO   equ 2
 SF_CENTER   equ 4               ; tabella da centrare
 SF_VHIDDEN  equ 8               ; visibility: hidden/collapse
+SF_OPAC0    equ 32              ; opacity: 0 (conta solo per absolute/fixed: livelli invisibili)
 SF_CLIP0    equ 16              ; clip/clip-path che non lascia vedere nulla (testo per i lettori di schermo)
 
 ; --- elemento della lista di disegno -------------------------------------------------

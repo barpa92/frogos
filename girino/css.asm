@@ -95,7 +95,7 @@ props:
     db "border", 0, "border-width", 0, "border-color", 0, "border-style", 0
     db "width", 0, "height", 0, "max-width", 0, "display", 0, "white-space", 0
     db "list-style", 0, "list-style-type", 0, "visibility", 0
-    db "position", 0, "top", 0, "right", 0, "bottom", 0, "left", 0, "inset", 0, "clip", 0, "clip-path", 0, 0
+    db "position", 0, "top", 0, "right", 0, "bottom", 0, "left", 0, "inset", 0, "clip", 0, "clip-path", 0, "opacity", 0, 0
 align 8
 handlers:
     dq p_color, p_bgcolor, p_bgcolor, p_fontsize, p_weight
@@ -105,7 +105,7 @@ handlers:
     dq p_border, p_bwidth, p_bcolor, p_bstyle
     dq p_width, p_height, p_maxw, p_display, p_ws
     dq p_list, p_list, p_visib
-    dq p_position, p_top, p_right, p_bottom, p_left, p_inset, p_clip, p_clippath
+    dq p_position, p_top, p_right, p_bottom, p_left, p_inset, p_clip, p_clippath, p_opacity
 colors:
 %macro COL 2
     db %1, 0
@@ -2699,6 +2699,27 @@ p_clip:
     jz .r
     or dword [rdi + S_FLAGS], SF_CLIP0
 .r:
+    ret
+p_opacity:                      ; solo zero conta (0, 0.0, 0%)
+    and dword [rdi + S_FLAGS], ~SF_OPAC0
+.l:
+    cmp rsi, rdx
+    jae .zero
+    movzx eax, byte [rsi]
+    inc rsi
+    cmp al, ' '
+    jbe .l
+    cmp al, '0'
+    je .l
+    cmp al, '.'
+    je .l
+    cmp al, '%'
+    je .l
+    cmp al, '!'
+    je .zero
+    ret
+.zero:
+    or dword [rdi + S_FLAGS], SF_OPAC0
     ret
 p_clippath:
     and dword [rdi + S_FLAGS], ~SF_CLIP0

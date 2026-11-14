@@ -2660,8 +2660,8 @@ layout_abs:
     jae .done
     mov rbx, [abs_node + r15 * 8]
     mov r12, [rbx + N_STYLE]
-    test dword [r12 + S_FLAGS], SF_CLIP0    ; nascosto ai soli occhi: non si disegna
-    jnz .skip
+    test dword [r12 + S_FLAGS], SF_CLIP0 | SF_OPAC0 ; nascosto ai soli occhi, o livello invisibile
+    jnz .skip                   ; sopra un'etichetta (opacity: 0): non si disegna
     mov eax, [r12 + S_WIDTH]    ; 1x1 px (o 0): idem (sr-only, visually-hidden)
     cmp eax, 1
     jbe .skip
