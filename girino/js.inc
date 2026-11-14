@@ -39,6 +39,8 @@ C_NATIVE    equ 3
 C_ELEMENT   equ 4
 C_ERROR     equ 5
 C_DATE      equ 6
+C_ABUF      equ 9               ; ArrayBuffer: O_X = byte (blocco di dati), O_LENGTH = byte
+C_TYPED     equ 10              ; Uint8Array...: O_X = primo elemento, O_LENGTH = elementi, O_FLAGS = tipo, O_Y = ArrayBuffer
 C_GENERATOR equ 8               ; O_X = blocco di controllo del generatore
 C_ACCESSOR  equ 7               ; coppia getter (O_X) / setter (O_Y): vive come valore di una proprieta'
 

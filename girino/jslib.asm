@@ -16,6 +16,7 @@ extern global_obj, proto_object, proto_function, proto_array, proto_string, prot
 extern proto_boolean, proto_error, k_length, k_prototype, k_constructor, k_name, k_message
 extern str_empty, str_undefined, num_to_str, call_function, collect_keys, parse_index
 extern keys_all, global_scope, scope_find
+extern ta_elsize, ta_rawload, ta_rawstore
 extern pow_d, fmod_d, fn_prototype, js_run_script, throw_type, make_error, js_throw
 extern num_is_int, str_to_num, js_typeof, get_member, arr_bad_len, arr_too_big
 
@@ -832,6 +833,289 @@ nat_getacc:                     ; __getacc(o, k): propria, senza chiamare il get
     pop r13
     pop r12
     pop rbx
+    ret
+
+; ============================================================================
+;  ArrayBuffer, array tipizzati, DataView (il resto e' in prelude.js)
+; ============================================================================
+; anum: rdi = valore JS -> rax intero (troncato; NaN e non numeri: 0)
+anum:
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFF9
+    jae .z
+    movq xmm0, rdi
+    ucomisd xmm0, xmm0
+    jp .z
+    cvttsd2si rax, xmm0
+    ret
+.z:
+    xor eax, eax
+    ret
+; aobj: rdi = valore JS -> rax = puntatore all'oggetto, o 0
+aobj:
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .z
+    mov rax, PTR_MASK
+    and rax, rdi
+    ret
+.z:
+    xor eax, eax
+    ret
+anumret:                        ; rax intero -> rax numero JS
+    cvtsi2sd xmm0, rax
+    movq rax, xmm0
+    ret
+
+; __abNew(n, prototipo) -> ArrayBuffer di n byte a zero
+nat_abnew:
+    push rbx
+    push r12
+    push r13
+    mov r13, rsi
+    mov rdi, [r13]
+    call anum
+    mov r12, rax
+    test r12, r12
+    jns .n
+    xor r12d, r12d
+.n:
+    lea rdi, [r12 + 8]
+    call galloc_str
+    mov rbx, rax
+    mov rdi, rax                ; i blocchi grandi non arrivano a zero
+    lea rcx, [r12 + 8]
+    xor eax, eax
+    rep stosb
+    mov rdi, [r13 + 8]
+    call aobj
+    mov rdi, rax
+    test rdi, rdi
+    jnz .p
+    mov rdi, [proto_object]
+.p:
+    call obj_new
+    mov dword [rax + O_CLASS], C_ABUF
+    mov [rax + O_X], rbx
+    mov [rax + O_LENGTH], r12d
+    mov rcx, OBJ_TAG
+    or rax, rcx
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; __abLen(x) -> byte di un ArrayBuffer, -1 se non lo e'
+nat_ablen:
+    mov rdi, [rsi]
+    call aobj
+    test rax, rax
+    jz .no
+    cmp dword [rax + O_CLASS], C_ABUF
+    jne .no
+    mov eax, [rax + O_LENGTH]
+    jmp anumret
+.no:
+    mov rax, -1
+    jmp anumret
+
+; __taNew(tipo, buffer, scarto, lunghezza, prototipo) -> vista (i controlli li fa il JS)
+nat_tanew:
+    push rbx
+    push r12
+    mov r12, rsi
+    mov rdi, [r12 + 32]
+    call aobj
+    mov rdi, rax
+    test rdi, rdi
+    jnz .p
+    mov rdi, [proto_object]
+.p:
+    call obj_new
+    mov rbx, rax
+    mov dword [rbx + O_CLASS], C_TYPED
+    mov rdi, [r12]
+    call anum
+    mov [rbx + O_FLAGS], eax
+    mov rax, [r12 + 8]
+    mov [rbx + O_Y], rax
+    mov rdi, rax
+    call aobj
+    mov rcx, [rax + O_X]
+    push rcx
+    mov rdi, [r12 + 16]
+    call anum
+    pop rcx
+    add rcx, rax
+    mov [rbx + O_X], rcx
+    mov rdi, [r12 + 24]
+    call anum
+    mov [rbx + O_LENGTH], eax
+    mov rax, OBJ_TAG
+    or rax, rbx
+    pop r12
+    pop rbx
+    ret
+
+; __taInfo(x, k): 0 buffer, 1 scarto in byte, 2 tipo; undefined se x non e' tipizzato
+nat_tainfo:
+    push rbx
+    push r12
+    mov r12, rsi
+    mov rdi, [r12]
+    call aobj
+    test rax, rax
+    jz .u
+    cmp dword [rax + O_CLASS], C_TYPED
+    jne .u
+    mov rbx, rax
+    mov rdi, [r12 + 8]
+    call anum
+    test eax, eax
+    jz .buf
+    cmp eax, 1
+    je .off
+    movzx eax, byte [rbx + O_FLAGS]
+    call anumret
+    jmp .out
+.buf:
+    mov rax, [rbx + O_Y]
+    jmp .out
+.off:
+    mov rdi, [rbx + O_Y]
+    call aobj
+    mov rcx, [rax + O_X]
+    mov rax, [rbx + O_X]
+    sub rax, rcx
+    call anumret
+    jmp .out
+.u:
+    mov rax, V_UNDEF
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; __abCopy(dest, scarto, sorgente, scarto, n): byte tra due ArrayBuffer (anche sovrapposti)
+nat_abcopy:
+    push rbx
+    push r12
+    push r13
+    mov r12, rsi
+    mov rdi, [r12]
+    call aobj
+    test rax, rax
+    jz .r
+    mov rbx, [rax + O_X]
+    mov rdi, [r12 + 8]
+    call anum
+    add rbx, rax                ; destinazione
+    mov rdi, [r12 + 16]
+    call aobj
+    test rax, rax
+    jz .r
+    mov r13, [rax + O_X]
+    mov rdi, [r12 + 24]
+    call anum
+    add r13, rax                ; sorgente
+    mov rdi, [r12 + 32]
+    call anum
+    mov rcx, rax
+    test rcx, rcx
+    jle .r
+    mov rdi, rbx
+    mov rsi, r13
+    cmp rdi, rsi
+    jbe .fw
+    lea rax, [rsi + rcx]
+    cmp rdi, rax
+    jae .fw
+    lea rsi, [rsi + rcx - 1]    ; sovrapposti con la destinazione dopo: all'indietro
+    lea rdi, [rdi + rcx - 1]
+    std
+    rep movsb
+    cld
+    jmp .r
+.fw:
+    rep movsb
+.r:
+    mov rax, V_UNDEF
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; __dv(buffer, scarto, tipo, littleEndian[, valore]): legge (4 argomenti) o scrive (5)
+nat_dv:
+    push rbx
+    push r12
+    push r13
+    push r14
+    sub rsp, 16
+    mov r12, rsi
+    mov r14, rdx
+    mov rdi, [r12]
+    call aobj
+    mov rbx, [rax + O_X]
+    mov rdi, [r12 + 8]
+    call anum
+    add rbx, rax                ; dove
+    mov rdi, [r12 + 16]
+    call anum
+    mov r13d, eax               ; tipo
+    mov rdi, [r12 + 24]
+    call to_bool                ; little endian?
+    push rax
+    mov ecx, r13d
+    call ta_elsize
+    pop rax
+    cmp r14, 5
+    jae .set
+    mov qword [rsp], 0          ; lettura: i byte in ordine, poi l'interpretazione
+    mov rsi, rbx
+    lea rdi, [rsp]
+    call .copy
+    lea rdi, [rsp]
+    mov ecx, r13d
+    call ta_rawload
+    jmp .out
+.set:
+    push rax
+    push rcx
+    mov rdi, [r12 + 32]
+    call to_number
+    lea rdi, [rsp + 16]
+    mov ecx, r13d
+    call ta_rawstore
+    pop rcx
+    pop rax
+    lea rsi, [rsp]
+    mov rdi, rbx
+    call .copy
+    mov rax, V_UNDEF
+.out:
+    add rsp, 16
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.copy:                          ; rsi -> rdi, ecx byte; eax = little endian (sennò al contrario)
+    test eax, eax
+    jz .rev
+    rep movsb
+    ret
+.rev:
+    lea rsi, [rsi + rcx - 1]
+.rv:
+    mov dl, [rsi]
+    mov [rdi], dl
+    dec rsi
+    inc rdi
+    dec ecx
+    jnz .rv
     ret
 
 nat_defacc:                     ; __defacc(o, k, fn, tipo): tipo 1 = getter, 2 = setter
@@ -2006,6 +2290,12 @@ js_lib_init:
     DEF [global_obj], "__defacc", nat_defacc
     DEF [global_obj], "__getacc", nat_getacc
     DEF [global_obj], "__rand32", nat_rand32
+    DEF [global_obj], "__abNew", nat_abnew
+    DEF [global_obj], "__abLen", nat_ablen
+    DEF [global_obj], "__taNew", nat_tanew
+    DEF [global_obj], "__taInfo", nat_tainfo
+    DEF [global_obj], "__abCopy", nat_abcopy
+    DEF [global_obj], "__dv", nat_dv
     DEF [global_obj], "__getProto", nat_getproto
     DEF [global_obj], "__setProto", nat_setproto
     DEF [global_obj], "__create", nat_create

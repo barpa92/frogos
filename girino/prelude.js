@@ -2479,3 +2479,176 @@ Object.isExtensible = function (o) { return (typeof o === "object" && o !== null
   Boolean.prototype.valueOf = prim();
   Boolean.prototype.toString = function () { return Boolean.prototype.valueOf.call(this) ? "true" : "false"; };
 })();
+// ---- ArrayBuffer, array tipizzati, DataView, TextEncoder/TextDecoder -------------------------------------
+// Gli elementi sono letti e scritti in modo nativo (jsval.asm: get_index/set_index con conversione nel tipo).
+(function () {
+  var KINDS = [["Int8", 1], ["Uint8", 1], ["Uint8Clamped", 1], ["Int16", 2], ["Uint16", 2], ["Int32", 4], ["Uint32", 4], ["Float32", 4], ["Float64", 8]];
+  function toIndex(v, what) {
+    var n = v === undefined ? 0 : Math.trunc(Number(v));
+    if (n !== n) n = 0;
+    if (n < 0 || n > 1073741824) throw new RangeError("Invalid " + what + ": " + v);
+    return n;
+  }
+  function isAB(x) { return x !== null && typeof x === "object" && __abLen(x) >= 0; }
+  function isTA(x) { return x !== null && typeof x === "object" && __taInfo(x, 2) !== undefined; }
+  function ArrayBuffer(n) {
+    if (!(this instanceof ArrayBuffer)) throw new TypeError("Constructor ArrayBuffer requires 'new'");
+    return __abNew(toIndex(n, "array buffer length"), ArrayBuffer.prototype);
+  }
+  Object.defineProperty(ArrayBuffer.prototype, "byteLength", { get: function () { return __abLen(this); } });
+  ArrayBuffer.prototype.slice = function (b, e) {
+    var n = __abLen(this), r;
+    b = __clampIdx(b, n, 0); e = __clampIdx(e, n, n);
+    r = new ArrayBuffer(Math.max(0, e - b));
+    __abCopy(r, 0, this, b, Math.max(0, e - b));
+    return r;
+  };
+  ArrayBuffer.isView = function (x) { return isTA(x) || x instanceof DataView; };
+  globalThis.ArrayBuffer = ArrayBuffer;
+  // il prototipo comune: molti metodi sono quelli generici di Array (funzionano su ogni oggetto con length)
+  function TA() { throw new TypeError("Abstract class TypedArray not directly constructable"); }
+  var P = TA.prototype, AP = Array.prototype;
+  ["forEach", "indexOf", "lastIndexOf", "includes", "join", "reduce", "reduceRight", "every", "some", "find", "findIndex",
+   "findLast", "findLastIndex", "at", "keys", "values", "entries", "reverse"].forEach(function (m) { if (AP[m]) P[m] = AP[m]; });
+  P[Symbol.iterator] = P.values;
+  P.toString = function () { return AP.join.call(this, ","); };
+  P.toLocaleString = P.toString;
+  function same(t, n) { return new t.constructor(n); }
+  P.fill = function (v, b, e) { var n = this.length, i; b = __clampIdx(b, n, 0); e = __clampIdx(e, n, n); for (i = b; i < e; i++) this[i] = v; return this; };
+  P.set = function (src, off) {
+    var o = off === undefined ? 0 : Math.trunc(Number(off)), n, i, tmp;
+    if (o < 0) throw new RangeError("offset is out of bounds");
+    if (isTA(src) && __taInfo(src, 2) === __taInfo(this, 2)) {       // stesso tipo: byte per byte (anche sovrapposti)
+      if (o + src.length > this.length) throw new RangeError("offset is out of bounds");
+      var es = this.BYTES_PER_ELEMENT;
+      __abCopy(__taInfo(this, 0), __taInfo(this, 1) + o * es, __taInfo(src, 0), __taInfo(src, 1), src.length * es);
+      return;
+    }
+    n = __len(Object(src));
+    if (o + n > this.length) throw new RangeError("offset is out of bounds");
+    tmp = isTA(src) ? AP.slice.call(src) : src;
+    for (i = 0; i < n; i++) this[o + i] = tmp[i];
+  };
+  P.subarray = function (b, e) {
+    var n = this.length, es = this.BYTES_PER_ELEMENT;
+    b = __clampIdx(b, n, 0); e = __clampIdx(e, n, n);
+    return new this.constructor(__taInfo(this, 0), __taInfo(this, 1) + b * es, Math.max(0, e - b));
+  };
+  P.slice = function (b, e) {
+    var n = this.length, r, es = this.BYTES_PER_ELEMENT;
+    b = __clampIdx(b, n, 0); e = __clampIdx(e, n, n);
+    r = same(this, Math.max(0, e - b));
+    if (e > b) __abCopy(__taInfo(r, 0), 0, __taInfo(this, 0), __taInfo(this, 1) + b * es, (e - b) * es);
+    return r;
+  };
+  P.map = function (f, t) { var n = this.length, r = same(this, n), i; for (i = 0; i < n; i++) r[i] = f.call(t, this[i], i, this); return r; };
+  P.filter = function (f, t) { var a = [], i; for (i = 0; i < this.length; i++) if (f.call(t, this[i], i, this)) a.push(this[i]); var r = same(this, a.length); r.set(a); return r; };
+  P.sort = function (cmp) {
+    var a = AP.slice.call(this), i;
+    a.sort(cmp || function (x, y) { return x < y ? -1 : x > y ? 1 : x === y ? (x === 0 && 1 / x < 0 ? -1 : 0) : x !== x ? 1 : -1; });
+    for (i = 0; i < a.length; i++) this[i] = a[i];
+    return this;
+  };
+  P.copyWithin = function (t, b, e) {
+    var n = this.length, es = this.BYTES_PER_ELEMENT, cnt;
+    t = __clampIdx(t, n, 0); b = __clampIdx(b, n, 0); e = __clampIdx(e, n, n);
+    cnt = Math.min(e - b, n - t);
+    if (cnt > 0) __abCopy(__taInfo(this, 0), __taInfo(this, 1) + t * es, __taInfo(this, 0), __taInfo(this, 1) + b * es, cnt * es);
+    return this;
+  };
+  P.toReversed = function () { return same(this, 0).constructor.from(AP.slice.call(this).reverse()); };
+  Object.defineProperty(P, "buffer", { get: function () { return __taInfo(this, 0); } });
+  Object.defineProperty(P, "byteOffset", { get: function () { return __taInfo(this, 1); } });
+  Object.defineProperty(P, "byteLength", { get: function () { return this.length * this.BYTES_PER_ELEMENT; } });
+  KINDS.forEach(function (k, kind) {
+    var name = k[0] + "Array", es = k[1];
+    var C = function (a, off, len) {
+      var n, buf, o, i, src;
+      if (!(this instanceof C)) throw new TypeError("Constructor " + name + " requires 'new'");
+      if (isAB(a)) {                                          // una vista su un buffer esistente
+        o = off === undefined ? 0 : toIndex(off, "offset");
+        if (o % es) throw new RangeError("start offset of " + name + " should be a multiple of " + es);
+        if (len === undefined) {
+          if ((__abLen(a) - o) % es) throw new RangeError("byte length of " + name + " should be a multiple of " + es);
+          n = (__abLen(a) - o) / es;
+        } else n = toIndex(len, "typed array length");
+        if (n < 0 || o + n * es > __abLen(a)) throw new RangeError("Invalid typed array length: " + n);
+        return __taNew(kind, a, o, n, C.prototype);
+      }
+      if (a === undefined || a === null || typeof a !== "object") {   // una lunghezza
+        n = toIndex(a, "typed array length");
+        return __taNew(kind, __abNew(n * es, ArrayBuffer.prototype), 0, n, C.prototype);
+      }
+      src = isTA(a) ? a : (typeof a.length === "number" ? a : Array.from(a));   // da un array, un tipizzato, un iterabile
+      n = __len(src);
+      buf = __taNew(kind, __abNew(n * es, ArrayBuffer.prototype), 0, n, C.prototype);
+      for (i = 0; i < n; i++) buf[i] = src[i];
+      return buf;
+    };
+    C.prototype = Object.create(P);
+    C.prototype.constructor = C;
+    C.prototype.BYTES_PER_ELEMENT = es;
+    C.BYTES_PER_ELEMENT = es;
+    Object.defineProperty(C, "name", { value: name });
+    C.from = function (x, f, t) { var a = Array.from(x), r = new C(a.length), i; for (i = 0; i < a.length; i++) r[i] = f ? f.call(t, a[i], i) : a[i]; return r; };
+    C.of = function () { return C.from(arguments); };
+    globalThis[name] = C;
+  });
+  // DataView
+  function DataView(b, off, len) {
+    if (!(this instanceof DataView)) throw new TypeError("Constructor DataView requires 'new'");
+    if (!isAB(b)) throw new TypeError("First argument to DataView constructor must be an ArrayBuffer");
+    var o = toIndex(off, "offset"), n = len === undefined ? __abLen(b) - o : toIndex(len, "length");
+    if (o + n > __abLen(b) || n < 0) throw new RangeError("Invalid DataView length " + n);
+    this.__b = b; this.__o = o; this.__n = n;
+  }
+  Object.defineProperty(DataView.prototype, "buffer", { get: function () { return this.__b; } });
+  Object.defineProperty(DataView.prototype, "byteOffset", { get: function () { return this.__o; } });
+  Object.defineProperty(DataView.prototype, "byteLength", { get: function () { return this.__n; } });
+  KINDS.forEach(function (k, kind) {
+    if (k[0] === "Uint8Clamped") return;
+    var es = k[1];
+    function at(dv, i) { i = toIndex(i, "offset"); if (i + es > dv.__n) throw new RangeError("Offset is outside the bounds of the DataView"); return dv.__o + i; }
+    DataView.prototype["get" + k[0]] = function (i, le) { return __dv(this.__b, at(this, i), kind, !!le); };
+    DataView.prototype["set" + k[0]] = function (i, v, le) { __dv(this.__b, at(this, i), kind, !!le, v); };
+  });
+  globalThis.DataView = DataView;
+  // TextEncoder / TextDecoder (UTF-8)
+  function TextEncoder() {}
+  TextEncoder.prototype.encoding = "utf-8";
+  TextEncoder.prototype.encode = function (s) {
+    s = s === undefined ? "" : String(s);
+    var out = [], i, c, d;
+    for (i = 0; i < s.length; i++) {
+      c = s.charCodeAt(i);
+      if (c >= 0xD800 && c < 0xDC00 && i + 1 < s.length && (d = s.charCodeAt(i + 1)) >= 0xDC00 && d < 0xE000) { c = 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00); i++; }
+      else if (c >= 0xD800 && c < 0xE000) c = 0xFFFD;
+      if (c < 0x80) out.push(c);
+      else if (c < 0x800) out.push(0xC0 | c >> 6, 0x80 | c & 63);
+      else if (c < 0x10000) out.push(0xE0 | c >> 12, 0x80 | c >> 6 & 63, 0x80 | c & 63);
+      else out.push(0xF0 | c >> 18, 0x80 | c >> 12 & 63, 0x80 | c >> 6 & 63, 0x80 | c & 63);
+    }
+    return Uint8Array.from(out);
+  };
+  function TextDecoder(label) { this.encoding = "utf-8"; }
+  TextDecoder.prototype.decode = function (b) {
+    if (b === undefined) return "";
+    var u = isAB(b) ? new Uint8Array(b) : (isTA(b) ? new Uint8Array(__taInfo(b, 0), __taInfo(b, 1), b.byteLength) : (b instanceof DataView ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : b));
+    var s = [], i = 0, n = u.length, c, k, cp;
+    if (n >= 3 && u[0] === 0xEF && u[1] === 0xBB && u[2] === 0xBF) i = 3;
+    while (i < n) {
+      c = u[i++];
+      if (c < 0x80) { s.push(c); continue; }
+      k = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : -1;
+      if (k < 0 || i + k > n) { s.push(0xFFFD); continue; }
+      cp = c & (0x3F >> k);
+      for (var j = 0; j < k; j++) { if ((u[i] & 0xC0) !== 0x80) { cp = -1; break; } cp = cp << 6 | u[i++] & 63; }
+      if (cp < 0) { s.push(0xFFFD); continue; }
+      if (cp > 0xFFFF) { cp -= 0x10000; s.push(0xD800 + (cp >> 10), 0xDC00 + (cp & 1023)); } else s.push(cp);
+    }
+    var r = [], q;
+    for (q = 0; q < s.length; q += 4096) r.push(String.fromCharCode.apply(null, s.slice(q, q + 4096)));
+    return r.join("");
+  };
+  globalThis.TextEncoder = TextEncoder; globalThis.TextDecoder = TextDecoder;
+})();

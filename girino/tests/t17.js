@@ -197,3 +197,25 @@ var r = { length: 2, 0: "a", 1: "b" }; Array.prototype.splice.call(r, 0, 1); con
 var s = { length: 1, 0: "u" }; Array.prototype.unshift.call(s, "t"); console.log(s.length, s[0], s[1], Array.prototype.reverse.call({ 0: 1, 1: 2, length: 2 })[0]);
 var o = { b: 1, 10: 2, 2: 3, a: 4, "01": 5 }; console.log(Object.keys(o).join(), JSON.stringify(o), Object.entries({ z: 1, 1: 2 }).join("|"))
 })();
+// array tipizzati: conversioni, viste, metodi, DataView, TextEncoder/Decoder
+(function () {
+  const u8 = new Uint8Array(4); u8[0] = 300; u8[1] = -1; u8[2] = 3.7; u8[3] = "7";
+  const i8 = new Int8Array([127, 128, -129, 255]), c = new Uint8ClampedArray([300, -5, 1.5, 2.5, NaN]);
+  const i16 = new Int16Array([40000, -40000]), u32 = new Uint32Array([-1, 2 ** 32 + 5, 1e20]), f32 = new Float32Array([0.1, 1e40, NaN]);
+  console.log([...u8].join(), [...i8].join(), [...c].join(), [...i16].join(), [...u32].join(), [...f32].join());
+  console.log(u8.length, u8.byteLength, u8.BYTES_PER_ELEMENT, Float64Array.BYTES_PER_ELEMENT, u8[9], u8["2"], Object.keys(new Int8Array(3)).join());
+  const buf = new ArrayBuffer(8), v8 = new Uint8Array(buf), v16 = new Uint16Array(buf, 2, 2), v32 = new Uint32Array(buf);
+  v8.set([1, 2, 3, 4, 5, 6, 7, 8]);
+  console.log(buf.byteLength, v16[0], v16[1], v16.byteOffset, v32[0], v32[1], v16.buffer === buf, ArrayBuffer.isView(v16), ArrayBuffer.isView(buf));
+  const sub = v8.subarray(2, 5); sub[0] = 99; console.log(v8[2], sub.length, sub.byteOffset, v8.slice(1, 3).join(), buf.slice(6).byteLength);
+  const a = new Float64Array([3, 1, 2, -0, 10]);
+  console.log(a.map(x => x * 2).join(), a.filter(x => x > 1).join(), [...a.sort()].join(), a.indexOf(2), a.includes(10), a.reduce((s, x) => s + x, 0), a instanceof Float64Array, Array.isArray(a));
+  const f = new Uint8Array([1, 2, 3, 4, 5]); f.copyWithin(0, 3); console.log(f.join(), f.fill(9, 3).join(), Uint8Array.from([1, 2], x => x * 3).join(), Int16Array.of(7, 8).join());
+  const dv = new DataView(new ArrayBuffer(16));
+  dv.setUint16(0, 0x1234); dv.setUint16(2, 0x1234, true); dv.setInt32(4, -2); dv.setFloat32(8, 1.5); dv.setFloat64(8, Math.PI, true);
+  console.log(dv.getUint8(0), dv.getUint8(1), dv.getUint8(2), dv.getUint16(0), dv.getUint16(0, true), dv.getInt32(4), dv.getUint32(4), dv.getFloat64(8, true), dv.byteLength);
+  try { dv.getUint32(14); } catch (e) { console.log(e.name); }
+  const e = new TextEncoder().encode("rana è 🐸"), d = new TextDecoder().decode(e);
+  console.log(e.length, [...e.slice(5, 7)].join(), d, new TextDecoder().decode(new Uint8Array([0xE2, 0x82, 0xAC]).buffer));
+  console.log(JSON.stringify(Array.from(new Int8Array([1, -1]))), String(new Uint8Array([1, 2])), Object.prototype.toString.call(u8).length > 0);
+})();

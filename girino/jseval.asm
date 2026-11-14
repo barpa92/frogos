@@ -2377,7 +2377,10 @@ collect_keys:
     and rbx, rdi
     xor r13d, r13d
     cmp dword [rbx + O_CLASS], C_ARRAY
+    je .alen
+    cmp dword [rbx + O_CLASS], C_TYPED      ; tipizzati: anche loro i loro indici
     jne .props
+.alen:
     mov r13d, [rbx + O_LENGTH]
 .idx:
     xor eax, eax

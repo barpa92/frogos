@@ -104,6 +104,8 @@ c_func_text: db "function () { [native code] }", 0
 c_error:    db "Error", 0
 c_colon:    db ": ", 0
 
+section .rodata
+c255:       dq 255.0
 section .text
 global js_val_init, str_new, str_from_c, str_hash, intern_bytes, intern_str, intern_c, str_concat
 global obj_new, arr_new, arr_push, obj_find, obj_get, obj_put, get_member, set_member
@@ -802,7 +804,10 @@ get_member:
     and rdi, rcx
     mov eax, [rdi + O_CLASS]
     cmp eax, C_ARRAY
+    je .len
+    cmp eax, C_TYPED
     jne .nl
+.len:
     cmp rsi, [k_length]
     jne .nl
     mov eax, [rdi + O_LENGTH]
@@ -818,6 +823,8 @@ get_member:
 .nf:
     cmp eax, C_ELEMENT
     jb .plain
+    cmp eax, C_ABUF             ; ArrayBuffer e tipizzati non sono elementi del DOM
+    jae .plain
     mov rax, [hook_get]
     test rax, rax
     jz .plain
@@ -928,6 +935,8 @@ set_member:
 .nl:
     cmp eax, C_ELEMENT
     jb .plain
+    cmp eax, C_ABUF
+    jae .plain
     mov rax, [hook_set]
     test rax, rax
     jz .plain
@@ -1146,6 +1155,8 @@ get_index:
     mov rcx, PTR_MASK
     mov r8, rdi
     and r8, rcx
+    cmp dword [r8 + O_CLASS], C_TYPED
+    je .typed
     cmp dword [r8 + O_CLASS], C_ARRAY
     jne .gen
     mov rax, rsi
@@ -1171,6 +1182,39 @@ get_index:
 .undef:
     mov rax, V_UNDEF
     ret
+.typed:                         ; Uint8Array[i]...: dagli elementi grezzi
+    mov rax, rsi
+    shr rax, 48
+    cmp eax, 0xFFF9
+    jae .tstr
+    push rdi
+    push rsi
+    push r8
+    mov rdi, rsi
+    call num_is_int
+    pop r8
+    pop rsi
+    pop rdi
+    test eax, eax
+    jz .gen
+.tidx:
+    cmp edx, [r8 + O_LENGTH]
+    jae .undef
+    jmp ta_load
+.tstr:                          ; ta["3"]
+    push rdi
+    push rsi
+    push r8
+    mov rdi, rsi
+    call canon_index
+    pop r8
+    pop rsi
+    pop rdi
+    test edx, edx
+    jz .gen
+    movq xmm0, rax              ; canon_index da' il numero JS
+    cvttsd2si edx, xmm0
+    jmp .tidx
 .gen:
     mov rax, rdi
     shr rax, 48
@@ -1257,6 +1301,8 @@ set_index:
     jae .gen
     mov rcx, PTR_MASK
     and rbx, rcx
+    cmp dword [rbx + O_CLASS], C_TYPED
+    je .typed
     cmp dword [rbx + O_CLASS], C_ARRAY
     jne .gen
     mov rdi, r12
@@ -1278,6 +1324,24 @@ set_index:
     mov rax, [rbx + O_X]
     mov [rax + rdx*8], r13
     jmp .out
+.typed:                         ; ta[i] = v: convertito nel tipo degli elementi; fuori misura: nulla
+    mov rdi, r12
+    call num_is_int
+    test eax, eax
+    jz .gen
+    cmp edx, [rbx + O_LENGTH]
+    jae .tdone
+    push rdx
+    mov rdi, r13
+    call to_number
+    pop rdx
+    mov r8, rbx
+    call ta_store
+.tdone:
+    pop r13
+    pop r12
+    pop rbx
+    ret
 .gen:
     mov rax, rbx
     shr rax, 48
@@ -1475,6 +1539,8 @@ obj_to_string:
     je .func
     cmp eax, C_ELEMENT
     jb .plain
+    cmp eax, C_ABUF
+    jae .plain
     mov rdi, rbx
     call to_str_hook_native
     test rax, rax
@@ -2584,4 +2650,191 @@ js_val_init:
     call obj_new
     mov [global_obj], rax
     pop rbx
+    ret
+
+; ============================================================================
+;  Array tipizzati: elementi grezzi
+; ============================================================================
+; ta_elsize: ecx = tipo -> ecx = byte per elemento
+global ta_elsize, ta_load, ta_store, ta_rawload, ta_rawstore
+ta_elsize:
+    cmp ecx, 3
+    jb .one
+    cmp ecx, 5
+    jb .two
+    cmp ecx, 8
+    jb .four
+    mov ecx, 8
+    ret
+.one:
+    mov ecx, 1
+    ret
+.two:
+    mov ecx, 2
+    ret
+.four:
+    mov ecx, 4
+    ret
+
+; ta_load: r8 = oggetto tipizzato, edx = indice (gia' controllato) -> rax = numero JS
+ta_load:
+    movzx ecx, byte [r8 + O_FLAGS]
+    mov rdi, [r8 + O_X]
+    push rcx
+    call ta_elsize
+    mov eax, edx
+    imul rax, rcx
+    add rdi, rax
+    pop rcx
+    jmp ta_rawload
+
+; ta_rawload: rdi = indirizzo, ecx = tipo -> rax = numero JS
+; tipi: 0 Int8, 1 Uint8, 2 Uint8Clamped, 3 Int16, 4 Uint16, 5 Int32, 6 Uint32, 7 Float32, 8 Float64
+ta_rawload:
+    cmp ecx, 7
+    je .f32
+    cmp ecx, 8
+    je .f64
+    cmp ecx, 0
+    je .i8
+    cmp ecx, 3
+    jb .u8
+    je .i16
+    cmp ecx, 4
+    je .u16
+    cmp ecx, 5
+    je .i32
+    mov eax, [rdi]
+    jmp .int
+.i8:
+    movsx rax, byte [rdi]
+    jmp .int
+.u8:
+    movzx eax, byte [rdi]
+    jmp .int
+.i16:
+    movsx rax, word [rdi]
+    jmp .int
+.u16:
+    movzx eax, word [rdi]
+    jmp .int
+.i32:
+    movsxd rax, dword [rdi]
+.int:
+    cvtsi2sd xmm0, rax
+    movq rax, xmm0
+    ret
+.f32:
+    cvtss2sd xmm0, [rdi]
+    movq rax, xmm0
+    ucomisd xmm0, xmm0          ; NaN: quello canonico (gli altri sono tag del NaN-boxing)
+    jnp .r
+    mov rax, 0x7FF8000000000000
+.r:
+    ret
+.f64:
+    mov rax, [rdi]
+    mov rcx, rax                ; idem
+    shl rcx, 1
+    mov rdx, 0xFFE0000000000000
+    cmp rcx, rdx
+    jbe .r64
+    mov rax, 0x7FF8000000000000
+.r64:
+    ret
+
+; ta_store: r8 = oggetto tipizzato, edx = indice, rax = numero (double grezzo)
+ta_store:
+    movzx ecx, byte [r8 + O_FLAGS]
+    mov rdi, [r8 + O_X]
+    push rcx
+    call ta_elsize
+    mov r9d, edx
+    imul r9, rcx
+    add rdi, r9
+    pop rcx
+    ; (cade in ta_rawstore)
+; ta_rawstore: rdi = indirizzo, ecx = tipo, rax = numero (double)
+ta_rawstore:
+    movq xmm0, rax
+    cmp ecx, 7
+    je .f32
+    cmp ecx, 8
+    je .f64
+    cmp ecx, 2
+    je .clamp
+    ucomisd xmm0, xmm0          ; NaN e infiniti: 0 (ToInt32)
+    jp .zero
+    mov rdx, 0x7FF0000000000000
+    mov r9, rax
+    shl r9, 1
+    shr r9, 1
+    cmp r9, rdx
+    jae .zero
+    mov rdx, 0x43E0000000000000 ; oltre 2^63: si prende il resto modulo 2^32 a mano
+    cmp r9, rdx
+    jae .big
+    cvttsd2si rax, xmm0
+    jmp .put
+.big:                           ; |x| >= 2^63: x = m * 2^e con e >= 11; modulo 2^32 dai bit
+    mov r9, rax                 ; (niente roundsd: la CPU di QEMU puo' non avere SSE4.1)
+    shr r9, 52
+    and r9d, 0x7FF
+    sub r9d, 1075               ; e = esponente - 1023 - 52
+    cmp r9d, 32
+    jae .zero
+    mov rdx, rax
+    mov r10, 0x000FFFFFFFFFFFFF
+    and rdx, r10
+    mov r10, 0x0010000000000000
+    or rdx, r10                 ; mantissa con l'1 implicito
+    push rcx
+    mov ecx, r9d
+    shl rdx, cl
+    pop rcx
+    test rax, rax
+    jns .bp
+    neg rdx
+.bp:
+    mov rax, rdx
+    jmp .put
+.zero:
+    xor eax, eax
+.put:
+    cmp ecx, 3
+    jb .b
+    cmp ecx, 5
+    jb .w
+    mov [rdi], eax
+    ret
+.b:
+    mov [rdi], al
+    ret
+.w:
+    mov [rdi], ax
+    ret
+.clamp:                         ; Uint8Clamped: 0..255, arrotondato al pari
+    ucomisd xmm0, xmm0
+    jp .c0
+    xorpd xmm1, xmm1
+    ucomisd xmm0, xmm1
+    jbe .c0
+    movsd xmm1, [rel c255]
+    ucomisd xmm0, xmm1
+    jae .c255
+    cvtsd2si eax, xmm0
+    mov [rdi], al
+    ret
+.c0:
+    mov byte [rdi], 0
+    ret
+.c255:
+    mov byte [rdi], 255
+    ret
+.f32:
+    cvtsd2ss xmm0, xmm0
+    movss [rdi], xmm0
+    ret
+.f64:
+    mov [rdi], rax
     ret

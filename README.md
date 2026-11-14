@@ -273,7 +273,8 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   e' JavaScript interpretato da Girino stesso. Codice strict e non strict (this globale nelle
   chiamate semplici), moduli ES con import map, Date completo (ora locale = UTC), Intl e toLocale*
   (en, it, de, fr, es), URL/URLSearchParams, btoa/atob, crypto.getRandomValues/randomUUID,
-  structuredClone, Object.getOwnPropertyDescriptor(s). Mancano Proxy, eval, BigInt, array tipizzati.
+  structuredClone, Object.getOwnPropertyDescriptor(s), ArrayBuffer, Int8...Float64Array (elementi nativi, con
+  le conversioni di JS), DataView, TextEncoder/TextDecoder. Mancano Proxy, eval, BigInt (e BigInt64Array).
   Uno script (o timer, o evento) che gira oltre 20 s viene interrotto. L'albero HTML ha al massimo
   512 livelli e sempre html/head/body, come nei browser.
 - **DOM**: getElementById, querySelector(All) con selettori completi, createElement, appendChild,
