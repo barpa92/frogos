@@ -17,6 +17,7 @@ o_dump:     db "--dump", 0
 o_js:       db "--js", 0
 o_get:      db "--get", 0
 o_img:      db "--img", 0
+o_vp8:      db "--vp8", 0
 o_shot:     db "--shot", 0
 s_fontenv:  db "GIRINO_FONT="
 s_caenv:    db "GIRINO_CA="
@@ -35,7 +36,7 @@ o_tree:     db "--tree", 0
 s_text:     db "#text ", 0
 
 section .text
-extern img_decode, ui_shot, font_load, x509_set_ca, tls_insecure
+extern vp8_ivf, img_decode, ui_shot, font_load, x509_set_ca, tls_insecure
 extern net_msg, fetch, cur_url, copy_cstr, has_scheme, final_url
 global _start
 extern os_stack_top
@@ -97,6 +98,14 @@ _start:
     call str_eq_c
     test eax, eax
     jnz .img
+    mov rdi, [r13 + 8]
+    call cstr_len
+    mov rdx, rax
+    mov rdi, [r13 + 8]
+    mov rsi, o_vp8
+    call str_eq_c
+    test eax, eax
+    jnz .vp8
     mov rdi, [r13 + 8]
     call cstr_len
     mov rdx, rax
@@ -165,6 +174,16 @@ _start:
     SYS 60
 .imgfail:
     mov edi, 3
+    SYS 60
+.vp8:                           ; --vp8 FILE.ivf: decodifica il video e scrive i fotogrammi in I420
+    mov rdi, [r13 + 16]
+    call read_file
+    test rax, rax
+    jz .noopen
+    mov rdi, rax
+    mov rsi, rdx
+    call vp8_ivf
+    mov edi, eax
     SYS 60
 .get:                           ; --get URL: scarica la pagina e ne scrive il contenuto
     mov rdi, [r13 + 16]
