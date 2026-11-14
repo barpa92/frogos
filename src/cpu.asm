@@ -162,7 +162,10 @@ cpu_init:
     wrmsr
     mov ecx, MSR_STAR
     xor eax, eax
-    mov edx, (KERNEL_DS << 16) | KERNEL_CS      ; sysret: base 0x10, syscall: 0x08
+    ; sysret: base 0x10 gia' con RPL 3 (0x13: SS = 0x1B, CS = 0x23), come fa Linux. Le CPU AMD
+    ; caricano SS = STAR[63:48] + 8 senza forzare l'RPL: con 0x10 il codice utente girava con
+    ; SS = 0x18 e il primo iretq verso di lui dava #GP (con KVM; TCG imita Intel e non se ne accorge).
+    mov edx, ((KERNEL_DS | 3) << 16) | KERNEL_CS   ; syscall: 0x08
     wrmsr
     mov ecx, MSR_LSTAR
     mov rax, syscall_entry
