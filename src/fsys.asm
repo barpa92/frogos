@@ -8,6 +8,7 @@ bits 64
 %include "vfs.inc"
 
 extern efd_read, efd_write
+extern dsp_write, dsp_ioctl
 extern pty_open, pty_opened, pty_mread, pty_sread, pty_mwrite, pty_swrite, pty_ioctl
 extern copy_to_user, copy_from_user, tty_read, tty_write, tty_ioctl, sys_getrandom
 extern pipe_read, pipe_write, proc_generate, blkdev_read, blkdev_write
@@ -526,6 +527,8 @@ vfs_write:
     je pty_swrite
     cmp eax, DEV_EVENTFD
     je efd_write
+    cmp eax, DEV_DSP
+    je dsp_write
 .sink:
     mov rax, rdx                ; null, zero, random: accettano tutto
     ret
@@ -1992,6 +1995,11 @@ vfs_ioctl:
     mov rdi, r8
     jmp pty_ioctl
 .cons:
+    cmp qword [rax + I_DEV], DEV_DSP
+    jne .cons2
+    mov rdi, r8
+    jmp dsp_ioctl
+.cons2:
     cmp qword [rax + I_DEV], DEV_CONSOLE
     jne .notty
     xor edi, edi

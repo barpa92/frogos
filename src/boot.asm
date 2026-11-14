@@ -138,6 +138,7 @@ mb_magic:       dq 0
 ; ----------------------------------------------------------------------------
 section .text
 extern gui_init
+extern audio_init
 extern virtnet_init, virtio_init, rtc_init, cpu_init, console_init, mem_init, idt_init, kbd_init, syscall_init, vfs_init, sched_init, shell_main
 
 higher_half:
@@ -169,6 +170,7 @@ higher_half:
     call sched_init             ; la shell del kernel diventa il task 0
     call virtio_init            ; disco virtio-blk -> /dev/vda
     call virtnet_init           ; scheda di rete virtio-net -> eth0
+    call audio_init             ; scheda audio AC97 -> /dev/dsp
     call kbd_init
     call gui_init               ; font e mouse per lo schermo grafico (gui.asm)
     sti

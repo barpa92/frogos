@@ -15,7 +15,7 @@ bits 64
 %include "smap.inc"
 
 extern kmalloc, kfree, putc, puts, put_dec, put_dec_w, ticks, boot_epoch
-extern sock_release, shm_free, shm_pread, pty_release
+extern sock_release, shm_free, shm_pread, pty_release, dsp_release
 extern cpio_entry, skip_root, initrd_phys, pipe_release, proc_init, proc_self_target
 
 ; ----------------------------------------------------------------------------
@@ -53,6 +53,7 @@ s_pts:      db "dev/pts", 0
 s_shm:      db "dev/shm", 0
 s_random:   db "dev/random", 0
 s_urandom:  db "dev/urandom", 0
+s_dsp:      db "dev/dsp", 0
 s_dot:      db ".", 0
 s_bin:      db "/bin/", 0
 s_arrow:    db " -> ", 0
@@ -547,6 +548,13 @@ file_put:
 .notpipe:
     cmp ecx, S_IFCHR
     jne .close
+    cmp qword [rax + I_DEV], DEV_DSP
+    jne .notdsp
+    push rdi
+    call dsp_release            ; /dev/dsp: cio' che resta nel buffer si suona
+    pop rdi
+    jmp .close
+.notdsp:
     mov rcx, [rax + I_DEV]
     sub rcx, DEV_PTM
     cmp rcx, 1                  ; DEV_PTM o DEV_PTS: un capo di un terminale
@@ -1196,6 +1204,7 @@ vfs_init:
     MKNODE s_zero, S_IFCHR | 0o666, DEV_ZERO, 0x105
     MKNODE s_random, S_IFCHR | 0o666, DEV_RANDOM, 0x108
     MKNODE s_urandom, S_IFCHR | 0o666, DEV_RANDOM, 0x109
+    MKNODE s_dsp, S_IFCHR | 0o666, DEV_DSP, 0x0E03
     MKNODE s_console, S_IFCHR | 0o600, DEV_CONSOLE, 0x501
     MKNODE s_tty, S_IFCHR | 0o666, DEV_CONSOLE, 0x500
     MKNODE s_ptmx, S_IFCHR | 0o666, DEV_PTMX, 0x502

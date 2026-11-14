@@ -60,7 +60,7 @@ build/frog.bin: build/frog.elf
 # Programmi utente: normali eseguibili Linux statici
 build/rootfs/bin/%: user/%.c
 	@mkdir -p $(dir $@)
-	gcc -static -O2 -Wno-unused-result -o $@ $<
+	gcc -static -O2 -Wno-unused-result -o $@ $< -lm
 	strip $@
 
 # la stessa ciao, ma static-pie (ELF ET_DYN): verifica il caricamento rilocato
