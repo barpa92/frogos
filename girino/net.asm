@@ -5,7 +5,7 @@
 bits 64
 %include "g.inc"
 
-extern palloc, read_file, cstr_len, memcpy_, http_fetch, net_msg, final_url
+extern palloc, read_file, cstr_len, memcpy_, http_fetch, net_msg, final_url, pf_take
 
 section .rodata
 s_file:     db "file://", 0
@@ -401,6 +401,9 @@ fetch:
     call read_file
     jmp .out
 .web:
+    mov rdi, rbx                ; gia' scaricato in parallelo? (prefetch.asm)
+    call pf_take
+    jnc .out
     mov rdi, rbx
     call http_fetch
     jmp .out
