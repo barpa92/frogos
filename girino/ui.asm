@@ -12,7 +12,7 @@ extern rt_init, palloc, page_reset, cstr_len, str_eq_c, utf8_next, memcpy_
 extern html_parse, get_attr, css_reset, css_collect, page_layout, page_h, page_bg, items_head
 extern js_page_init, js_lib_init, js_dom_init, dom_run_scripts, dom_fire_load, dom_click, dom_key, focus_node, focus_col, focus_line
 extern timers_run, timers_delay, nav_pending, pending_nav, dom_root, dom_dirty
-extern img_reset, view_w, media_h, pf_page
+extern img_reset, view_w, media_h, pf_page, media_reset
 extern fetch, url_resolve, copy_cstr, err_page, err_tail, err_mid, net_msg, final_url
 
 TOOL_H      equ 32
@@ -1630,7 +1630,8 @@ navigate:
     mov ecx, [win_h]
     sub ecx, TOOL_H
     mov [media_h], ecx
-    mov rdi, rax                ; fogli, script e immagini in parallelo
+    call media_reset            ; i suoni della pagina di prima si fermano
+    mov rdi, [root]             ; fogli, script e immagini in parallelo
     call pf_page
     mov rdi, [root]
     call css_collect

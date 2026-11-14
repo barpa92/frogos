@@ -86,6 +86,8 @@ a_placeholder: db "placeholder", 0
 a_selected: db "selected", 0
 a_gs: db "data-gs", 0
 star_buf:   times 256 db '*'
+t_audio:    db "Audio: clic per suonare o fermare"
+t_audio_len equ $ - t_audio
 t_submit:   db "Invia"
 t_reset:    db "Azzera"
 t_cb0:      db "[ ]"
@@ -642,8 +644,19 @@ atomic_info:
     je .frame
     cmp eax, T_VIDEO
     je .frame
+    cmp eax, T_AUDIO
+    je .audio
     xor eax, eax
     jmp .out
+.audio:                         ; <audio controls>: un pulsante (il clic lo gestisce dom.js)
+    lea rax, [t_audio]
+    mov [at_text], rax
+    mov dword [at_tlen], t_audio_len
+    mov dword [at_bg], 0xE0E0E0
+    mov dword [at_kind], 2
+    mov eax, 300
+    mov edx, 32
+    jmp .clamp
 .img:                           ; immagine decodificata se si riesce, altrimenti cornice e testo alternativo
     call img_node
     test rax, rax

@@ -198,6 +198,7 @@ a_border:   db "border", 0
 a_type:     db "type", 0
 k_hidden:   db "hidden", 0
 k_collapse: db "collapse", 0
+k_controls: db "controls", 0
 k_relative: db "relative", 0
 k_absolute: db "absolute", 0
 k_fixed:    db "fixed", 0
@@ -220,6 +221,11 @@ ua:
     db T_LINK, B(S_DISPLAY, D_NONE), 0xFF
     db T_NOSCRIPT, B(S_DISPLAY, D_NONE), 0xFF
     db T_OPTION, B(S_DISPLAY, D_NONE), 0xFF
+    db T_AUDIO, B(S_DISPLAY, D_NONE), 0xFF
+    db T_SOURCE, B(S_DISPLAY, D_NONE), 0xFF
+    db T_TRACK, B(S_DISPLAY, D_NONE), 0xFF
+    db T_PARAM, B(S_DISPLAY, D_NONE), 0xFF
+    db T_BASE, B(S_DISPLAY, D_NONE), 0xFF  ; <audio> si vede solo con controls (style_tree)
     db T_HTML, B(S_DISPLAY, D_BLOCK), 0xFF
     db T_BODY, B(S_DISPLAY, D_BLOCK), D(S_MT, 8), D(S_MR, 8), D(S_MB, 8), D(S_ML, 8), 0xFF
     db T_DIV, B(S_DISPLAY, D_BLOCK), 0xFF
@@ -3171,6 +3177,17 @@ style_tree:
     jne .kids
     call style_node
     mov r12, rax
+    cmp dword [rbx + N_TAG], T_AUDIO    ; <audio controls>: un pulsante nella riga
+    jne .noaud
+    cmp byte [r12 + S_DISPLAY], D_NONE
+    jne .noaud
+    mov rdi, rbx
+    mov rsi, k_controls
+    call get_attr
+    test rax, rax
+    jz .noaud
+    mov byte [r12 + S_DISPLAY], D_INLINE
+.noaud:
     test dword [r12 + S_FLAGS], SF_VHIDDEN
     jz .vis
     mov byte [r12 + S_DISPLAY], D_NONE

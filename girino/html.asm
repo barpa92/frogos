@@ -24,9 +24,10 @@ tag_names:
     db "option", 0, "noscript", 0, "tbody", 0, "thead", 0, "tfoot", 0, "dl", 0, "dt", 0, "dd", 0
     db "aside", 0, "figure", 0, "caption", 0, "iframe", 0, "svg", 0, "canvas", 0, "video", 0
     db "audio", 0, "address", 0, "tt", 0, "s", 0, "del", 0, "ins", 0, "mark", 0, "kbd", 0
+    db "source", 0, "track", 0, "embed", 0, "param", 0, "wbr", 0, "area", 0, "col", 0, "base", 0
     db 0
 ; tag senza contenuto (non si chiudono)
-void_tags:  db T_BR, T_HR, T_IMG, T_INPUT, T_META, T_LINK, 0
+void_tags:  db T_BR, T_HR, T_IMG, T_INPUT, T_META, T_LINK, T_SOURCE, T_TRACK, T_EMBED, T_PARAM, T_WBR, T_AREA, T_COL, T_BASE, 0
 ; tag "a blocco": aprirne uno chiude un <p> rimasto aperto
 block_tags: db T_DIV, T_P, T_H1, T_H2, T_H3, T_H4, T_H5, T_H6, T_UL, T_OL, T_PRE, T_TABLE
             db T_BLOCKQUOTE, T_HR, T_FORM, T_HEADER, T_FOOTER, T_NAV, T_SECTION, T_ARTICLE

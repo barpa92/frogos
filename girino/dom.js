@@ -656,6 +656,10 @@ function __submitForm(form, submitter) {
 }
 function __clickDefault(t) {
   var el = t, tag, ty, form, r, i, name, all;
+  for (r = t; r && r.nodeType === 1; r = r.parentNode) {      // <audio controls>, <video>: un clic avvia o mette in pausa
+    tag = __tag(r);
+    if (tag === 'AUDIO' || tag === 'VIDEO') { if (r.paused) r.play(); else r.pause(); return; }
+  }
   while (el && el.nodeType === 1) {
     tag = __tag(el);
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'LABEL') break;
@@ -910,3 +914,113 @@ document.implementation = {
   },
   hasFeature: function () { return true; }
 };
+// ---- <audio> e <video> (HTMLMediaElement): per ora file WAV (PCM), suonati da un processo figlio su /dev/dsp ----
+(function () {
+  function isMedia(el) { var t = el.tagName; return t === 'AUDIO' || t === 'VIDEO'; }
+  function st(el) {
+    if (!el.__m) el.__m = { id: -1, off: 0, t0: 0, playing: false, ended: false, dur: NaN, timer: 0, vol: 1, muted: false, rate: 1, err: null, ready: 0 };
+    return el.__m;
+  }
+  function fire(el, type) { el.dispatchEvent(new Event(type)); }   // (dispatchEvent chiama anche on<tipo>)
+  function source(el) {
+    var s = el.getAttribute('src'), c, i, kids;
+    if (s) return s;
+    kids = el.children || [];
+    for (i = 0; i < kids.length; i++) {
+      c = kids[i];
+      if (c.tagName === 'SOURCE' && c.getAttribute('src') && (!c.getAttribute('type') || el.canPlayType(c.getAttribute('type')))) return c.getAttribute('src');
+    }
+    return null;
+  }
+  function now(m) { return m.playing ? Math.min(m.dur, m.off + (Date.now() - m.t0) / 1000) : m.off; }
+  function tick(el) {
+    var m = st(el);
+    if (!m.playing) return;
+    if (__mediaDone(m.id)) {
+      m.playing = false; clearInterval(m.timer); m.timer = 0;
+      if (el.hasAttribute('loop')) { m.off = 0; start(el); return; }
+      m.off = m.dur; m.ended = true;
+      fire(el, 'timeupdate'); fire(el, 'pause'); fire(el, 'ended');
+    } else fire(el, 'timeupdate');
+  }
+  var P = __EP;
+  P.load = function () {
+    if (!isMedia(this)) return;
+    var m = st(this), src = source(this);
+    if (m.playing) __mediaStop(m.id);
+    m.playing = false; m.ended = false; m.off = 0; m.err = null; m.ready = 0; m.dur = NaN;
+    if (!src) return;
+    fire(this, 'loadstart');
+    m.id = __mediaOpen(src);
+    if (m.id < 0) {
+      m.err = { code: 4, message: 'Formato non supportato: Girino suona solo file WAV (PCM)' };
+      fire(this, 'error'); return;
+    }
+    m.dur = __mediaInfo(m.id, 3); m.ready = 4;
+    fire(this, 'durationchange'); fire(this, 'loadedmetadata'); fire(this, 'loadeddata'); fire(this, 'canplay'); fire(this, 'canplaythrough');
+  };
+  P.play = function () {
+    var el = this, m;
+    if (!isMedia(el)) return Promise.resolve();
+    m = st(el);
+    if (m.id < 0 && !m.err) el.load();
+    if (m.err || m.id < 0) { var e = new Error(m.err ? m.err.message : 'Nessuna sorgente'); e.name = 'NotSupportedError'; return Promise.reject(e); }
+    if (m.playing) return Promise.resolve();
+    if (m.ended || m.off >= m.dur) { m.off = 0; m.ended = false; }
+    start(el);
+    fire(el, 'play'); fire(el, 'playing');
+    return Promise.resolve();
+  };
+  function start(el) {          // suona da m.off (senza eventi: serve anche allo spostamento)
+    var m = st(el);
+    if (!m.muted && m.vol > 0) __mediaPlay(m.id, Math.floor(m.off * 1000));
+    m.playing = true; m.t0 = Date.now();
+    m.timer = setInterval(function () { tick(el); }, 250);
+  }
+  P.pause = function () {
+    if (!isMedia(this)) return;
+    var m = st(this);
+    if (!m.playing) return;
+    m.off = now(m); m.playing = false;
+    __mediaStop(m.id); clearInterval(m.timer); m.timer = 0;
+    fire(this, 'timeupdate'); fire(this, 'pause');
+  };
+  P.canPlayType = function (t) { return /^audio\/(x-)?(wav|wave)\b/i.test(String(t)) ? 'probably' : ''; };
+  P.fastSeek = function (t) { this.currentTime = t; };
+  function acc(name, get, set) { Object.defineProperty(P, name, { get: get, set: set || function () {}, configurable: true }); }
+  acc('currentTime', function () { return isMedia(this) ? now(st(this)) : undefined; }, function (v) {
+    if (!isMedia(this)) return;
+    var m = st(this), was = m.playing;
+    v = Math.max(0, Number(v) || 0); if (m.dur === m.dur) v = Math.min(v, m.dur);
+    if (was) { __mediaStop(m.id); clearInterval(m.timer); m.playing = false; }
+    m.off = v; m.ended = false;
+    fire(this, 'seeking'); fire(this, 'seeked'); fire(this, 'timeupdate');
+    if (was) start(this);
+  });
+  acc('duration', function () { return isMedia(this) ? st(this).dur : undefined; });
+  acc('paused', function () { return isMedia(this) ? !st(this).playing : undefined; });
+  acc('ended', function () { return isMedia(this) ? st(this).ended : undefined; });
+  acc('readyState', function () { return isMedia(this) ? st(this).ready : undefined; });
+  acc('networkState', function () { return isMedia(this) ? (st(this).id >= 0 ? 1 : 0) : undefined; });
+  acc('error', function () { return isMedia(this) ? st(this).err : undefined; });
+  acc('currentSrc', function () { return isMedia(this) ? (source(this) || '') : undefined; });
+  acc('volume', function () { return isMedia(this) ? st(this).vol : undefined; }, function (v) { if (isMedia(this)) { st(this).vol = Math.max(0, Math.min(1, Number(v))); fire(this, 'volumechange'); } });
+  acc('muted', function () { return isMedia(this) ? st(this).muted : undefined; }, function (v) {
+    if (!isMedia(this)) return;
+    var m = st(this); m.muted = !!v;
+    if (m.playing) { if (m.muted) __mediaStop(m.id); else __mediaPlay(m.id, Math.floor(now(m) * 1000)); }
+    fire(this, 'volumechange');
+  });
+  acc('playbackRate', function () { return isMedia(this) ? 1 : undefined; });
+  acc('loop', function () { return isMedia(this) ? this.hasAttribute('loop') : undefined; }, function (v) { if (isMedia(this)) { if (v) this.setAttribute('loop', ''); else this.removeAttribute('loop'); } });
+  acc('autoplay', function () { return isMedia(this) ? this.hasAttribute('autoplay') : undefined; });
+  acc('controls', function () { return isMedia(this) ? this.hasAttribute('controls') : undefined; }, function (v) { if (isMedia(this)) { if (v) this.setAttribute('controls', ''); else this.removeAttribute('controls'); } });
+  acc('buffered', function () { var d = this.duration; return { length: d === d ? 1 : 0, start: function () { return 0; }, end: function () { return d; } }; });
+  // autoplay: quando la pagina e' pronta
+  document.addEventListener('DOMContentLoaded', function () {
+    var l = document.querySelectorAll('audio[autoplay], video[autoplay]'), i;
+    for (i = 0; i < l.length; i++) l[i].play();
+  });
+})();
+function Audio(src) { var a = document.createElement('audio'); if (src !== undefined) { a.setAttribute('src', String(src)); a.load(); } return a; }
+var HTMLMediaElement = Node, HTMLAudioElement = Node, HTMLVideoElement = Node, HTMLSourceElement = Node;

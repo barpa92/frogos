@@ -281,6 +281,10 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   preventDefault, createEvent), setTimeout/setInterval, location, history, document.currentScript,
   window.x per le variabili globali, matchMedia, performance.mark/measure/timing,
   Intersection/Mutation/ResizeObserver (il primo dice sempre "visibile"). Ogni modifica reimpagina la pagina.
+- **Audio**: `<audio>`/`<video>` con l'API HTMLMediaElement (play/pause con Promise, currentTime anche in
+  scrittura, duration, loop, muted, autoplay, `<source>`, `new Audio()`, eventi). Per ora file WAV (PCM 8/16 bit):
+  `media.asm` scarica e legge l'intestazione, un processo figlio suona su `/dev/dsp` (la finestra resta viva).
+  `<audio controls>` e' un pulsante (clic: suona/ferma); senza controls non si vede.
 - **Rete**: HTTP/1.1 con DNS, redirect, chunked e gzip/deflate (`Accept-Encoding`); la lettura si ferma
   a Content-Length o all'ultimo pezzo anche se il server non chiude; connessione con tempo massimo di 10 s,
   risposte fino a 8 MB (oltre si tronca); prove con un server locale: `python3 girino/tests/http.py`;

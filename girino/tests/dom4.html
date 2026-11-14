@@ -1,0 +1,26 @@
+<!-- <audio>: caricamento di un WAV, durata, eventi, errori (sul PC /dev/dsp non c'e': il figlio esce subito).
+     run.sh confronta le righe "dom:" con dom4.txt -->
+<audio id=a src="beep.wav" controls onloadedmetadata="ev.push('onloadedmetadata')">riserva: non si vede</audio>
+<audio id=nascosto src="beep.wav">neanche questo</audio>
+<audio id=b><source src="x.mp3" type="audio/mpeg"><source src="beep.wav" type="audio/wav"></audio>
+<audio id=c src="non-esiste.wav"></audio>
+<p>dopo</p>
+<script>
+var ev = [], a = document.getElementById('a');
+['loadstart', 'loadedmetadata', 'canplay', 'play', 'playing', 'pause', 'seeked', 'error'].forEach(function (t) { a.addEventListener(t, function () { ev.push(t); }); });
+console.log('dom: prima', a.paused, a.duration !== a.duration, a.canPlayType('audio/wav'), a.canPlayType('audio/mpeg') === '', typeof a.play);
+a.load();
+console.log('dom: caricato', a.duration, a.readyState, a.currentTime, a.paused);
+a.play().then(function () { ev.push('promessa'); });
+console.log('dom: suona', a.paused, a.ended);
+a.currentTime = 0.25; a.pause();
+console.log('dom: fermo', a.paused, Math.round(a.currentTime * 100) / 100);
+var b = document.getElementById('b'); b.load();
+console.log('dom: source', b.currentSrc, b.duration);
+var c = document.getElementById('c'), ce = '';
+c.addEventListener('error', function () { ce = 'errore ' + c.error.code; });
+c.load(); c.play().catch(function (e) { console.log('dom: rifiuto', e.name, ce); });
+var n = new Audio('beep.wav');
+console.log('dom: Audio', n.tagName, n.duration, typeof document.getElementById('nascosto').play);
+setTimeout(function () { console.log('dom: eventi', ev.join(' ')); }, 50);
+</script>

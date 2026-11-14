@@ -1,0 +1,8 @@
+dom: prima true true probably true function
+dom: caricato 0.5 4 0 true
+dom: suona false false
+dom: fermo true 0.25
+dom: source beep.wav 0.5
+dom: Audio AUDIO 0.5 function
+dom: rifiuto NotSupportedError errore 4
+dom: eventi loadstart onloadedmetadata loadedmetadata canplay play playing seeked pause promessa
