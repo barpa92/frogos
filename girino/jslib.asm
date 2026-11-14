@@ -15,7 +15,7 @@ extern obj_find, obj_put, obj_get, native_new, key_from_value, to_string, to_num
 extern global_obj, proto_object, proto_function, proto_array, proto_string, proto_number
 extern proto_boolean, proto_error, k_length, k_prototype, k_constructor, k_name, k_message
 extern str_empty, str_undefined, num_to_str, call_function, collect_keys, parse_index
-extern keys_all
+extern keys_all, global_scope, scope_find
 extern pow_d, fmod_d, fn_prototype, js_run_script, throw_type, make_error, js_throw
 extern num_is_int, str_to_num, js_typeof, get_member, arr_bad_len, arr_too_big
 
@@ -629,7 +629,54 @@ nat_fname:                      ; __fname(f)
     ret
 
 ; ---- array ----------------------------------------------------------------------------
+; array_like: rdi = this -> ZF = 0 se e' un vero array (sennò si passa al JS generico)
+is_real_array:
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .no
+    mov rax, PTR_MASK
+    and rax, rdi
+    cmp dword [rax + O_CLASS], C_ARRAY
+    jne .no
+    test esp, esp               ; ZF = 0
+    ret
+.no:
+    cmp eax, eax                ; ZF = 1
+    ret
+; generic_call: rdi = this, rsi = argomenti, rdx = quanti, rcx = nome C della funzione del prelude
+; (oggetti simili ad array: jQuery fa push.apply(this, elementi) su un oggetto suo)
+generic_call:
+    push rdi
+    push rsi
+    push rdx
+    mov rdi, rcx
+    call intern_c
+    mov rsi, rax
+    mov rdi, [global_scope]
+    call scope_find
+    pop rdx
+    pop rsi
+    pop rdi
+    test rax, rax
+    jz .u
+    mov rcx, rdx
+    mov rdx, rsi
+    mov rsi, rdi
+    mov rdi, [rax + 8]
+    jmp call_function
+.u:
+    mov rax, V_UNDEF
+    ret
+c_pushg: db "__pushGeneric", 0
+c_popg:  db "__popGeneric", 0
+
 nat_push:
+    call is_real_array
+    jnz .arr
+    lea rcx, [c_pushg]
+    jmp generic_call
+.arr:
     push rbx
     push r12
     push r13
@@ -658,6 +705,11 @@ nat_push:
     pop rbx
     ret
 nat_pop:
+    call is_real_array
+    jnz .arr
+    lea rcx, [c_popg]
+    jmp generic_call
+.arr:
     mov rax, PTR_MASK
     and rdi, rax
     mov eax, [rdi + O_LENGTH]

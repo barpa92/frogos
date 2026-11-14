@@ -17,6 +17,19 @@ function __symDesc(s) { var i = s.lastIndexOf("\x03"); return s.slice(1, i); }
 function __def(o, name, f) { o[name] = f; }
 
 // ---- Object -------------------------------------------------------------------------
+// ordine delle chiavi come in JS: prima gli indici interi in ordine crescente, poi le altre come sono state inserite
+var __keys0 = __keys;
+__keys = function (o) {
+  var k = __keys0(o), i, c, num = null, str;
+  for (i = 0; i < k.length; i++) { c = k[i].charCodeAt(0); if (c >= 48 && c <= 57) { num = []; break; } }
+  if (num === null || __isArray(o)) return k;
+  str = [];
+  for (i = 0; i < k.length; i++) {
+    if (/^(0|[1-9][0-9]*)$/.test(k[i]) && k[i].length < 11 && +k[i] < 4294967295) num.push(k[i]); else str.push(k[i]);
+  }
+  num.sort(function (a, b) { return a - b; });
+  return num.concat(str);
+};
 Object.keys = function (o) { return __keys(o); };
 Object.values = function (o) { var k = __keys(o), r = [], i; for (i = 0; i < k.length; i++) r.push(o[k[i]]); return r; };
 Object.entries = function (o) { var k = __keys(o), r = [], i; for (i = 0; i < k.length; i++) r.push([k[i], o[k[i]]]); return r; };
@@ -92,20 +105,37 @@ Array.from = function (src, fn) {
   return r;
 };
 var __AP = Array.prototype;
+// lunghezza di un oggetto qualsiasi (anche "simile ad array", come gli oggetti jQuery)
+function __len(o) { var n = Math.floor(Number(o.length)); return n > 0 ? Math.min(n, 4294967295) : 0; }
+function __pushGeneric() {        // chiamate dai nativi push/pop quando this non e' un vero array
+  var n = __len(this), i;
+  for (i = 0; i < arguments.length; i++) this[n + i] = arguments[i];
+  this.length = n + arguments.length;
+  return this.length;
+}
+function __popGeneric() {
+  var n = __len(this), v;
+  if (n === 0) { this.length = 0; return undefined; }
+  v = this[n - 1]; delete this[n - 1]; this.length = n - 1;
+  return v;
+}
 __AP.shift = function () {
-  if (this.length === 0) return undefined;
-  var v = this[0], i, n = this.length;
+  var n = __len(this), v, i;
+  if (n === 0) { this.length = 0; return undefined; }
+  v = this[0];
   for (i = 1; i < n; i++) this[i - 1] = this[i];
+  if (!__isArray(this)) delete this[n - 1];
   this.length = n - 1;
   return v;
 };
 __AP.unshift = function () {
-  var n = arguments.length, i, len = this.length;
-  if (n === 0) return len;
-  this.length = len + n;
+  var n = arguments.length, i, len = __len(this);
+  if (n === 0) { this.length = len; return len; }
+  if (__isArray(this)) this.length = len + n;
   for (i = len - 1; i >= 0; i--) this[i + n] = this[i];
   for (i = 0; i < n; i++) this[i] = arguments[i];
-  return this.length;
+  this.length = len + n;
+  return len + n;
 };
 function __clampIdx(i, len, dflt) {
   if (i === undefined) return dflt;
@@ -116,23 +146,26 @@ function __clampIdx(i, len, dflt) {
   return i;
 }
 __AP.slice = function (a, b) {
-  var n = this.length, r = [], i;
+  var n = __len(this), r = [], i;
   a = __clampIdx(a, n, 0); b = __clampIdx(b, n, n);
   for (i = a; i < b; i++) r.push(this[i]);
   return r;
 };
 __AP.splice = function (start, del) {
-  var n = this.length, r = [], i, items = [], tail;
+  // generico: anche su oggetti simili ad array
+  var n = __len(this), r = [], i, items = [], tail, k;
   start = __clampIdx(start, n, 0);
-  if (arguments.length < 2) del = n - start;
-  if (del < 0) del = 0;
-  if (del > n - start) del = n - start;
+  if (arguments.length === 0) del = 0;
+  else if (arguments.length < 2) del = n - start;
+  else { del = Math.trunc(Number(del)) || 0; if (del < 0) del = 0; if (del > n - start) del = n - start; }
   for (i = 2; i < arguments.length; i++) items.push(arguments[i]);
   for (i = 0; i < del; i++) r.push(this[start + i]);
-  tail = this.slice(start + del);
-  this.length = start;
-  for (i = 0; i < items.length; i++) this.push(items[i]);
-  for (i = 0; i < tail.length; i++) this.push(tail[i]);
+  tail = __AP.slice.call(this, start + del);
+  k = start;
+  for (i = 0; i < items.length; i++) this[k++] = items[i];
+  for (i = 0; i < tail.length; i++) this[k++] = tail[i];
+  if (!__isArray(this)) for (i = k; i < n; i++) delete this[i];
+  this.length = k;
   return r;
 };
 __AP.concat = function () {
@@ -178,7 +211,7 @@ __AP.includes = function (x) {
   return false;
 };
 __AP.reverse = function () {
-  var i = 0, j = this.length - 1, t;
+  var i = 0, j = __len(this) - 1, t;
   while (i < j) { t = this[i]; this[i] = this[j]; this[j] = t; i++; j--; }
   return this;
 };

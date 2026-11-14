@@ -326,8 +326,8 @@ set_text:
     call cs_of
     mov r12, rax
     push rdx
-    mov qword [rbx + N_FIRST], 0
-    mov qword [rbx + N_LAST], 0
+    mov rdi, rbx                ; i vecchi figli si staccano davvero (prima restava loro il genitore)
+    call clear_kids
     pop rdx
     test rdx, rdx
     jz .r
@@ -339,6 +339,20 @@ set_text:
 .r:
     mov byte [dom_dirty], 1
     pop r12
+    pop rbx
+    ret
+
+; clear_kids: rdi = nodo: toglie tutti i figli (parent/prev/next azzerati)
+clear_kids:
+    push rbx
+    mov rbx, rdi
+.l:
+    mov rdi, [rbx + N_FIRST]
+    test rdi, rdi
+    jz .r
+    call node_remove
+    jmp .l
+.r:
     pop rbx
     ret
 
@@ -360,8 +374,8 @@ set_html:
     mov rcx, r13
     rep movsb
     pop rsi                     ; copia modificabile
-    mov qword [rbx + N_FIRST], 0
-    mov qword [rbx + N_LAST], 0
+    mov rdi, rbx                ; i vecchi figli si staccano davvero
+    call clear_kids
     mov rdi, rbx
     mov rdx, r13
     call html_parse

@@ -183,3 +183,17 @@ console.log(JSON.stringify({ a: 1, b: [1, 2], c: { d: 3 } }, ["a", "c"]), JSON.s
   JSON.stringify(undefined), JSON.stringify(function () {}), JSON.stringify({ u: undefined, f() {}, n: null }), JSON.stringify({ d: new Date(0) }));
 var sh = { x: 1 }; console.log(JSON.stringify([sh, sh, { y: sh }]));
 })();
+(function () {
+// metodi di Array su oggetti "simili ad array" (jQuery: push.apply(this, elementi))
+var o = { length: 0 };
+Array.prototype.push.call(o, "a", "b"); Array.prototype.push.apply(o, ["c"]);
+console.log(o.length, o[0], o[2], JSON.stringify(o));
+var p = { 0: "x", 1: "y", length: 2 };
+console.log(Array.prototype.slice.call(p).join(), Array.prototype.indexOf.call(p, "y"), Array.prototype.map.call(p, function (v) { return v + v; }).join(),
+  Array.prototype.join.call(p, "-"), Array.prototype.pop.call(p), p.length, Array.prototype.filter.call(p, function () { return true; }).length,
+  Array.from(p).length, [].concat.call([1], [2]).length, Array.prototype.every.call(p, function (v) { return typeof v === "string"; }));
+var q = { 0: 3, 1: 1, 2: 2, length: 3 }; Array.prototype.sort.call(q); console.log(q[0], q[1], q[2]);
+var r = { length: 2, 0: "a", 1: "b" }; Array.prototype.splice.call(r, 0, 1); console.log(r.length, r[0]);
+var s = { length: 1, 0: "u" }; Array.prototype.unshift.call(s, "t"); console.log(s.length, s[0], s[1], Array.prototype.reverse.call({ 0: 1, 1: 2, length: 2 })[0]);
+var o = { b: 1, 10: 2, 2: 3, a: 4, "01": 5 }; console.log(Object.keys(o).join(), JSON.stringify(o), Object.entries({ z: 1, 1: 2 }).join("|"))
+})();

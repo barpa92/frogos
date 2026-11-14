@@ -896,3 +896,17 @@ AbortSignal.any = function (list) {
 };
 function AbortController() { this.signal = new AbortSignal(); }
 AbortController.prototype.abort = function (r) { this.signal.__fire(r); };
+// document.implementation: un documento staccato minimo (jQuery 3 lo usa per provare il parser)
+document.implementation = {
+  createHTMLDocument: function (t) {
+    var h = document.createElement('html'), hd = document.createElement('head'), b = document.createElement('body');
+    h.appendChild(hd); h.appendChild(b);
+    return { documentElement: h, head: hd, body: b, title: t === undefined ? '' : String(t), nodeType: 9,
+             createElement: function (n) { return document.createElement(n); },
+             createTextNode: function (x) { return document.createTextNode(x); },
+             createDocumentFragment: function () { return document.createDocumentFragment(); },
+             querySelector: function (q) { return h.querySelector(q); }, querySelectorAll: function (q) { return h.querySelectorAll(q); },
+             getElementById: function (id) { return h.querySelector('#' + id); } };
+  },
+  hasFeature: function () { return true; }
+};

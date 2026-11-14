@@ -70,3 +70,9 @@ try { ac.signal.throwIfAborted(); } catch (e) { ab.push(e.name); }
 ab.push(AbortSignal.abort('x').reason, new AbortController().signal.aborted);
 console.log('dom: abort ' + ab.join(' '));
 </script>
+<script>
+var tc = document.createElement('div'); tc.innerHTML = '<b>1</b><i>2</i>';
+var tb = tc.firstChild; tc.textContent = 'nuovo';
+var th = document.createElement('div'); th.innerHTML = '<u>3</u>'; var tu = th.firstChild; th.innerHTML = '<s>4</s>';
+console.log('dom: textContent ' + [tb.parentNode, tc.childNodes.length, tc.textContent, tu.parentNode, th.firstChild.tagName].join(' '));
+</script>

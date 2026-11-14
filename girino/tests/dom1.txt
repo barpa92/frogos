@@ -14,5 +14,6 @@ dom: api true true true 1 true true false true ranatrue IMG 3 function
 dom: dataset 1 a fooBar+x b 5 5  2 a d true true a/d true false 
 dom: currentScript cs number
 dom: abort on abort true AbortError x false
+dom: textContent  1 nuovo  S
 dom: dopo null
 dom: osservatori io true true number
