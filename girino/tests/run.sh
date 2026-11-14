@@ -12,4 +12,7 @@ done
 for f in girino/tests/media*.html; do         # CSS: colore e testo di ogni riga contro il risultato atteso
   if GIRINO_FONT=girino/tests/font.bin timeout 30 "$G" --run "$f" 800 2>&1 | sed -n 's/^TESTO [0-9]* [0-9]* [0-9]* [0-9]* \(#[0-9a-f]*\) [0-9]* /\1 /p' | cmp -s - "${f%.html}.txt"; then echo "ok   $f"; else echo "DIFF $f"; bad=1; fi
 done
+for f in girino/tests/pos*.html; do           # impaginazione: tutta l'uscita contro il risultato atteso
+  if GIRINO_FONT=girino/tests/font.bin timeout 30 "$G" --run "$PWD/$f" 800 2>&1 | cmp -s - "${f%.html}.txt"; then echo "ok   $f"; else echo "DIFF $f"; bad=1; fi
+done
 exit $bad

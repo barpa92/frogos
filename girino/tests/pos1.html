@@ -1,0 +1,19 @@
+<!-- position: absolute/fixed/relative e testo nascosto ai soli occhi. run.sh confronta tutta l'impaginazione con pos1.txt (coordinate verificate a mano) -->
+<style>
+body { margin: 0 }
+#box { position: relative; margin: 100px 0 0 50px; width: 400px; height: 200px; background: #eeeeee }
+#tl { position: absolute; top: 10px; left: 20px; color: #ff0000 }
+#br { position: absolute; bottom: 10px; right: 10px; color: #00aa00 }
+#fx { position: fixed; top: 0; left: 0; right: 0; background: #000080; color: #ffffff }
+#fb { position: fixed; bottom: 0; left: 0; color: #800080 }
+#rel { position: relative; top: 5px; left: 30px; color: #0000ff }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0) }
+.cl { position: absolute; clip-path: inset(50%) }
+.off { position: absolute; left: -9999px }
+#nest { position: absolute; top: 50px; left: 100px; width: 150px } #in { position: absolute; top: 5px; left: 5px; color: #996600 }
+</style>
+<div id=fx>testata fissa</div>
+<div id=box><span id=tl>alto sinistra</span><span id=br>basso destra</span><div id=nest>annidato<span id=in>dentro</span></div>flusso</div>
+<p id=rel>spostato</p>
+<p>dopo <a class=sr href=#>salta al contenuto</a><span class=cl>nascosto</span><span class=off>fuori</span> fine</p>
+<div id=fb>in fondo</div>

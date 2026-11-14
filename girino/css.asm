@@ -23,6 +23,7 @@ R_SIZEOF    equ 48
 section .data
 global view_w, media_h
 rules:      dq 0
+dyn_ptr:    dq 0
 view_w:     dd 800              ; larghezza della finestra (per % e vw)
 media_h:     dd 600              ; altezza (per le media query)
 
@@ -93,7 +94,8 @@ props:
     db "padding", 0, "padding-top", 0, "padding-right", 0, "padding-bottom", 0, "padding-left", 0
     db "border", 0, "border-width", 0, "border-color", 0, "border-style", 0
     db "width", 0, "height", 0, "max-width", 0, "display", 0, "white-space", 0
-    db "list-style", 0, "list-style-type", 0, "visibility", 0, 0
+    db "list-style", 0, "list-style-type", 0, "visibility", 0
+    db "position", 0, "top", 0, "right", 0, "bottom", 0, "left", 0, "inset", 0, "clip", 0, "clip-path", 0, 0
 align 8
 handlers:
     dq p_color, p_bgcolor, p_bgcolor, p_fontsize, p_weight
@@ -103,6 +105,7 @@ handlers:
     dq p_border, p_bwidth, p_bcolor, p_bstyle
     dq p_width, p_height, p_maxw, p_display, p_ws
     dq p_list, p_list, p_visib
+    dq p_position, p_top, p_right, p_bottom, p_left, p_inset, p_clip, p_clippath
 colors:
 %macro COL 2
     db %1, 0
@@ -175,6 +178,16 @@ k_link:     db "link", 0
 k_root:     db "root", 0
 k_first:    db "first-child", 0
 k_last:     db "last-child", 0
+k_not:      db "not", 0
+a_checked_c: db "checked", 0
+a_disabled_c: db "disabled", 0
+k_only:     db "only-child", 0
+k_empty:    db "empty", 0
+k_checked:  db "checked", 0
+k_disabled: db "disabled", 0
+k_enabled:  db "enabled", 0
+; pseudo-classi dinamiche: al caricamento, senza interazione, non valgono mai
+k_dyn:      db "hover", 0, "focus", 0, "active", 0, "visited", 0, "focus-visible", 0, "focus-within", 0, "target", 0, 0
 a_style:    db "style", 0
 a_href:     db "href", 0
 a_bgcolor:  db "bgcolor", 0
@@ -185,6 +198,14 @@ a_border:   db "border", 0
 a_type:     db "type", 0
 k_hidden:   db "hidden", 0
 k_collapse: db "collapse", 0
+k_relative: db "relative", 0
+k_absolute: db "absolute", 0
+k_fixed:    db "fixed", 0
+k_sticky:   db "sticky", 0
+k_rect:     db "rect(", 0
+k_inset50:  db "inset(50%", 0
+k_inset100: db "inset(100%", 0
+k_circle0:  db "circle(0", 0
 
 ; stile tipico dei tag: tag, poi coppie (campo, valore) terminate da 0xFF.
 ; Campi: offset dentro lo stile; i valori a 32 bit hanno il bit 7 del campo.
@@ -1466,12 +1487,25 @@ add_rules:
 .next:
     cmp r12, r13
     jae .out
-    mov rbx, r12                ; un selettore: fino alla virgola
+    mov rbx, r12                ; un selettore: fino alla virgola (non quelle dentro :not(a, b))
+    xor ecx, ecx
 .c:
     cmp r12, r13
     jae .one
-    cmp byte [r12], ','
-    je .one
+    mov al, [r12]
+    cmp al, '('
+    jne .c1
+    inc ecx
+.c1:
+    cmp al, ')'
+    jne .c2
+    dec ecx
+.c2:
+    cmp al, ','
+    jne .c3
+    test ecx, ecx
+    jle .one
+.c3:
     inc r12
     jmp .c
 .one:
@@ -1488,6 +1522,32 @@ add_rules:
     dec rcx
     jmp .trim
 .have:
+    mov rsi, rbx                ; spazi dentro le parentesi (:not(.a, .b)): via, sul posto,
+    mov rdi, rbx                ; perche' match_sel legge gli spazi come discendenza
+    xor edx, edx
+.cp:
+    cmp rsi, rcx
+    jae .cpd
+    mov al, [rsi]
+    inc rsi
+    cmp al, '('
+    jne .cp1
+    inc edx
+.cp1:
+    cmp al, ')'
+    jne .cp2
+    dec edx
+.cp2:
+    test edx, edx
+    jle .cp3
+    cmp al, ' '
+    jbe .cp
+.cp3:
+    mov [rdi], al
+    inc rdi
+    jmp .cp
+.cpd:
+    mov rcx, rdi
     ; specificita', e scarto di cio' che non si sa trattare
     xor r8d, r8d
     mov rsi, rbx
@@ -1510,6 +1570,32 @@ add_rules:
     jne .s3
     cmp byte [rsi + 1], ':'     ; pseudo-elementi (::before...): non ci sono
     je .skip
+    lea rdi, [rsi + 5]          ; :not( ... ): si salta fino alla parentesi gemella
+    cmp rdi, rcx
+    ja .nn
+    mov eax, [rsi + 1]
+    or eax, 0x00202020
+    cmp eax, 'not('
+    jne .nn
+    add rsi, 5
+    mov edi, 1
+.np:
+    cmp rsi, rcx
+    jae .skip
+    mov al, [rsi]
+    inc rsi
+    cmp al, '('
+    jne .np1
+    inc edi
+.np1:
+    cmp al, ')'
+    jne .np
+    dec edi
+    jnz .np
+    add r8d, 10
+    xor r9d, r9d
+    jmp .sp
+.nn:
     push rcx
     push r8
     push r9
@@ -1523,6 +1609,31 @@ add_rules:
     call .pseudo
     mov rdi, k_last
     call .pseudo
+    mov rdi, k_only
+    call .pseudo
+    mov rdi, k_empty
+    call .pseudo
+    mov rdi, k_checked
+    call .pseudo
+    mov rdi, k_disabled
+    call .pseudo
+    mov rdi, k_enabled
+    call .pseudo
+    lea rdi, [k_dyn]            ; (il puntatore in memoria: .pseudo, se accetta, si
+    mov [dyn_ptr], rdi          ; aspetta la pila com'era)
+.dl:
+    mov rdi, [dyn_ptr]
+    cmp byte [rdi], 0
+    je .dle
+    call .pseudo
+    mov rdi, [dyn_ptr]
+.ds:
+    inc rdi
+    cmp byte [rdi - 1], 0
+    jne .ds
+    mov [dyn_ptr], rdi
+    jmp .dl
+.dle:
     pop rsi
     pop r9
     pop r8
@@ -1769,6 +1880,50 @@ match_compound:
 .pseudo:
     call ident_end
     push rcx
+    mov rdi, k_not
+    call kw_eq
+    test eax, eax
+    jz .pn0
+    cmp rcx, r13
+    jae .pn0
+    cmp byte [rcx], '('
+    je .pnot
+.pn0:
+    lea rdi, [k_dyn]            ; :hover, :focus...: mai, al caricamento
+.pd:
+    cmp byte [rdi], 0
+    je .pd2
+    push rdi
+    call kw_eq
+    pop rdi
+    test eax, eax
+    jnz .pnever
+.pds:
+    inc rdi
+    cmp byte [rdi - 1], 0
+    jne .pds
+    jmp .pd
+.pd2:
+    mov rdi, k_only
+    call kw_eq
+    test eax, eax
+    jnz .ponly
+    mov rdi, k_empty
+    call kw_eq
+    test eax, eax
+    jnz .pempty
+    mov rdi, k_checked
+    call kw_eq
+    test eax, eax
+    jnz .pchecked
+    mov rdi, k_disabled
+    call kw_eq
+    test eax, eax
+    jnz .pdisabled
+    mov rdi, k_enabled
+    call kw_eq
+    test eax, eax
+    jnz .penabled
     mov rdi, k_link
     call kw_eq
     test eax, eax
@@ -1787,6 +1942,142 @@ match_compound:
     jnz .plast
     pop rcx
     jmp .no
+.pnever:
+    pop rcx
+    jmp .no
+.pnot:                          ; :not(a, b...): nessuno dei selettori deve valere
+    pop rcx
+    lea r8, [rcx + 1]           ; inizio del primo selettore
+    mov r9, r8
+    mov r10d, 1                 ; profondita' delle parentesi
+.nl:
+    cmp r9, r13
+    jae .no
+    mov al, [r9]
+    cmp al, '('
+    jne .n1
+    inc r10d
+    jmp .nnext
+.n1:
+    cmp al, ')'
+    jne .n2
+    dec r10d
+    jz .npart
+    jmp .nnext
+.n2:
+    cmp al, ','
+    jne .nnext
+    cmp r10d, 1
+    jne .nnext
+.npart:                         ; r8..r9 = un selettore della lista
+    push r8
+    push r9
+    push r10
+.tr1:
+    cmp r8, r9
+    jae .tr2
+    cmp byte [r8], ' '
+    ja .tr2
+    inc r8
+    jmp .tr1
+.tr2:
+    mov rdx, r9
+.tr3:
+    cmp rdx, r8
+    jbe .tr4
+    cmp byte [rdx - 1], ' '
+    ja .tr4
+    dec rdx
+    jmp .tr3
+.tr4:
+    xor eax, eax
+    cmp rdx, r8
+    je .tr5
+    mov rdi, rbx
+    mov rsi, r8
+    call match_compound
+.tr5:
+    pop r10
+    pop r9
+    pop r8
+    test eax, eax
+    jnz .no                     ; uno vale: :not non vale
+    cmp byte [r9], ')'
+    je .ndone
+    inc r9
+    mov r8, r9
+    jmp .nl
+.nnext:
+    inc r9
+    jmp .nl
+.ndone:
+    lea r12, [r9 + 1]
+    jmp .rest
+.ponly:
+    pop r12
+    mov rax, rbx
+.po1:
+    mov rax, [rax + N_PREV]
+    test rax, rax
+    jz .po2
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    je .no
+    jmp .po1
+.po2:
+    mov rax, rbx
+.po3:
+    mov rax, [rax + N_NEXT]
+    test rax, rax
+    jz .rest
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    je .no
+    jmp .po3
+.pempty:                        ; nessun elemento figlio e nessun testo
+    pop r12
+    mov rax, [rbx + N_FIRST]
+.pe1:
+    test rax, rax
+    jz .rest
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    je .no
+    cmp dword [rax + N_TYPE], NT_TEXT
+    jne .pe2
+    cmp qword [rax + N_TLEN], 0
+    jne .no
+.pe2:
+    mov rax, [rax + N_NEXT]
+    jmp .pe1
+.pchecked:
+    pop r12
+    mov rsi, a_checked_c
+    jmp .pattr
+.pdisabled:
+    pop r12
+    mov rsi, a_disabled_c
+.pattr:
+    mov rdi, rbx
+    call get_attr
+    test rax, rax
+    jz .no
+    jmp .rest
+.penabled:
+    pop r12
+    mov eax, [rbx + N_TAG]
+    cmp eax, T_INPUT
+    je .pen
+    cmp eax, T_BUTTON
+    je .pen
+    cmp eax, T_SELECT
+    je .pen
+    cmp eax, T_TEXTAREA
+    jne .no
+.pen:
+    mov rdi, rbx
+    mov rsi, a_disabled_c
+    call get_attr
+    test rax, rax
+    jnz .no
+    jmp .rest
 .plink:
     pop r12
     cmp dword [rbx + N_TAG], T_A
@@ -2358,6 +2649,110 @@ p_bstyle:
 DIM p_width, S_WIDTH
 DIM p_height, S_HEIGHT
 DIM p_maxw, S_MAXW
+DIM p_top, S_TOP
+DIM p_right, S_RIGHT
+DIM p_bottom, S_BOTTOM
+DIM p_left, S_LEFT
+
+p_position:
+    push rbx
+    mov rbx, rdi
+    call token
+    xor r8d, r8d
+%macro POSKW 2
+    mov rdi, %1
+    call kw_eq
+    test eax, eax
+    jz %%n
+    mov r8d, %2
+%%n:
+%endmacro
+    POSKW k_relative, POS_RELATIVE
+    POSKW k_absolute, POS_ABSOLUTE
+    POSKW k_fixed, POS_FIXED
+    POSKW k_sticky, POS_STICKY
+    mov [rbx + S_POS], r8d
+    pop rbx
+    ret
+
+p_inset:                        ; inset: un valore per i quattro lati (il caso comune: inset: 0)
+    push rdi
+    call token
+    call css_len
+    pop rdi
+    jc .r
+    mov [rdi + S_TOP], eax
+    mov [rdi + S_RIGHT], eax
+    mov [rdi + S_BOTTOM], eax
+    mov [rdi + S_LEFT], eax
+.r:
+    ret
+
+; clip: rect(...) e clip-path: inset(50%) / circle(0): il trucco per nascondere il testo
+; ai soli occhi (resta per i lettori di schermo). Vale con position absolute/fixed.
+p_clip:
+    and dword [rdi + S_FLAGS], ~SF_CLIP0
+    push rdi
+    mov rdi, k_rect
+    call cl_starts
+    pop rdi
+    jz .r
+    or dword [rdi + S_FLAGS], SF_CLIP0
+.r:
+    ret
+p_clippath:
+    and dword [rdi + S_FLAGS], ~SF_CLIP0
+    push rdi
+    mov rdi, k_inset50
+    call cl_starts
+    jnz .yes
+    mov rdi, k_inset100
+    call cl_starts
+    jnz .yes
+    mov rdi, k_circle0
+    call cl_starts
+.yes:
+    pop rdi
+    jz .r
+    or dword [rdi + S_FLAGS], SF_CLIP0
+.r:
+    ret
+; cl_starts: rsi..rdx = valore, rdi = parola (minuscola) -> ZF = 0 se il valore comincia cosi'
+cl_starts:
+    push rsi
+.sp:
+    cmp rsi, rdx
+    jae .no
+    cmp byte [rsi], ' '
+    ja .c
+    inc rsi
+    jmp .sp
+.c:
+    mov al, [rdi]
+    test al, al
+    jz .yes
+    cmp rsi, rdx
+    jae .no
+    mov cl, [rsi]
+    cmp cl, 'A'
+    jb .cc
+    cmp cl, 'Z'
+    ja .cc
+    or cl, 0x20
+.cc:
+    cmp al, cl
+    jne .no
+    inc rsi
+    inc rdi
+    jmp .c
+.yes:
+    pop rsi
+    test esp, esp               ; ZF = 0
+    ret
+.no:
+    pop rsi
+    cmp eax, eax                ; ZF = 1
+    ret
 
 p_display:
     push rbx
@@ -2457,6 +2852,10 @@ style_node:
     mov dword [r13 + S_WIDTH], AUTO
     mov dword [r13 + S_HEIGHT], AUTO
     mov dword [r13 + S_MAXW], AUTO
+    mov dword [r13 + S_TOP], AUTO   ; position: static, offset automatici
+    mov dword [r13 + S_RIGHT], AUTO
+    mov dword [r13 + S_BOTTOM], AUTO
+    mov dword [r13 + S_LEFT], AUTO
     test r12, r12
     jz .ua
     mov eax, [r12]              ; ereditati: i primi 8 byte (meno display) e il colore

@@ -13,7 +13,7 @@ bits 64
 %include "g.inc"
 
 extern img_get, url_resolve, cur_url, adv_char
-extern salloc, scratch_reset, get_attr, parse_uint, str_eq_c, style_tree, view_w
+extern salloc, scratch_reset, get_attr, parse_uint, str_eq_c, style_tree, view_w, media_h
 
 TB_N        equ 0               ; colonne
 TB_MIN      equ 4               ; somma delle larghezze minime
@@ -46,6 +46,12 @@ at_ph:      resd 1              ; il testo e' il segnaposto (grigio)
 line_prev:  resq 1              ; l'ultimo elemento prima della riga in corso
 items_head: resq 1
 items_tail: resq 1
+ABS_MAX     equ 1024
+abs_node:   resq ABS_MAX        ; elementi absolute/fixed in attesa (fuori dal flusso)
+abs_sx:     resd ABS_MAX        ; la loro posizione "statica" (dove sarebbero stati)
+abs_sy:     resd ABS_MAX
+abs_n:      resd 1
+abs_maxy:   resd 1
 blk_bg:     resq 1              ; sfondo e cornice dell'ultimo blocco chiuso
 blk_border: resq 1
 at_text:    resq 1
@@ -1251,6 +1257,12 @@ flow_children:
     jz .n
     cmp byte [r13 + S_DISPLAY], D_NONE
     je .n
+    cmp dword [r13 + S_POS], POS_ABSOLUTE
+    jb .inflow
+    mov rdi, rbx                ; absolute/fixed: fuori dal flusso, si mette dopo
+    call abs_defer
+    jmp .n
+.inflow:
     cmp dword [rbx + N_TAG], T_BR
     je .br
     mov rdi, rbx
@@ -1267,10 +1279,27 @@ flow_children:
     je .inline
     cmp eax, D_IBLOCK
     je .inline
+    cmp dword [r13 + S_POS], POS_RELATIVE
+    jae .rel
+.blk:
     cmp eax, D_TABLE
     je .table
     call layout_block
     jmp .n
+.rel:                           ; relative/sticky a blocco: al suo posto, poi spostato
+    push qword [items_tail]
+    push rax
+    call .blkcall
+    pop rax
+    pop rsi
+    mov rdi, rbx
+    call rel_shift
+    jmp .n
+.blkcall:
+    mov rdi, rbx
+    cmp eax, D_TABLE
+    je layout_table
+    jmp layout_block
 .table:
     call layout_table
     jmp .n
@@ -1498,7 +1527,14 @@ layout_block:
     jle .h2
     test eax, PCT
     jnz .h2
-    add eax, B_START
+    mov ecx, B_TOP              ; da dove comincia il contenuto: se il margine sopra era
+    add ecx, [r12 + S_BW]       ; ancora in sospeso, B_START non lo comprende
+    add ecx, [r12 + S_PT]
+    cmp ecx, B_START
+    jge .hb
+    mov ecx, B_START
+.hb:
+    add eax, ecx
     mov ecx, [ly]
     add ecx, [lpend]
     cmp ecx, eax
@@ -1762,6 +1798,8 @@ measure_children:               ; rdi = elemento
     jz .n
     cmp byte [r13 + S_DISPLAY], D_NONE
     je .n
+    cmp dword [r13 + S_POS], POS_ABSOLUTE   ; fuori dal flusso: non allarga nessuno
+    jae .n
     cmp dword [rbx + N_TAG], T_BR
     jne .nobr
     call m_break
@@ -2456,6 +2494,435 @@ layout_table:
 ; ============================================================================
 ;  La pagina intera
 ; ============================================================================
+; ============================================================================
+;  position: relative, absolute, fixed (sticky come relative)
+; ============================================================================
+; abs_defer: rdi = elemento absolute/fixed: in attesa, con la posizione che avrebbe avuto
+abs_defer:
+    mov eax, [abs_n]
+    cmp eax, ABS_MAX
+    jae .r
+    mov [abs_node + rax * 8], rdi
+    mov ecx, [lcx]
+    cmp byte [line_open], 0
+    je .x
+    add ecx, [line_x]
+.x:
+    mov [abs_sx + rax * 4], ecx
+    mov ecx, [ly]
+    add ecx, [lpend]
+    mov [abs_sy + rax * 4], ecx
+    inc dword [abs_n]
+.r:
+    ret
+
+; off_val: eax = valore di S_TOP/... , ecx = base per le percentuali -> eax (AUTO resta AUTO)
+off_val:
+    cmp eax, AUTO
+    je .r
+    mov edx, eax                ; percentuale: solo se positiva col bit PCT (i negativi lo hanno acceso)
+    and edx, 0xC0000000
+    cmp edx, PCT
+    jne .r
+    and eax, 0xFFFF
+    imul eax, ecx
+    cdq
+    mov r11d, 100
+    idiv r11d
+.r:
+    ret
+
+; shift_items: rsi = ultimo elemento prima (0 = dall'inizio), edx = dx, ecx = dy: sposta tutto il resto
+shift_items:
+    mov rax, rsi
+    test rax, rax
+    jz .head
+    mov rax, [rax + I_NEXT]
+    jmp .l
+.head:
+    mov rax, [items_head]
+.l:
+    test rax, rax
+    jz .r
+    add [rax + I_X], edx
+    add [rax + I_Y], ecx
+    mov rax, [rax + I_NEXT]
+    jmp .l
+.r:
+    ret
+
+; shift_boxes: rdi = elemento, edx = dx, ecx = dy: sposta i riquadri dell'elemento e dei discendenti
+shift_boxes:
+    mov rax, rdi
+.v:
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    jne .kids
+    add [rax + N_X], edx
+    add [rax + N_Y], ecx
+.kids:
+    mov r8, [rax + N_FIRST]
+    test r8, r8
+    jz .next
+    mov rax, r8
+    jmp .v
+.next:
+    cmp rax, rdi
+    je .r
+    mov r8, [rax + N_NEXT]
+    test r8, r8
+    jnz .sib
+    mov rax, [rax + N_PARENT]
+    test rax, rax
+    jz .r
+    jmp .next
+.sib:
+    mov rax, r8
+    jmp .v
+.r:
+    ret
+
+; rel_shift: rdi = elemento relative appena impaginato, rsi = ultimo elemento di disegno prima di lui
+rel_shift:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rsi
+    mov r8, [rbx + N_STYLE]
+    xor r9d, r9d                ; dx
+    mov eax, [r8 + S_LEFT]
+    mov ecx, [lcw]
+    call off_val
+    cmp eax, AUTO
+    jne .dx
+    mov eax, [r8 + S_RIGHT]
+    call off_val
+    cmp eax, AUTO
+    je .ddy
+    neg eax
+.dx:
+    mov r9d, eax
+.ddy:
+    xor r10d, r10d              ; dy (le percentuali in verticale non si risolvono: 0)
+    mov eax, [r8 + S_TOP]
+    xor ecx, ecx
+    call off_val
+    cmp eax, AUTO
+    jne .dy
+    mov eax, [r8 + S_BOTTOM]
+    call off_val
+    cmp eax, AUTO
+    je .go
+    neg eax
+.dy:
+    mov r10d, eax
+.go:
+    mov eax, r9d
+    or eax, r10d
+    jz .r
+    mov rsi, r12
+    mov edx, r9d
+    mov ecx, r10d
+    call shift_items
+    mov rdi, rbx
+    mov edx, r9d
+    mov ecx, r10d
+    call shift_boxes
+.r:
+    pop r12
+    pop rbx
+    ret
+
+; layout_abs: dispone gli elementi in attesa (anche quelli che si aggiungono intanto: annidati)
+%define A_CBX   [rsp]
+%define A_CBY   [rsp + 4]
+%define A_CBW   [rsp + 8]
+%define A_CBH   [rsp + 12]
+%define A_L     [rsp + 16]
+%define A_R     [rsp + 20]
+%define A_T     [rsp + 24]
+%define A_B     [rsp + 28]
+%define A_X0    [rsp + 32]
+%define A_Y0    [rsp + 36]
+%define A_W     [rsp + 40]
+%define A_TAIL  [rsp + 48]
+%define A_SAVE  rsp + 64        ; stato dell'impaginazione salvato (48 byte)
+layout_abs:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 120
+    xor r15d, r15d              ; indice
+.next:
+    cmp r15d, [abs_n]
+    jae .done
+    mov rbx, [abs_node + r15 * 8]
+    mov r12, [rbx + N_STYLE]
+    test dword [r12 + S_FLAGS], SF_CLIP0    ; nascosto ai soli occhi: non si disegna
+    jnz .skip
+    mov eax, [r12 + S_WIDTH]    ; 1x1 px (o 0): idem (sr-only, visually-hidden)
+    cmp eax, 1
+    jbe .skip
+    mov eax, [r12 + S_HEIGHT]
+    cmp eax, 1
+    jbe .skip
+    ; contenitore: l'antenato posizionato piu' vicino gia' impaginato, o la finestra
+    xor eax, eax
+    mov A_CBX, eax
+    mov A_CBY, eax
+    mov eax, [view_w]
+    mov A_CBW, eax
+    mov eax, [media_h]
+    test eax, eax
+    jnz .vh
+    mov eax, 600
+.vh:
+    mov A_CBH, eax
+    cmp dword [r12 + S_POS], POS_FIXED
+    je .cbok
+    mov rax, [rbx + N_PARENT]
+.anc:
+    test rax, rax
+    jz .cbok
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    jne .up
+    mov rcx, [rax + N_STYLE]
+    test rcx, rcx
+    jz .up
+    cmp dword [rcx + S_POS], POS_STATIC
+    je .up
+    cmp dword [rax + N_W], 0
+    jle .up
+    mov ecx, [rax + N_X]
+    mov A_CBX, ecx
+    mov ecx, [rax + N_Y]
+    mov A_CBY, ecx
+    mov ecx, [rax + N_W]
+    mov A_CBW, ecx
+    mov ecx, [rax + N_H]
+    mov A_CBH, ecx
+    jmp .cbok
+.up:
+    mov rax, [rax + N_PARENT]
+    jmp .anc
+.cbok:
+    mov eax, [r12 + S_LEFT]
+    mov ecx, A_CBW
+    call off_val
+    mov A_L, eax
+    mov eax, [r12 + S_RIGHT]
+    mov ecx, A_CBW
+    call off_val
+    mov A_R, eax
+    mov eax, [r12 + S_TOP]
+    mov ecx, A_CBH
+    call off_val
+    mov A_T, eax
+    mov eax, [r12 + S_BOTTOM]
+    mov ecx, A_CBH
+    call off_val
+    mov A_B, eax
+    ; larghezza disponibile
+    mov r13d, A_CBW
+    mov eax, A_L
+    cmp eax, AUTO
+    je .w1
+    sub r13d, eax
+.w1:
+    mov eax, A_R
+    cmp eax, AUTO
+    je .w2
+    sub r13d, eax
+.w2:
+    cmp r13d, 8
+    jge .w3
+    mov r13d, 8
+.w3:
+    ; senza larghezza e con un lato libero: quanto chiede il contenuto (shrink-to-fit)
+    cmp dword [r12 + S_WIDTH], AUTO
+    jne .wset
+    mov eax, A_L
+    cmp eax, AUTO
+    je .shrink
+    mov eax, A_R
+    cmp eax, AUTO
+    jne .wset
+.shrink:
+    mov rdi, rbx
+    call measure_block          ; eax = minimo, edx = massimo (margini compresi)
+    cmp edx, r13d
+    jge .wset
+    cmp edx, 8
+    jl .wset
+    mov r13d, edx
+.wset:
+    mov A_W, r13d
+    ; x: da sinistra, da destra, o dove sarebbe stato
+    mov eax, A_L
+    cmp eax, AUTO
+    je .x1
+    add eax, A_CBX
+    jmp .x3
+.x1:
+    mov eax, A_R
+    cmp eax, AUTO
+    je .x2
+    mov ecx, A_CBX
+    add ecx, A_CBW
+    sub ecx, eax
+    sub ecx, r13d
+    mov eax, ecx
+    jmp .x3
+.x2:
+    mov eax, [abs_sx + r15 * 4]
+.x3:
+    mov A_X0, eax
+    mov eax, A_T
+    cmp eax, AUTO
+    je .y1
+    add eax, A_CBY
+    jmp .y2
+.y1:
+    mov eax, [abs_sy + r15 * 4]
+    cmp dword A_B, AUTO
+    je .y2
+    mov eax, A_CBY              ; dal basso: prima si impagina, poi si sposta
+.y2:
+    mov A_Y0, eax
+    ; stato dell'impaginazione: si salva, si dispone, si ripristina
+    lea rdi, [A_SAVE]
+    call lay_save
+    mov rax, [items_tail]
+    mov A_TAIL, rax
+    mov eax, A_Y0
+    mov [ly], eax
+    xor eax, eax
+    mov [lpend], eax
+    mov [line_x], eax
+    mov [line_h], eax
+    mov [line_open], al
+    mov [line_space], al
+    mov [lalign], al
+    mov [force_w], al
+    mov [nowrap], al
+    mov rax, [items_tail]
+    mov [line_prev], rax
+    mov eax, A_X0
+    mov [lcx], eax
+    mov eax, A_W
+    mov [lcw], eax
+    mov rdi, rbx
+    call atomic_info
+    test eax, eax
+    jz .block
+    mov rdi, rbx                ; un'immagine o un campo: su una riga sua
+    call flow_atomic
+    call line_flush
+    jmp .placed
+.block:
+    mov rdi, rbx
+    call layout_block
+.placed:
+    cmp dword A_B, AUTO         ; bottom: si sposta perche' il fondo stia li'
+    je .nob
+    cmp dword A_T, AUTO
+    jne .nob
+    mov ecx, A_CBY
+    add ecx, A_CBH
+    sub ecx, A_B
+    mov eax, [ly]
+    add eax, [lpend]
+    sub ecx, eax                ; dy = fondo voluto - fondo ottenuto
+    mov rsi, A_TAIL
+    xor edx, edx
+    push rcx
+    call shift_items
+    pop rcx
+    mov rdi, rbx
+    xor edx, edx
+    call shift_boxes
+    jmp .ymax
+.nob:
+.ymax:
+    cmp dword [r12 + S_POS], POS_FIXED
+    je .rest
+    mov eax, [rbx + N_Y]
+    add eax, [rbx + N_H]
+    cmp eax, [abs_maxy]
+    jle .rest
+    mov [abs_maxy], eax
+.rest:
+    lea rdi, [A_SAVE]
+    call lay_restore
+.skip:
+    inc r15d
+    jmp .next
+.done:
+    add rsp, 120
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; lay_save / lay_restore: rdi = 48 byte
+lay_save:
+    mov eax, [ly]
+    mov [rdi], eax
+    mov eax, [lpend]
+    mov [rdi + 4], eax
+    mov eax, [lcx]
+    mov [rdi + 8], eax
+    mov eax, [lcw]
+    mov [rdi + 12], eax
+    mov eax, [line_x]
+    mov [rdi + 16], eax
+    mov eax, [line_h]
+    mov [rdi + 20], eax
+    mov rax, [line_prev]
+    mov [rdi + 24], rax
+    mov al, [line_open]
+    mov [rdi + 32], al
+    mov al, [line_space]
+    mov [rdi + 33], al
+    mov al, [lalign]
+    mov [rdi + 34], al
+    mov al, [force_w]
+    mov [rdi + 35], al
+    mov al, [nowrap]
+    mov [rdi + 36], al
+    ret
+lay_restore:
+    mov eax, [rdi]
+    mov [ly], eax
+    mov eax, [rdi + 4]
+    mov [lpend], eax
+    mov eax, [rdi + 8]
+    mov [lcx], eax
+    mov eax, [rdi + 12]
+    mov [lcw], eax
+    mov eax, [rdi + 16]
+    mov [line_x], eax
+    mov eax, [rdi + 20]
+    mov [line_h], eax
+    mov rax, [rdi + 24]
+    mov [line_prev], rax
+    mov al, [rdi + 32]
+    mov [line_open], al
+    mov al, [rdi + 33]
+    mov [line_space], al
+    mov al, [rdi + 34]
+    mov [lalign], al
+    mov al, [rdi + 35]
+    mov [force_w], al
+    mov al, [rdi + 36]
+    mov [nowrap], al
+    ret
+
 ; page_layout: rdi = documento, esi = larghezza -> rax = lista di disegno
 ; (page_h = altezza della pagina, page_bg = colore di fondo)
 page_layout:
@@ -2483,6 +2950,8 @@ page_layout:
     mov [force_w], al
     mov [nowrap], al
     mov [lcw], r12d
+    mov [abs_n], eax
+    mov [abs_maxy], eax
     mov dword [page_bg], 0xFFFFFF
     mov rdi, rbx
     call flow_children
@@ -2490,6 +2959,12 @@ page_layout:
     mov eax, [ly]
     add eax, [lpend]
     mov [page_h], eax
+    call layout_abs             ; poi gli elementi absolute/fixed, sopra il resto
+    mov eax, [abs_maxy]
+    cmp eax, [page_h]
+    jle .ph
+    mov [page_h], eax
+.ph:
     mov rax, [items_head]
     pop r12
     pop rbx

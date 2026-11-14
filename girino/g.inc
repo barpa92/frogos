@@ -82,7 +82,17 @@ S_WIDTH     equ 56              ; dword: px, AUTO, oppure percentuale | PCT
 S_HEIGHT    equ 60
 S_MAXW      equ 64
 S_FLAGS     equ 68              ; dword: SF_*
-S_SIZEOF    equ 72
+S_POS       equ 72              ; dword: POS_*
+S_TOP       equ 76              ; dword: px, AUTO, percentuale | PCT (come S_WIDTH)
+S_RIGHT     equ 80
+S_BOTTOM    equ 84
+S_LEFT      equ 88
+S_SIZEOF    equ 96
+POS_STATIC  equ 0
+POS_RELATIVE equ 1
+POS_ABSOLUTE equ 2
+POS_FIXED   equ 3
+POS_STICKY  equ 4
 
 D_NONE      equ 0
 D_BLOCK     equ 1
@@ -99,6 +109,7 @@ SF_MLAUTO   equ 1               ; margin-left: auto
 SF_MRAUTO   equ 2
 SF_CENTER   equ 4               ; tabella da centrare
 SF_VHIDDEN  equ 8               ; visibility: hidden/collapse
+SF_CLIP0    equ 16              ; clip/clip-path che non lascia vedere nulla (testo per i lettori di schermo)
 
 ; --- elemento della lista di disegno -------------------------------------------------
 I_TYPE      equ 0               ; dword: IT_*
