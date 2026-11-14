@@ -1258,7 +1258,10 @@ flow_children:
     cmp byte [r13 + S_DISPLAY], D_NONE
     je .n
     cmp dword [r13 + S_POS], POS_ABSOLUTE
-    jb .inflow
+    je .out_of_flow
+    cmp dword [r13 + S_POS], POS_FIXED
+    jne .inflow                 ; (sticky vale 4: resta nel flusso, come relative)
+.out_of_flow:
     mov rdi, rbx                ; absolute/fixed: fuori dal flusso, si mette dopo
     call abs_defer
     jmp .n
@@ -1799,7 +1802,9 @@ measure_children:               ; rdi = elemento
     cmp byte [r13 + S_DISPLAY], D_NONE
     je .n
     cmp dword [r13 + S_POS], POS_ABSOLUTE   ; fuori dal flusso: non allarga nessuno
-    jae .n
+    je .n
+    cmp dword [r13 + S_POS], POS_FIXED
+    je .n
     cmp dword [rbx + N_TAG], T_BR
     jne .nobr
     call m_break
