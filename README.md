@@ -274,7 +274,9 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   Intersection/Mutation/ResizeObserver (il primo dice sempre "visibile"). Ogni modifica reimpagina la pagina.
 - **Rete**: HTTP/1.1 con DNS, redirect, chunked e gzip/deflate (`Accept-Encoding`); la lettura si ferma
   a Content-Length o all'ultimo pezzo anche se il server non chiude; connessione con tempo massimo di 10 s,
-  risposte fino a 8 MB (oltre si tronca); prove con un server locale: `python3 girino/tests/http.py`; **HTTPS** con TLS 1.3 scritto in assembly
+  risposte fino a 8 MB (oltre si tronca); prove con un server locale: `python3 girino/tests/http.py`;
+  fogli, script e immagini di una pagina si scaricano in parallelo (`prefetch.asm`: fino a 6 processi
+  figli, ognuno col suo TLS, risultati su pipe); **HTTPS** con TLS 1.3 scritto in assembly
   (X25519; cifrari ChaCha20-Poly1305, AES-128-GCM/SHA-256 e AES-256-GCM/SHA-384; HMAC/HKDF con SHA-256 o SHA-384: `sha256.asm`, `sha512.asm`, `x25519.asm`, `chacha.asm`, `gcm.asm`, `tls.asm`).
   Le primitive sono confrontate con hashlib/cryptography e il TLS con `openssl s_server`
   (`make test-crypto`). `girino --get URL` scarica una pagina e ne scrive il contenuto; se il TLS fallisce, il messaggio
