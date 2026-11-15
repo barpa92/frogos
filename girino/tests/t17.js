@@ -236,3 +236,14 @@ console.log('nt err', new NE('x') instanceof NE, NA.name, (function nome() {}).n
   console.log(typeof o.parent?.x.y, o.a?.b?.c?.(), (o.parent?.x) === undefined, o.a.b?.d?.e);
   var n = null; console.log(n?.a.b.c, n?.[0].x, o.a?.b.c.call(null));
 }
+{ // BigInt (128 bit)
+  var a = BigInt(4294967295), b = 123n, c = 0xffn;
+  console.log(typeof a, String(a), b + 1n, c, b * b, -b, ~b, 10n / 3n, -10n / 3n, 10n % 3n, -10n % 3n, 2n ** 64n, 2n ** 100n);
+  console.log(BigInt.asUintN(64, -1n), BigInt.asIntN(64, 2n ** 63n), BigInt.asIntN(32, 4294967295n), BigInt.asUintN(32, -1n));
+  console.log((BigInt.asUintN(32, BigInt(7)) << BigInt(32)) + BigInt.asUintN(32, BigInt(-1)), 1n << 70n, -1n >> 3n, 255n & 15n, 5n | 2n, 6n ^ 3n);
+  console.log(Number(a & BigInt(4294967295)) >>> 0, Number(2n ** 53n), Number(-5n), parseInt("42"), BigInt("  -77 "), BigInt("0x10"), BigInt(true));
+  console.log(1n === 1n, 1n == 1, 2n > 1, 1n < 2n, 0n ? 'v' : 'f', [3n, 1n].indexOf(1n), (2n ** 64n).toString(16), (-255n).toString(2), `${b}`, b + "x");
+  try { 1n + 1 } catch (e) { console.log(e.constructor.name, e.message.slice(0, 15)) }
+  try { BigInt(1.5) } catch (e) { console.log(e.constructor.name) }
+  console.log(BigInt(Number.MAX_SAFE_INTEGER), BigInt(-Number.MAX_SAFE_INTEGER), BigInt(1e20), JSON.stringify({ n: Number(3n) }), b.toLocaleString === undefined);
+}

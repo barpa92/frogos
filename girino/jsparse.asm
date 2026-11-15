@@ -2074,6 +2074,8 @@ parse_primary:
     mov eax, [tok_type]
     cmp eax, TK_NUM
     je .num
+    cmp eax, TK_BIGINT
+    je .bigint
     cmp eax, TK_STR
     je .str
     cmp eax, TK_TEMPLATE
@@ -2094,6 +2096,12 @@ parse_primary:
 .bad:
     lea rdi, [m_unexpected]
     jmp throw_syntax
+.bigint:
+    mov edi, E_BIGINT
+    call node_new
+    mov rcx, [tok_val]
+    mov [rax + JN_A], rcx
+    jmp .adv
 .num:
     mov edi, E_NUM
     call node_new

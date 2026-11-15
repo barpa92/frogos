@@ -10,6 +10,7 @@ bits 64
 %include "js.inc"
 
 extern galloc, palloc, str_new, str_from_c, str_concat, intern_c, obj_new, arr_new, arr_push
+extern big_init
 extern def_accessor, nat_gen_next, nat_gen_throw, nat_gen_return, nat_ret_this, gen_proto, sym_iterator
 extern obj_find, obj_put, obj_get, native_new, key_from_value, to_string, to_number, to_bool
 extern global_obj, proto_object, proto_function, proto_array, proto_string, proto_number
@@ -95,6 +96,11 @@ def_native:
     or rdx, rax
     mov rdi, rbx
     mov rsi, r12
+    call obj_put
+    mov rdi, r13                ; il nome della funzione (Function.prototype.name)
+    mov rsi, [k_name]
+    mov rdx, STR_TAG
+    or rdx, r12
     call obj_put
     mov rax, r13
     pop r13
@@ -2145,6 +2151,7 @@ nat_numstr:
 js_lib_init:
     push rbx
     push r12
+    call big_init
     ; prototipo dei generatori
     mov rdi, [proto_object]
     call obj_new

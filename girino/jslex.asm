@@ -825,6 +825,43 @@ next_token:
     inc rsi
     jmp .d6
 .ne:
+    cmp rsi, rdx                ; 123n: BigInt
+    jae .ne0
+    cmp byte [rsi], 'n'
+    jne .ne0
+    mov rdi, rbx
+    mov rcx, rsi
+    sub rcx, rbx
+    inc rsi
+    mov [lx_pos], rsi
+    mov rsi, rcx
+    call str_new
+    mov [tok_val], rax
+    mov dword [tok_type], TK_BIGINT
+    jmp .out
+.ne0:
+    lea rax, [rsi - 1]          ; esadecimale: la n finale l'ha presa il ciclo delle cifre
+    cmp rax, rbx
+    jbe .ne1
+    cmp byte [rbx], '0'
+    jne .ne1
+    mov al, [rbx + 1]
+    or al, 0x20
+    cmp al, 'x'
+    jne .ne1
+    cmp byte [rsi - 1], 'n'
+    jne .ne1
+    mov rdi, rbx
+    mov rcx, rsi
+    sub rcx, rbx
+    dec rcx
+    mov [lx_pos], rsi
+    mov rsi, rcx
+    call str_new
+    mov [tok_val], rax
+    mov dword [tok_type], TK_BIGINT
+    jmp .out
+.ne1:
     mov [lx_pos], rsi
     mov rdi, rbx
     mov rcx, rsi

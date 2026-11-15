@@ -16,7 +16,8 @@ extern obj_new, arr_new, arr_push, obj_find, obj_get, obj_put, get_member, set_m
 extern get_index, set_index, to_string, to_number, to_bool, js_typeof, strict_eq, loose_eq
 extern js_cmp, js_add, num_to_str, key_from_value, obj_delete, native_new, arr_get, num_is_int
 extern global_obj, proto_object, proto_function, proto_array, proto_string, proto_error
-extern perm_alloc
+extern perm_alloc, big_any, big_binop, big_unary, big_from_lit, is_big
+global binop_nobig, throw_syntax_rt
 extern k_length, k_prototype, k_constructor, k_name, k_message, str_undefined, str_empty, k_next, k_done, k_value, sym_iterator, sym_asynciter
 extern lx_beg, lx_end, tok_start
 extern js_parse_program, js_parse_init, kw, lx_line, js_val_init, str_eq_js
@@ -1725,6 +1726,9 @@ section .text
 %endmacro
 
 ; binop_apply: edi = operatore, rsi = a, rdx = b -> rax
+binop_nobig:                    ; da big_binop: instanceof / in con un BigInt
+    jmp binop_apply.gen2
+
 binop_apply:
     mov rax, rsi                ; strada veloce: due numeri
     shr rax, 48
@@ -1757,6 +1761,9 @@ binop_apply:
     cmp edi, '/'
     je .fdiv
 .gen:
+    call big_any                ; un BigInt fra gli operandi
+    jnz big_binop
+.gen2:
     cmp edi, '+'
     je .add
     cmp edi, P_EQ3
@@ -2612,7 +2619,7 @@ eval:                           ; rdi = nodo, rsi = ambiente -> rax
     mov rbx, rdi
     mov r12, rsi
     mov eax, [rbx]
-    cmp eax, E_NEWTARGET
+    cmp eax, E_BIGINT
     ja ev_bad
     lea rcx, [rel ev_tab]
     jmp [rcx + rax*8]
@@ -2817,6 +2824,22 @@ ev_unary:
     je .not
     cmp ecx, 'v'
     je .void
+    cmp ecx, '+'
+    je .nb
+    push rcx
+    push rax
+    mov rdi, rax
+    call is_big
+    pop rsi
+    pop rdi
+    test rax, rax
+    jz .nb0
+    call big_unary              ; -x, ~x di un BigInt
+    jmp ev_ret
+.nb0:
+    mov ecx, edi
+    mov rax, rsi
+.nb:
     push rcx
     mov rdi, rax
     call to_number
@@ -3653,6 +3676,11 @@ nt_lookup:
 .u:
     mov rax, V_UNDEF
     ret
+
+ev_bigint:
+    mov rdi, [rbx + JN_A]
+    call big_from_lit
+    jmp ev_ret
 
 ev_newtarget:
     mov rdi, r12
@@ -5186,7 +5214,7 @@ ev_tab:
     dq ev_array, ev_object, ev_func, ev_unary, ev_binary, ev_logical, ev_assign, ev_update
     dq ev_cond, ev_call, ev_new, ev_member, ev_index, ev_seq, ev_template, ev_bad
     dq ev_typeof, ev_delete, ev_spread, ev_class, ev_super, ev_yield, ev_regex, ev_tagged
-    dq ev_newtarget
+    dq ev_newtarget, ev_bigint
 ex_tab:
     dq ex_expr, ex_var, ex_if, ex_for, ex_forin, ex_while, ex_dowhile, ex_return
     dq ex_break, ex_continue, ex_block, ex_zero, ex_try, ex_throw, ex_switch, ex_zero

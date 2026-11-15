@@ -20,6 +20,7 @@ section .bss
 global intern_tab, global_obj, proto_object, proto_function, proto_array, proto_string
 global proto_number, proto_boolean, proto_error, hook_get, hook_set
 global k_next, k_done, k_value, sym_iterator, sym_asynciter, str_symbol
+extern is_big, big_eq_values, str_bigint, big_to_str
 global k_length, k_prototype, k_constructor, k_tostring, k_message, k_name, k_valueof, to_prim
 global str_undefined, str_null, str_true, str_false, str_empty, str_object, str_function
 global str_number, str_string, str_boolean, str_nan, str_infinity, str_objobj
@@ -1559,6 +1560,13 @@ obj_to_string:
     jmp .out
 .builtin:
     mov eax, [rbx + O_CLASS]
+    cmp eax, C_BIGINT
+    jne .nbig
+    mov rdi, rbx
+    mov esi, 10
+    call big_to_str
+    jmp .out
+.nbig:
     cmp eax, C_ARRAY
     je .array
     cmp eax, C_ERROR
@@ -1707,7 +1715,7 @@ to_bool:                        ; rdi = valore -> eax
     mov rax, rdi
     shr rax, 48
     cmp eax, 0xFFFB
-    je .t
+    je .o
     cmp eax, 0xFFFA
     je .s
     cmp eax, 0xFFF9
@@ -1733,6 +1741,15 @@ to_bool:                        ; rdi = valore -> eax
     sete al
     movzx eax, al
     ret
+.o:                             ; oggetti: veri, tranne il BigInt 0
+    mov rax, 0x0000FFFFFFFFFFFF
+    and rax, rdi
+    cmp dword [rax + O_CLASS], C_BIGINT
+    jne .t
+    mov rcx, [rax + O_X]
+    or rcx, [rax + O_Y]
+    jz .f
+    jmp .t
 .f:
     xor eax, eax
     ret
@@ -1752,7 +1769,12 @@ js_typeof:                      ; rdi = valore -> rax = stringa
     je .fn
     cmp eax, C_NATIVE
     je .fn
+    cmp eax, C_BIGINT
+    je .big
     mov rax, [str_object]
+    ret
+.big:
+    mov rax, [str_bigint]
     ret
 .fn:
     mov rax, [str_function]
@@ -1814,8 +1836,24 @@ strict_eq:                      ; rdi, rsi = valori -> eax
     cmp rdi, rsi
     sete al
     movzx eax, al
+    jne .bigq
 .ret:
     ret
+.bigq:                          ; due BigInt: uguali se hanno lo stesso valore
+    cmp ecx, 0xFFFB
+    jne .no
+    push rsi
+    call is_big
+    pop rdi
+    test rax, rax
+    jz .no
+    push rax
+    call is_big
+    pop rdi
+    test rax, rax
+    jz .no
+    mov rsi, rax
+    jmp big_eq_values
 .no:
     xor eax, eax
     ret

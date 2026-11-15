@@ -43,6 +43,7 @@ C_DATE      equ 6
 C_ABUF      equ 9               ; ArrayBuffer: O_X = byte (blocco di dati), O_LENGTH = byte
 C_TYPED     equ 10              ; Uint8Array...: O_X = primo elemento, O_LENGTH = elementi, O_FLAGS = tipo, O_Y = ArrayBuffer
 C_GENERATOR equ 8               ; O_X = blocco di controllo del generatore
+C_BIGINT    equ 11              ; BigInt: O_X = 64 bit bassi, O_Y = alti (complemento a due a 128 bit)
 C_ACCESSOR  equ 7               ; coppia getter (O_X) / setter (O_Y): vive come valore di una proprieta'
 
 ; ambiente (variabili locali): genitore, variabili, "this"
@@ -113,6 +114,7 @@ E_YIELD     equ 30              ; operando (a), flag 1 = yield*
 E_TAGGED    equ 32              ; modello etichettato: callee (a), modello (b)
 E_REGEX     equ 31              ; letterale /.../flags: testo completo (a)
 E_NEWTARGET equ 33              ; new.target
+E_BIGINT    equ 34              ; letterale 123n: testo delle cifre (a)
 ; istruzioni
 S_EXPR      equ 40
 S_VAR       equ 41
@@ -178,6 +180,7 @@ TK_IDENT    equ 3
 TK_PUNCT    equ 4
 TK_TEMPLATE equ 5
 TK_REGEX    equ 6
+TK_BIGINT   equ 7               ; 123n: tok_val = stringa delle cifre
 
 ; esiti di un'istruzione
 X_NORMAL    equ 0

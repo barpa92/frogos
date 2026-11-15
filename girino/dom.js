@@ -623,8 +623,9 @@ function __http(url, method, headers, body) {
   var b = __bodyOf(body, headers);
   if (method === 'GET' || method === 'HEAD') b = null;
   var ab = __fetchX(url, method, __hdrText(headers), b, true, ArrayBuffer.prototype);
-  if (ab === null) return null;
+  if (ab === null) { if (__traceOn()) console.log('HTTP ' + method + ' ' + url + ' -> errore'); return null; }
   var m = __fetchMeta(), p = __parseResp(m[1]);
+  if (__traceOn()) console.log('HTTP ' + method + ' ' + url.slice(0, 160) + ' -> ' + m[0] + ' ' + ab.byteLength + ' byte' + (b ? ' (corpo ' + (typeof b === 'string' ? b.length : b.byteLength) + ')' : ''));
   return { ab: method === 'HEAD' ? new ArrayBuffer(0) : ab, status: m[0], statusText: p.statusText, headers: p.headers, url: m[2] || url };
 }
 function fetch(input, init) {

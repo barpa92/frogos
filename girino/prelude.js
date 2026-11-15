@@ -970,6 +970,7 @@ function __inspect(v, d, top) {
   if (t === 'string') return top ? v : __quote(v);
   if (t === 'number') return (v === 0 && 1 / v < 0) ? '-0' : String(v);
   if (v === null) return 'null';
+  if (t === 'bigint') return String(v) + 'n';
   if (t !== 'object' && t !== 'function') return String(v);
   c = __classOf(v);
   if (c === 2 || c === 3) {

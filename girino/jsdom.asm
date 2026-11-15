@@ -12,7 +12,7 @@ bits 64
 
 extern galloc, galloc_str, palloc, str_new, str_from_c, str_concat, intern_c, obj_new, arr_new, arr_push, obj_put
 extern obj_find, to_string, to_number, to_bool, key_from_value, call_function, js_call_safe
-extern script_url_c, script_register, script_id
+extern script_url_c, script_register, script_id, js_trace
 extern js_run_script, global_obj, proto_object, str_empty, hook_get, hook_set, throw_type
 extern node_new, node_append, node_remove, get_attr, set_attr, tag_lookup, text_node_new, html_parse
 extern lower_buf, str_eq_c, mem_eq, cstr_len, def_native, global_def, console_write
@@ -2218,6 +2218,15 @@ nat_utf8enc:
     pop rbx
     ret
 
+; __traceOn() -> true se GIRINO_TRACE e' attivo
+nat_traceon:
+    mov rax, V_FALSE
+    cmp byte [js_trace], 0
+    je .r
+    mov rax, V_TRUE
+.r:
+    ret
+
 ; __fetchMeta() -> [stato, intestazioni (testo), URL finale] dell'ultima richiesta
 nat_fetchmeta:
     push rbx
@@ -2936,6 +2945,7 @@ js_dom_init:
     DEFN [global_obj], "__fetchX", nat_fetchx
     DEFN [global_obj], "__fetchMeta", nat_fetchmeta
     DEFN [global_obj], "__utf8dec", nat_utf8dec
+    DEFN [global_obj], "__traceOn", nat_traceon
     DEFN [global_obj], "__utf8enc", nat_utf8enc
     ; document
     mov rdi, [dom_root]
