@@ -301,11 +301,16 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   vettori di prova ufficiali. Fatti: decodificatore a intervalli, CELT completo (energie, allocazione,
   PVQ, bande con stereo e ripiegamento, FFT/MDCT, postfiltro) e il livello del pacchetto (fotogrammi
   multipli, passaggi tra modalita', ridondanza). Tabelle generate da `tools/opusgen.py` e
-  `tools/opusmode.c`. **SILK (il parlato) non c'e' ancora**: `silk.asm` e' un segnaposto che da' silenzio,
-  quindi i pacchetti SILK e ibridi sono muti; i flussi solo CELT (la musica) suonano. Nei WebM la traccia
+  `tools/opusmode.c`. **SILK** (il parlato, pacchetti SILK e ibridi) e' in `silk.asm`, tradotto allo stesso
+  modo (73 funzioni, punto fisso, tabelle da `tools/silkgen.c`): identico al riferimento sui 12 vettori
+  anche con il 10% e il 30% di pacchetti persi, e su flussi SILK/ibridi di libopus 1.6 (mono, stereo,
+  10/20/60 ms). Mancano solo i ricampionatori verso il basso (girino suona sempre a 48 kHz) e
+  l'occultamento completo delle perdite di CELT (semplificato in silenzio). Nei WebM la traccia
   `A_OPUS` si decodifica al volo nel processo figlio che scrive su `/dev/dsp` (16 bit, stereo, 48 kHz);
-  funziona per `<video>` (insieme al VP8) e per `<audio>`. Contro libopus 1.6: 99% dei campioni identici,
-  differenza massima 1. Prova: `girino --opus FILE.webm > pcm` (s16le, stereo, 48 kHz).
+  funziona per `<video>` (insieme al VP8) e per `<audio>`. Contro libopus 1.6 (che ha le correzioni
+  successive dell'RFC 8251): CELT 99% dei campioni identici; SILK mono identico; SILK stereo e ibrido
+  99,5% (le differenze sono le stesse del riferimento del 2012). Prova: `girino --opus FILE.webm > pcm`
+  (s16le, stereo, 48 kHz); `tools/webm2bit.py` porta i pacchetti di un WebM nel formato di `opus_demo`.
 - **Rete**: HTTP/1.1 con DNS, redirect, chunked e gzip/deflate (`Accept-Encoding`); la lettura si ferma
   a Content-Length o all'ultimo pezzo anche se il server non chiude; connessione con tempo massimo di 10 s,
   risposte fino a 8 MB (oltre si tronca); prove con un server locale: `python3 girino/tests/http.py`;
