@@ -52,7 +52,8 @@ SC_VARS     equ 16              ; coppie (nome | 1 se const, valore)
 SC_THIS     equ 24
 SC_KIND     equ 32              ; 1 = ambiente di funzione (o globale): li' vanno le var
 SC_HASH     equ 40              ; indice a hash dei nomi (ambienti grandi), o 0
-SC_SIZEOF   equ 48
+SC_NT       equ 48              ; ambienti di funzione: new.target (undefined se senza new)
+SC_SIZEOF   equ 56
 
 ; nodo dell'albero
 JN_TYPE     equ 0               ; dword
@@ -110,6 +111,7 @@ E_SUPER     equ 29
 E_YIELD     equ 30              ; operando (a), flag 1 = yield*
 E_TAGGED    equ 32              ; modello etichettato: callee (a), modello (b)
 E_REGEX     equ 31              ; letterale /.../flags: testo completo (a)
+E_NEWTARGET equ 33              ; new.target
 ; istruzioni
 S_EXPR      equ 40
 S_VAR       equ 41

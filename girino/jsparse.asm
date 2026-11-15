@@ -91,6 +91,7 @@ in_strict:      resq 1          ; dentro codice strict ("use strict", classi)
 in_async:       resq 1
 pending_async:  resq 1
 pending_gen:    resq 1
+for_await:      resq 1
 
 section .text
 global js_parse_init, js_parse_program, kw
@@ -827,6 +828,19 @@ parse_for:
     sub rsp, 64                 ; [rsp] stato del lessico (48 byte), [rsp + 48] nome
     mov r13, [func_count]
     call next_token
+    mov qword [rsp + 40], 0     ; 1 = for await (solo nelle funzioni async)
+    cmp dword [tok_type], TK_IDENT
+    jne .noaw
+    mov rax, [tok_val]
+    cmp rax, [kw + KW_await]
+    jne .noaw
+    cmp qword [in_async], 0
+    je .noaw
+    mov qword [rsp + 40], 1
+    call next_token
+.noaw:
+    mov rax, [rsp + 40]
+    mov [for_await], rax
     mov edi, '('
     call expect
     mov rdi, rsp
@@ -870,6 +884,7 @@ parse_for:
 .hafter:
     IFNKW KW_of, .tryin
     mov r14d, 1
+    add r14, [for_await]          ; for await (... of ...): 2
     jmp .forin
 .tryin:
     IFNKW KW_in, .plain
@@ -1066,6 +1081,11 @@ parse_function:
 parse_params:
     push r12
     push r13
+    ; async/function* in sospeso appartengono alla funzione, non alle frecce dei valori predefiniti
+    push qword [pending_async]
+    push qword [pending_gen]
+    mov qword [pending_async], 0
+    mov qword [pending_gen], 0
     mov edi, '('
     call expect
     xor r12d, r12d
@@ -1110,6 +1130,8 @@ parse_params:
 .end:
     mov edi, ')'
     call expect
+    pop qword [pending_gen]
+    pop qword [pending_async]
     pop r13
     pop r12
     ret
@@ -1960,6 +1982,15 @@ parse_new:                      ; new X(args)
     push rbx
     push r12
     call next_token
+    IFNP '.', .nt0                ; new.target
+    call next_token
+    call next_token
+    mov edi, E_NEWTARGET
+    call node_new
+    pop r12
+    pop rbx
+    ret
+.nt0:
     IFNKW KW_new, .p
     call parse_new
     jmp .have

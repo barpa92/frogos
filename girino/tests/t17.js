@@ -219,3 +219,14 @@ var o = { b: 1, 10: 2, 2: 3, a: 4, "01": 5 }; console.log(Object.keys(o).join(),
   console.log(e.length, [...e.slice(5, 7)].join(), d, new TextDecoder().decode(new Uint8Array([0xE2, 0x82, 0xAC]).buffer));
   console.log(JSON.stringify(Array.from(new Int8Array([1, -1]))), String(new Uint8Array([1, 2])), Object.prototype.toString.call(u8).length > 0);
 })();
+// async con parametro predefinito a freccia, for await, new.target, Function.name
+(async function (a, d = () => 1) { var x = await 2; console.log('async def', x, d()); })(1);
+(async function () {
+  for await (const u of [Promise.resolve(5), 6]) console.log('fa', u);
+  var it = { [Symbol.asyncIterator]() { var i = 0; return { next() { return Promise.resolve({ done: i >= 2, value: i++ }); } }; } };
+  for await (const v of it) { if (v > 5) break; console.log('fa2', v); }
+})();
+function NT() { console.log('nt', new.target === NT); } new NT(); NT();
+class NA { constructor() { console.log('nt class', new.target.name); } } class NB extends NA {} new NA(); new NB();
+class NE extends Error { constructor(m) { super(m); Object.setPrototypeOf(this, new.target.prototype); } }
+console.log('nt err', new NE('x') instanceof NE, NA.name, (function nome() {}).name, Object.keys(NA).length);

@@ -19,7 +19,7 @@ INTERN_SIZE equ 1 << INTERN_BITS
 section .bss
 global intern_tab, global_obj, proto_object, proto_function, proto_array, proto_string
 global proto_number, proto_boolean, proto_error, hook_get, hook_set
-global k_next, k_done, k_value, sym_iterator, str_symbol
+global k_next, k_done, k_value, sym_iterator, sym_asynciter, str_symbol
 global k_length, k_prototype, k_constructor, k_tostring, k_message, k_name, k_valueof, to_prim
 global str_undefined, str_null, str_true, str_false, str_empty, str_object, str_function
 global str_number, str_string, str_boolean, str_nan, str_infinity, str_objobj
@@ -50,6 +50,7 @@ k_next:         resq 1
 k_done:         resq 1
 k_value:        resq 1
 sym_iterator:   resq 1
+sym_asynciter:  resq 1
 str_symbol:     resq 1
 str_undefined:  resq 1
 str_null:       resq 1
@@ -84,6 +85,7 @@ c_next: db "next", 0
 c_done: db "done", 0
 c_value: db "value", 0
 c_symiter: db 2, "Symbol.iterator", 3, "w", 0
+c_symaiter: db 2, "Symbol.asyncIterator", 3, "w", 0
 c_symbol: db "symbol", 0
 c_number:   db "number", 0
 c_string:   db "string", 0
@@ -816,10 +818,38 @@ get_member:
     ret
 .nl:
     cmp eax, C_FUNCTION
-    jne .nf
+    jne .nl2
     cmp rsi, [k_prototype]
-    jne .nf
+    jne .nl2
     jmp fn_prototype_get        ; il prototipo di una funzione nasce al primo uso
+.nl2:
+    cmp rsi, [k_name]           ; nome di una funzione: proprio, o quello della dichiarazione
+    jne .nf
+    cmp eax, C_FUNCTION
+    je .fname
+    cmp eax, C_NATIVE
+    jne .nf
+.fname:
+    push rdi
+    push rdi
+    call obj_get
+    pop rdi
+    pop rdi
+    mov rcx, V_UNDEF
+    cmp rax, rcx
+    jne .fr
+    mov rax, STR_TAG
+    or rax, [str_empty]
+    cmp dword [rdi + O_CLASS], C_FUNCTION
+    jne .fr
+    mov rcx, [rdi + O_X]
+    mov rcx, [rcx + JN_C]
+    test rcx, rcx
+    jz .fr
+    mov rax, STR_TAG
+    or rax, rcx
+.fr:
+    ret
 .nf:
     cmp eax, C_ELEMENT
     jb .plain
@@ -2620,6 +2650,7 @@ js_val_init:
     MKSTR k_done, c_done
     MKSTR k_value, c_value
     MKSTR sym_iterator, c_symiter
+    MKSTR sym_asynciter, c_symaiter
     MKSTR str_symbol, c_symbol
     xor esi, esi
     lea rdi, [numbuf]

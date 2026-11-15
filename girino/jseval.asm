@@ -16,7 +16,7 @@ extern obj_new, arr_new, arr_push, obj_find, obj_get, obj_put, get_member, set_m
 extern get_index, set_index, to_string, to_number, to_bool, js_typeof, strict_eq, loose_eq
 extern js_cmp, js_add, num_to_str, key_from_value, obj_delete, native_new, arr_get, num_is_int
 extern global_obj, proto_object, proto_function, proto_array, proto_string, proto_error
-extern k_length, k_prototype, k_constructor, k_name, k_message, str_undefined, str_empty, k_next, k_done, k_value, sym_iterator
+extern k_length, k_prototype, k_constructor, k_name, k_message, str_undefined, str_empty, k_next, k_done, k_value, sym_iterator, sym_asynciter
 extern lx_beg, lx_end, tok_start
 extern js_parse_program, js_parse_init, kw, lx_line, js_val_init, str_eq_js
 extern console_write, hook_get, page_ptr
@@ -785,6 +785,8 @@ call_function:
     cmp eax, C_FUNCTION
     jne .notfn
     ; ---- funzione scritta in JavaScript ----
+    mov eax, [new_flag]
+    mov [nt_called], eax
     mov dword [new_flag], 0
     mov rbx, [r12 + O_X]
     test dword [rbx + JN_FLAGS], JF_GEN
@@ -828,8 +830,25 @@ call_function:
     call scope_new
     mov r15, rax
     mov qword [r15 + SC_KIND], 1
+    ; new.target: la funzione chiamata con new, o quella passata da super()
+    mov rax, V_UNDEF
+    cmp dword [nt_called], 0
+    je .nt1
+    mov rax, [pending_nt]
+    test rax, rax
+    jnz .nt1
+    mov rax, OBJ_TAG
+    or rax, r12
+.nt1:
+    mov qword [pending_nt], 0
+    mov dword [nt_called], 0
+    mov [r15 + SC_NT], rax
     test dword [rbx + JN_FLAGS], JF_ARROW
     jz .sloppy
+    mov rax, [r12 + O_SCOPE]        ; freccia: new.target di chi la contiene
+    mov rdi, rax
+    call nt_lookup
+    mov [r15 + SC_NT], rax
     mov rbp, [r12 + O_Y]
     jmp .this
 .sloppy:                        ; non strict: f() ha this = l'oggetto globale
@@ -1251,6 +1270,8 @@ js_stack_top: resq 1
 stack_saved: resq 1
 global new_flag
 new_flag:   resd 2
+nt_called:  resd 2
+pending_nt: resq 1
 safe_fn:    resq 1
 safe_this:  resq 1
 safe_args:  resq 1
@@ -2413,6 +2434,13 @@ collect_keys:
     mov rsi, [rax]
     cmp byte [rsi + JS_DATA], 2     ; campo privato (1) o simbolo (2): non si elenca
     jbe .pskip
+    cmp rsi, [k_name]               ; il nome di una funzione non si elenca
+    jne .pn
+    cmp dword [rbx + O_CLASS], C_FUNCTION
+    je .pskip
+    cmp dword [rbx + O_CLASS], C_NATIVE
+    je .pskip
+.pn:
     mov rdi, [rax + 8]
     call nonenum                    ; prototype, constructor, metodi di classe: nemmeno
     test eax, eax
@@ -2472,7 +2500,7 @@ eval:                           ; rdi = nodo, rsi = ambiente -> rax
     mov rbx, rdi
     mov r12, rsi
     mov eax, [rbx]
-    cmp eax, E_TAGGED
+    cmp eax, E_NEWTARGET
     ja ev_bad
     lea rcx, [rel ev_tab]
     jmp [rcx + rax*8]
@@ -3317,6 +3345,16 @@ ev_call:
     cmp ecx, C_NATIVE
     jne .nf
 .go:
+    mov rax, [rbx + JN_A]           ; super(): il genitore riceve il new.target di questa classe
+    cmp dword [rax], E_SUPER
+    jne .go2
+    cmp ecx, C_FUNCTION
+    jne .go2
+    mov rdi, r12
+    call nt_lookup
+    mov [pending_nt], rax
+    mov dword [new_flag], 1
+.go2:
     mov rdi, r14
     mov rsi, r15
     mov rdx, rbp
@@ -3449,6 +3487,29 @@ super_proto:
     mov rax, V_UNDEF
     ret
 
+; nt_lookup: rdi = ambiente -> rax = new.target dell'ambiente di funzione (undefined se nessuno)
+nt_lookup:
+.l:
+    test rdi, rdi
+    jz .u
+    cmp qword [rdi + SC_KIND], 1
+    je .f
+    mov rdi, [rdi + SC_PARENT]
+    jmp .l
+.f:
+    mov rax, [rdi + SC_NT]
+    test rax, rax
+    jz .u
+    ret
+.u:
+    mov rax, V_UNDEF
+    ret
+
+ev_newtarget:
+    mov rdi, r12
+    call nt_lookup
+    jmp ev_ret
+
 ev_super:
     mov rdi, r12
     call super_proto
@@ -3513,6 +3574,17 @@ ev_class:
     mov rdx, OBJ_TAG
     or rdx, r13
     call scope_define
+    mov rdx, STR_TAG              ; name della classe
+    or rdx, [str_empty]
+    mov rsi, [rbx + JN_NAME]
+    test rsi, rsi
+    jz .cn
+    mov rdx, STR_TAG
+    or rdx, rsi
+.cn:
+    mov rdi, r13
+    mov rsi, [k_name]
+    call obj_put
     mov rsi, [rbx + JN_NAME]
     test rsi, rsi
     jz .nn
@@ -4592,6 +4664,8 @@ ex_forin:
     mov rsi, r12
     call eval
     mov r15, rax
+    cmp dword [rbx + JN_OP], 2
+    je .await0
     cmp dword [rbx + JN_OP], 1
     jne .arr0
     mov rax, r15
@@ -4623,8 +4697,9 @@ ex_forin:
     xor ebp, ebp
 .l:
     WATCHDOG
-    test rbp, rbp
-    js .iter
+    cmp rbp, -1
+    je .iter
+    jl .aiter
     cmp ebp, [r13 + O_LENGTH]
     jae .zero
     mov rdi, r13
@@ -4639,6 +4714,75 @@ ex_forin:
     call iter_step
     test edx, edx
     jz .zero
+    mov r15, rax
+    jmp .have
+.await0:                        ; for await: obj[Symbol.asyncIterator]() o, se manca, l'iteratore normale
+    mov rdi, r15
+    mov rsi, [sym_asynciter]
+    call get_member
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .async1
+    mov rdi, rax
+    mov rsi, r15
+    sub rsp, 8
+    mov rdx, rsp
+    xor ecx, ecx
+    call call_function
+    add rsp, 8
+    mov r13, rax
+    mov rbp, -2                 ; iteratore asincrono: si attende il risultato di next()
+    jmp .l
+.async1:
+    mov rdi, r15
+    call get_iterator
+    mov r13, rax
+    mov rbp, -3                 ; iteratore normale: si attende ogni valore
+    jmp .l
+.aiter:
+    cmp rbp, -2
+    jne .aisync
+    mov rdi, r13
+    mov rsi, [k_next]
+    call get_member
+    mov rdi, rax
+    mov rsi, r13
+    sub rsp, 8
+    mov rdx, rsp
+    xor ecx, ecx
+    call call_function
+    add rsp, 8
+    mov rdi, rax
+    push rbx                    ; gen_yield cambia rbx (il nodo)
+    push rbx
+    call gen_yield              ; await
+    pop rbx
+    pop rbx
+    mov r15, rax
+    mov rdi, rax
+    mov rsi, [k_done]
+    call get_member
+    mov rdi, rax
+    call to_bool
+    test eax, eax
+    jnz .zero
+    mov rdi, r15
+    mov rsi, [k_value]
+    call get_member
+    mov r15, rax
+    jmp .have
+.aisync:
+    mov rdi, r13
+    call iter_step
+    test edx, edx
+    jz .zero
+    mov rdi, rax
+    push rbx
+    push rbx
+    call gen_yield              ; await
+    pop rbx
+    pop rbx
     mov r15, rax
 .have:
     mov r14, r12                ; ambiente dell'iterazione
@@ -4891,6 +5035,7 @@ ev_tab:
     dq ev_array, ev_object, ev_func, ev_unary, ev_binary, ev_logical, ev_assign, ev_update
     dq ev_cond, ev_call, ev_new, ev_member, ev_index, ev_seq, ev_template, ev_bad
     dq ev_typeof, ev_delete, ev_spread, ev_class, ev_super, ev_yield, ev_regex, ev_tagged
+    dq ev_newtarget
 ex_tab:
     dq ex_expr, ex_var, ex_if, ex_for, ex_forin, ex_while, ex_dowhile, ex_return
     dq ex_break, ex_continue, ex_block, ex_zero, ex_try, ex_throw, ex_switch, ex_zero
