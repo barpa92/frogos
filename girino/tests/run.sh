@@ -15,4 +15,8 @@ done
 for f in girino/tests/pos*.html; do           # impaginazione: tutta l'uscita contro il risultato atteso
   if GIRINO_FONT=girino/tests/font.bin timeout 30 "$G" --run "$PWD/$f" 800 2>&1 | cmp -s - "${f%.html}.txt"; then echo "ok   $f"; else echo "DIFF $f"; bad=1; fi
 done
+for f in girino/tests/vp8*.ivf; do            # video VP8: fotogrammi I420 identici a dixie (RFC 6386)
+  h=$("$G" --vp8 "$f" | sha256sum | cut -c1-64)
+  if grep -q "^$h  ${f##*/}$" girino/tests/vp8.sha; then echo "ok   $f"; else echo "DIFF $f"; bad=1; fi
+done
 exit $bad

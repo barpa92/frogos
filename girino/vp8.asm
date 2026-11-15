@@ -83,8 +83,33 @@ btab:
     db 0x14, 5, 6, 7,  0x13, 4, 0x14, 5,  0x12, 3, 0x13, 4,  0x11, 2, 0x12, 3     ; HD
     db 0x13, 3, 0x12, 2,  0x12, 2, 0x11, 1,  0x11, 1, 0x21, 0x21,  0x21, 0x21, 0x21, 0x21 ; HU
 
+; filtri per i sottopixel: 6 prese (versione 0) e bilineare (versioni 1-3)
+f_six:      dw 0, 0, 128, 0, 0, 0,  0, -6, 123, 12, -1, 0,  2, -11, 108, 36, -8, 1,  0, -9, 93, 50, -6, 0
+            dw 3, -16, 77, 77, -16, 3,  0, -6, 50, 93, -9, 0,  1, -8, 36, 108, -11, 2,  0, -1, 12, 123, -6, 0
+f_bil:      dw 0, 0, 128, 0, 0, 0,  0, 0, 112, 16, 0, 0,  0, 0, 96, 32, 0, 0,  0, 0, 80, 48, 0, 0
+            dw 0, 0, 64, 64, 0, 0,  0, 0, 48, 80, 0, 0,  0, 0, 32, 96, 0, 0,  0, 0, 16, 112, 0, 0
+
 section .bss
 alignb 16
+v_emul:     resb 16 * 9         ; blocco 9x9 con i bordi del riferimento ripetuti
+v_ft:       resb 4 * 9          ; primo passo del filtro
+v_near:     resd 4              ; vettori dei vicini: migliore, piu' vicino, vicino
+v_cnt:      resd 4
+v_cmv:      resd 4              ; vettori del croma
+v_mprobs:   resb 4
+v_bl:       resd 1              ; limiti dei vettori (ottavi di pixel)
+v_br:       resd 1
+v_bt:       resd 1
+v_bb:       resd 1
+v_best:     resd 1
+v_sl:       resd 1
+v_sa:       resd 1
+pb_w:       resd 1
+pb_h:       resd 1
+pb_base:    resq 1
+pb_ry:      resq 1
+pb_ru:      resq 1
+pb_rv:      resq 1
 v_coef:     resw 400            ; coefficienti del macroblocco: 25 blocchi x 16
 v_tmp:      resw 16
 v_ent:      resb E_SIZE
@@ -1126,7 +1151,7 @@ decode_mb:
     call kf_modes
     jmp .tok
 .inter:
-    jmp .bad                    ; i fotogrammi inter non ci sono ancora
+    call inter_modes
 .tok:
     lea rdi, [v_coef]
     xor eax, eax
@@ -1265,6 +1290,904 @@ left_bmode:
     ret
 .own:
     mov eax, [rbx + rax * 4 + MI_SPLIT - 4]
+    ret
+
+; --- modi di un fotogramma inter (rbx = macroblocco) ----------------------------
+inter_modes:
+    push r12
+    push r13
+    push r14
+    lea rdi, [v_bd0]
+    mov esi, [v_pinter]
+    call bd_get
+    test eax, eax
+    jnz .inter
+    lea rdi, [v_bd0]            ; intra, con le probabilita' dell'intestazione
+    lea rsi, [vt_ytree]
+    lea rdx, [v_ent + E_YM]
+    call bd_tree
+    mov [rbx + MI_Y], al
+    cmp eax, B_PRED
+    jne .iuv
+    xor r12d, r12d
+.ib:
+    lea rdi, [v_bd0]
+    lea rsi, [vt_btree]
+    lea rdx, [vt_bmode_def]
+    call bd_tree
+    mov [rbx + MI_SPLIT + r12 * 4], eax
+    inc r12d
+    cmp r12d, 16
+    jb .ib
+.iuv:
+    lea rdi, [v_bd0]
+    lea rsi, [vt_uvtree]
+    lea rdx, [v_ent + E_UVM]
+    call bd_tree
+    mov [rbx + MI_UV], al
+    mov dword [rbx + MI_MV], 0
+    mov byte [rbx + MI_REF], 0
+    jmp .r
+.inter:
+    lea rdi, [v_bd0]
+    mov esi, [v_plast]
+    call bd_get
+    mov r12d, 1                 ; last
+    test eax, eax
+    jz .ref
+    lea rdi, [v_bd0]
+    mov esi, [v_pgf]
+    call bd_get
+    lea r12d, [rax + 2]         ; golden o altref
+.ref:
+    mov [rbx + MI_REF], r12b
+    call find_near
+    lea rsi, [vt_mvcnt]
+    lea rdi, [v_mprobs]
+    lea rdx, [v_cnt]
+%assign i 0
+%rep 4
+    mov eax, [rdx + 4 * i]
+    movzx eax, byte [rsi + rax * 4 + i]
+    mov [rdi + i], al
+%assign i i + 1
+%endrep
+    lea rdi, [v_bd0]
+    lea rsi, [vt_mvreftree]
+    lea rdx, [v_mprobs]
+    call bd_tree
+    mov [rbx + MI_Y], al
+    mov [rbx + MI_UV], al
+    mov r13d, eax
+    mov eax, [v_col]            ; limiti: un macroblocco oltre il bordo
+    inc eax
+    shl eax, 7
+    neg eax
+    mov [v_bl], eax
+    mov eax, [v_mbc]
+    sub eax, [v_col]
+    shl eax, 7
+    mov [v_br], eax
+    mov eax, [v_row]
+    inc eax
+    shl eax, 7
+    neg eax
+    mov [v_bt], eax
+    mov eax, [v_mbr]
+    sub eax, [v_row]
+    shl eax, 7
+    mov [v_bb], eax
+    cmp r13d, NEARESTMV
+    jne .m1
+    mov eax, [v_near + 4]
+    call clamp_mv
+    jmp .set
+.m1:
+    cmp r13d, NEARMV
+    jne .m2
+    mov eax, [v_near + 8]
+    call clamp_mv
+    jmp .set
+.m2:
+    xor eax, eax
+    cmp r13d, ZEROMV
+    je .set
+    mov eax, [v_near]
+    call clamp_mv
+    mov [v_best], eax
+    cmp r13d, NEWMV
+    jne .split
+    call read_mv
+    mov ecx, [v_best]
+    call mv_add
+    jmp .set
+.split:
+    call split_mv
+    mov eax, [rbx + MI_SPLIT + 60]
+.set:
+    mov [rbx + MI_MV], eax
+.r:
+    pop r14
+    pop r13
+    pop r12
+    ret
+
+; mv_add: eax + ecx, componente per componente (16 bit)
+mv_add:
+    mov edx, eax
+    add dx, cx
+    shr eax, 16
+    shr ecx, 16
+    add ax, cx
+    shl eax, 16
+    movzx edx, dx
+    or eax, edx
+    ret
+
+; clamp_mv: eax = vettore -> eax, dentro v_bl..v_br, v_bt..v_bb
+clamp_mv:
+    movsx ecx, ax
+    cmp ecx, [v_bl]
+    jge .x1
+    mov ecx, [v_bl]
+.x1:
+    cmp ecx, [v_br]
+    jle .x2
+    mov ecx, [v_br]
+.x2:
+    sar eax, 16
+    cmp eax, [v_bt]
+    jge .y1
+    mov eax, [v_bt]
+.y1:
+    cmp eax, [v_bb]
+    jle .y2
+    mov eax, [v_bb]
+.y2:
+    shl eax, 16
+    movzx ecx, cx
+    or eax, ecx
+    ret
+
+; read_mv -> eax: prima la componente verticale, poi l'orizzontale
+read_mv:
+    push rbx
+    lea rsi, [v_ent + E_MV]
+    call mv_comp
+    mov ebx, eax
+    lea rsi, [v_ent + E_MV + 19]
+    call mv_comp
+    shl ebx, 16
+    movzx eax, ax
+    or eax, ebx
+    pop rbx
+    ret
+
+; mv_comp: rsi = 19 probabilita' -> eax (gia' moltiplicato per 2)
+mv_comp:
+    push rbx
+    push r12
+    mov r12, rsi
+    lea rdi, [v_bd0]
+    movzx esi, byte [r12]
+    call bd_get
+    test eax, eax
+    jz .short
+    xor ebx, ebx                ; lungo: bit 0-2, poi 9..4, poi forse il 3
+%assign i 0
+%rep 3
+    lea rdi, [v_bd0]
+    movzx esi, byte [r12 + 9 + i]
+    call bd_get
+    shl eax, i
+    or ebx, eax
+%assign i i + 1
+%endrep
+%assign i 9
+%rep 6
+    lea rdi, [v_bd0]
+    movzx esi, byte [r12 + 9 + i]
+    call bd_get
+    shl eax, i
+    or ebx, eax
+%assign i i - 1
+%endrep
+    test ebx, 0xFFF0
+    jz .add8
+    lea rdi, [v_bd0]
+    movzx esi, byte [r12 + 12]
+    call bd_get
+    test eax, eax
+    jz .sgn
+.add8:
+    add ebx, 8
+    jmp .sgn
+.short:
+    lea rdi, [v_bd0]
+    lea rsi, [vt_smvtree]
+    lea rdx, [r12 + 2]
+    call bd_tree
+    mov ebx, eax
+.sgn:
+    test ebx, ebx
+    jz .z
+    lea rdi, [v_bd0]
+    movzx esi, byte [r12 + 1]
+    call bd_get
+    test eax, eax
+    jz .z
+    neg ebx
+.z:
+    lea eax, [rbx * 2]
+    pop r12
+    pop rbx
+    ret
+
+; bias: rdi = vicino, eax = suo vettore -> eax, invertito se i riferimenti hanno segni diversi
+bias:
+    push r10
+    lea r10, [v_sbias]
+    movzx ecx, byte [rdi + MI_REF]
+    mov ecx, [r10 + rcx * 4]
+    movzx edx, byte [rbx + MI_REF]
+    xor ecx, [r10 + rdx * 4]
+    pop r10
+    jz .r
+    mov ecx, eax
+    neg cx
+    shr eax, 16
+    neg ax
+    shl eax, 16
+    movzx ecx, cx
+    or eax, ecx
+.r:
+    ret
+
+; find_near: vettori e conteggi dai vicini sopra, a sinistra e sopra a sinistra
+find_near:
+    push r12
+    push r13
+    push r14
+    push r15
+    lea r8, [v_near]
+    lea r9, [v_cnt]
+    xor eax, eax
+    mov [r8], rax
+    mov [r8 + 8], rax
+    mov [r9], rax
+    mov [r9 + 8], rax
+    mov ecx, [v_mbc]
+    inc ecx
+    imul ecx, ecx, MI_SIZE
+    mov r12, rbx
+    sub r12, rcx                ; sopra
+    lea r13, [rbx - MI_SIZE]    ; sinistra
+    lea r14, [r12 - MI_SIZE]    ; sopra a sinistra
+    xor r15d, r15d
+    cmp byte [r12 + MI_REF], 0
+    je .l
+    mov eax, [r12 + MI_MV]
+    test eax, eax
+    jz .a0
+    mov rdi, r12
+    call bias
+    inc r15d
+    mov [r8 + r15 * 4], eax
+.a0:
+    add dword [r9 + r15 * 4], 2
+.l:
+    cmp byte [r13 + MI_REF], 0
+    je .al
+    mov eax, [r13 + MI_MV]
+    test eax, eax
+    jz .l0
+    mov rdi, r13
+    call bias
+    cmp eax, [r8 + r15 * 4]
+    je .l1
+    inc r15d
+    mov [r8 + r15 * 4], eax
+.l1:
+    add dword [r9 + r15 * 4], 2
+    jmp .al
+.l0:
+    add dword [r9], 2
+.al:
+    cmp byte [r14 + MI_REF], 0
+    je .sp0
+    mov eax, [r14 + MI_MV]
+    test eax, eax
+    jz .x0
+    mov rdi, r14
+    call bias
+    cmp eax, [r8 + r15 * 4]
+    je .x1
+    inc r15d
+    mov [r8 + r15 * 4], eax
+.x1:
+    add dword [r9 + r15 * 4], 1
+    jmp .sp0
+.x0:
+    add dword [r9], 1
+.sp0:
+    cmp dword [r9 + 12], 0
+    je .sp
+    mov eax, [r8 + r15 * 4]
+    cmp eax, [r8 + 4]
+    jne .sp
+    inc dword [r9 + 4]
+.sp:
+    xor eax, eax
+    cmp byte [r12 + MI_Y], SPLITMV
+    jne .sp1
+    add eax, 2
+.sp1:
+    cmp byte [r13 + MI_Y], SPLITMV
+    jne .sp2
+    add eax, 2
+.sp2:
+    cmp byte [r14 + MI_Y], SPLITMV
+    jne .sp3
+    inc eax
+.sp3:
+    mov [r9 + 12], eax
+    mov eax, [r9 + 8]
+    cmp eax, [r9 + 4]
+    jle .ns
+    mov ecx, [r9 + 4]
+    mov [r9 + 4], eax
+    mov [r9 + 8], ecx
+    mov eax, [r8 + 4]
+    mov ecx, [r8 + 8]
+    mov [r8 + 4], ecx
+    mov [r8 + 8], eax
+.ns:
+    mov eax, [r9 + 4]
+    cmp eax, [r9]
+    jl .r
+    mov eax, [r8 + 4]
+    mov [r8], eax
+.r:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    ret
+
+; split_mv: vettori dei sottoblocchi (SPLITMV)
+split_mv:
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    lea rdi, [v_bd0]
+    lea rsi, [vt_splittree]
+    lea rdx, [vt_split_p]
+    call bd_tree
+    mov [rbx + MI_PART], al
+    shl eax, 4
+    lea r12, [vt_mvpart]
+    add r12, rax                ; etichetta di ogni sottoblocco
+    xor r13d, r13d              ; etichetta corrente
+    xor r14d, r14d              ; sottoblocchi gia' assegnati
+.l:
+    cmp r14d, 65535
+    jae .done
+    xor ebp, ebp
+.fk:
+    movzx eax, byte [r12 + rbp]
+    cmp eax, r13d
+    je .gotk
+    inc ebp
+    cmp ebp, 16
+    jb .fk
+    jmp .done
+.gotk:
+    test ebp, 3                 ; vettore a sinistra
+    jnz .lown
+    lea rdx, [rbx - MI_SIZE]
+    cmp byte [rdx + MI_Y], SPLITMV
+    jne .lb
+    mov eax, [rdx + rbp * 4 + MI_SPLIT + 12]
+    jmp .lg
+.lb:
+    mov eax, [rdx + MI_MV]
+    jmp .lg
+.lown:
+    mov eax, [rbx + rbp * 4 + MI_SPLIT - 4]
+.lg:
+    mov r15d, eax
+    cmp ebp, 4                  ; vettore sopra
+    jae .aown
+    mov ecx, [v_mbc]
+    inc ecx
+    imul ecx, ecx, MI_SIZE
+    mov rdx, rbx
+    sub rdx, rcx
+    cmp byte [rdx + MI_Y], SPLITMV
+    jne .ab
+    mov eax, [rdx + rbp * 4 + MI_SPLIT + 48]
+    jmp .ag
+.ab:
+    mov eax, [rdx + MI_MV]
+    jmp .ag
+.aown:
+    mov eax, [rbx + rbp * 4 + MI_SPLIT - 16]
+.ag:
+    mov [v_sa], eax
+    mov [v_sl], r15d
+    xor ecx, ecx                ; contesto
+    cmp r15d, eax
+    jne .c1
+    mov ecx, 3
+    test eax, eax
+    jnz .cg
+    mov ecx, 4
+    jmp .cg
+.c1:
+    mov ecx, 2
+    test eax, eax
+    jz .cg
+    mov ecx, 1
+    test r15d, r15d
+    jz .cg
+    xor ecx, ecx
+.cg:
+    lea ecx, [rcx * 2 + rcx]
+    lea rdx, [vt_submv_p]
+    add rdx, rcx
+    lea rdi, [v_bd0]
+    lea rsi, [vt_submvtree]
+    call bd_tree
+    cmp eax, 10
+    jne .s1
+    mov eax, [v_sl]
+    jmp .fill
+.s1:
+    cmp eax, 11
+    jne .s2
+    mov eax, [v_sa]
+    jmp .fill
+.s2:
+    cmp eax, 12
+    jne .s3
+    xor eax, eax
+    jmp .fill
+.s3:
+    call read_mv
+    mov ecx, [v_best]
+    call mv_add
+.fill:
+    mov ecx, ebp
+.fl:
+    movzx edx, byte [r12 + rcx]
+    cmp edx, r13d
+    jne .fn
+    mov [rbx + rcx * 4 + MI_SPLIT], eax
+    bts r14d, ecx
+.fn:
+    inc ecx
+    cmp ecx, 16
+    jb .fl
+    inc r13d
+    jmp .l
+.done:
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    ret
+
+; =============================================================================
+;  Predizione inter (rbx = macroblocco, r12 = luma, r13 = u, r14 = v)
+; =============================================================================
+; half_trunc: eax / 2^cl verso lo zero
+%macro DIVT 2                   ; %1 = registro, %2 = scorrimento
+    test %1, %1
+    jns %%p
+    add %1, (1 << %2) - 1
+%%p:
+    sar %1, %2
+%endmacro
+
+inter_pred:
+    push r15
+    push rbp
+    movzx eax, byte [rbx + MI_REF]
+    lea rcx, [v_ref]
+    mov eax, [rcx + rax * 4]
+    lea rcx, [v_sy]
+    mov rdx, [rcx + rax * 8]
+    mov [pb_ry], rdx
+    lea rcx, [v_su]
+    mov rdx, [rcx + rax * 8]
+    mov [pb_ru], rdx
+    lea rcx, [v_sv]
+    mov rdx, [rcx + rax * 8]
+    mov [pb_rv], rdx
+    ; vettori del croma
+    cmp byte [rbx + MI_Y], SPLITMV
+    je .csplit
+    mov eax, [rbx + MI_MV]
+    movsx ecx, ax               ; (v + 1 - 2 * negativo) / 2
+    mov edx, ecx
+    sar edx, 31
+    lea ecx, [rcx + rdx * 2 + 1]
+    DIVT ecx, 1
+    sar eax, 16
+    mov edx, eax
+    sar edx, 31
+    lea eax, [rax + rdx * 2 + 1]
+    DIVT eax, 1
+    cmp dword [v_ver], 3
+    jne .c0
+    and ecx, ~7
+    and eax, ~7
+.c0:
+    shl eax, 16
+    movzx ecx, cx
+    or eax, ecx
+    mov [v_cmv], eax
+    mov [v_cmv + 4], eax
+    mov [v_cmv + 8], eax
+    mov [v_cmv + 12], eax
+    jmp .luma
+.csplit:
+    xor r15d, r15d
+.cs:
+    lea rax, [.cb]
+    movzx ebp, byte [rax + r15]
+    lea rdx, [rbx + rbp * 4 + MI_SPLIT]
+    xor ecx, ecx                ; somma delle x
+    xor eax, eax                ; somma delle y
+%assign k 0
+%rep 4
+%if k == 0
+%define OFF 0
+%elif k == 1
+%define OFF 4
+%elif k == 2
+%define OFF 16
+%else
+%define OFF 20
+%endif
+    movsx r8d, word [rdx + OFF]
+    add ecx, r8d
+    movsx r8d, word [rdx + OFF + 2]
+    add eax, r8d
+%assign k k + 1
+%endrep
+    lea r8d, [rcx + 4]
+    lea r9d, [rcx - 4]
+    test ecx, ecx
+    cmovs r8d, r9d
+    DIVT r8d, 3
+    lea r9d, [rax + 4]
+    lea r10d, [rax - 4]
+    test eax, eax
+    cmovs r9d, r10d
+    DIVT r9d, 3
+    cmp dword [v_ver], 3
+    jne .cs1
+    and r8d, ~7
+    and r9d, ~7
+.cs1:
+    shl r9d, 16
+    movzx r8d, r8w
+    or r8d, r9d
+    lea rax, [v_cmv]
+    mov [rax + r15 * 4], r8d
+    inc r15d
+    cmp r15d, 4
+    jb .cs
+.luma:
+    mov eax, [v_mbc]
+    shl eax, 4
+    mov [pb_w], eax
+    mov eax, [v_mbr]
+    shl eax, 4
+    mov [pb_h], eax
+    mov rax, [pb_ry]
+    mov [pb_base], rax
+    xor r15d, r15d
+.yl:
+    mov r9d, [rbx + MI_MV]
+    cmp byte [rbx + MI_Y], SPLITMV
+    jne .ym
+    mov r9d, [rbx + r15 * 4 + MI_SPLIT]
+.ym:
+    mov ecx, r15d
+    and ecx, 3
+    shl ecx, 2
+    mov r8d, r15d
+    shr r8d, 2
+    shl r8d, 2
+    mov rbp, r8
+    imul rbp, [vp8_ys]
+    add rbp, rcx
+    add rbp, r12                ; destinazione
+    mov eax, [v_col]
+    shl eax, 4
+    add ecx, eax                ; x del blocco
+    mov eax, [v_row]
+    shl eax, 4
+    add r8d, eax                ; y del blocco
+    mov rsi, r8
+    imul rsi, [vp8_ys]
+    add rsi, rcx
+    add rsi, [pb_base]
+    mov rdi, rbp
+    mov rdx, [vp8_ys]
+    call pblock
+    mov rdi, rbp
+    mov rsi, [vp8_ys]
+    mov edx, r15d
+    shl edx, 5
+    lea rax, [v_coef]
+    add rdx, rax
+    call idct_add
+    inc r15d
+    cmp r15d, 16
+    jb .yl
+    mov eax, [v_mbc]
+    shl eax, 3
+    mov [pb_w], eax
+    mov eax, [v_mbr]
+    shl eax, 3
+    mov [pb_h], eax
+    xor r15d, r15d
+.cl:
+    mov rax, [pb_ru]
+    mov [pb_base], rax
+    mov rdi, r13
+    lea edx, [r15 + 16]
+    call .cblock
+    mov rax, [pb_rv]
+    mov [pb_base], rax
+    mov rdi, r14
+    lea edx, [r15 + 20]
+    call .cblock
+    inc r15d
+    cmp r15d, 4
+    jb .cl
+    pop rbp
+    pop r15
+    ret
+; .cblock: rdi = piano di destinazione, edx = blocco dei coefficienti, r15 = 0..3
+.cblock:
+    push rdx
+    mov ecx, r15d
+    and ecx, 1
+    shl ecx, 2
+    mov r8d, r15d
+    shr r8d, 1
+    shl r8d, 2
+    mov rbp, r8
+    imul rbp, [vp8_uvs]
+    add rbp, rcx
+    add rbp, rdi
+    mov eax, [v_col]
+    shl eax, 3
+    add ecx, eax
+    mov eax, [v_row]
+    shl eax, 3
+    add r8d, eax
+    mov rsi, r8
+    imul rsi, [vp8_uvs]
+    add rsi, rcx
+    add rsi, [pb_base]
+    lea rax, [v_cmv]
+    mov r9d, [rax + r15 * 4]
+    mov rdi, rbp
+    mov rdx, [vp8_uvs]
+    call pblock
+    pop rdx
+    shl edx, 5
+    lea rax, [v_coef]
+    add rdx, rax
+    mov rdi, rbp
+    mov rsi, [vp8_uvs]
+    jmp idct_add
+.cb:    db 0, 2, 8, 10
+
+; pblock: rdi = destinazione, rsi = stesso punto nel riferimento, rdx = passo,
+;         ecx = x, r8d = y del blocco 4x4, r9d = vettore (ottavi di pixel)
+pblock:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rdi
+    mov r13, rdx
+    mov rbx, rdx                ; passo della sorgente
+    test r9d, r9d
+    jz .copy
+    movsx eax, r9w
+    mov r14d, eax
+    and r14d, 7                 ; frazione x
+    sar eax, 3
+    mov edx, r9d
+    sar edx, 16
+    mov r15d, edx
+    and r15d, 7                 ; frazione y
+    sar edx, 3
+    add ecx, eax
+    add r8d, edx
+    movsxd rax, eax
+    add rsi, rax
+    movsxd rdx, edx
+    imul rdx, r13
+    add rsi, rdx
+    cmp ecx, 2                  ; servono pixel fuori dal piano?
+    jl .emu
+    lea eax, [rcx + 6]
+    cmp eax, [pb_w]
+    jge .emu
+    cmp r8d, 2
+    jl .emu
+    lea eax, [r8 + 6]
+    cmp eax, [pb_h]
+    jl .f
+.emu:
+    call emulate
+    lea rsi, [v_emul + 2 * 16 + 2]
+    mov ebx, 16
+.f:
+    mov eax, r14d
+    or eax, r15d
+    jnz .six
+.copy:
+%rep 4
+    mov eax, [rsi]
+    mov [r12], eax
+    add rsi, rbx
+    add r12, r13
+%endrep
+    jmp .r
+.six:
+    mov rdi, r12
+    mov rdx, rsi
+    mov rsi, r13
+    mov rcx, rbx
+    mov r8d, r14d
+    mov r9d, r15d
+    call sixtap
+.r:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; emulate: ecx = x, r8d = y, r13 = passo: v_emul = 9x9 pixel da (x-2, y-2) con le coordinate
+; limitate al piano (pb_base, pb_w x pb_h): i bordi si ripetono all'infinito
+emulate:
+    push rbx
+    push r12
+    push r14
+    lea rdi, [v_emul]
+    mov r12d, -2
+.rl:
+    mov eax, r8d
+    add eax, r12d
+    test eax, eax
+    jns .r1
+    xor eax, eax
+.r1:
+    cmp eax, [pb_h]
+    jl .r2
+    mov eax, [pb_h]
+    dec eax
+.r2:
+    imul rax, r13
+    mov rsi, [pb_base]
+    add rsi, rax
+    mov r14, -2
+.cl:
+    mov edx, ecx
+    add edx, r14d
+    test edx, edx
+    jns .c1
+    xor edx, edx
+.c1:
+    cmp edx, [pb_w]
+    jl .c2
+    mov edx, [pb_w]
+    dec edx
+.c2:
+    movzx ebx, byte [rsi + rdx]
+    mov [rdi + r14 + 2], bl
+    inc r14
+    cmp r14, 7
+    jl .cl
+    add rdi, 16
+    inc r12d
+    cmp r12d, 7
+    jl .rl
+    pop r14
+    pop r12
+    pop rbx
+    ret
+
+; TAP: pixel in %1 - 2 * %2 .. %1 + 3 * %2 pesati col filtro %3 -> eax (0..255)
+%macro TAP 3
+    movzx eax, byte [%1 - 2 * %2]
+    movsx edx, word [%3]
+    imul eax, edx
+%assign t 1
+%rep 5
+    movzx edx, byte [%1 + (t - 2) * %2]
+    movsx r9d, word [%3 + 2 * t]
+    imul edx, r9d
+    add eax, edx
+%assign t t + 1
+%endrep
+    add eax, 64
+    sar eax, 7
+    CLAMP eax
+%endmacro
+
+; sixtap: rdi = destinazione, rsi = suo passo, rdx = sorgente, rcx = suo passo,
+;         r8d = frazione x, r9d = frazione y: blocco 4x4 filtrato in due passi (come dixie)
+sixtap:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rdi
+    mov r13, rsi
+    mov r15, rcx
+    lea rbx, [f_six]
+    cmp dword [v_ver], 0
+    je .t
+    lea rbx, [f_bil]
+.t:
+    imul eax, r8d, 12
+    lea r10, [rbx + rax]
+    imul eax, r9d, 12
+    lea r11, [rbx + rax]
+    mov rsi, rdx                ; orizzontale, righe -2..6
+    sub rsi, r15
+    sub rsi, r15
+    lea rdi, [v_ft]
+    mov r8d, 9
+.h:
+    xor ecx, ecx
+.hc:
+    TAP rsi + rcx, 1, r10
+    mov [rdi + rcx], al
+    inc ecx
+    cmp ecx, 4
+    jb .hc
+    add rsi, r15
+    add rdi, 4
+    dec r8d
+    jnz .h
+    lea rsi, [v_ft + 8]         ; verticale
+    mov rdi, r12
+    mov r8d, 4
+.v:
+    xor ecx, ecx
+.vc:
+    TAP rsi + rcx, 4, r11
+    mov [rdi + rcx], al
+    inc ecx
+    cmp ecx, 4
+    jb .vc
+    add rsi, 4
+    add rdi, r13
+    dec r8d
+    jnz .v
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 ; =============================================================================
@@ -1670,6 +2593,11 @@ recon:
     call chroma_idct
     jmp .r
 .inter:
+    cmp eax, SPLITMV            ; senza SPLITMV i DC luma vengono dal blocco Y2
+    je .ip
+    call walsh
+.ip:
+    call inter_pred
 .r:
     pop rbp
     pop r15
