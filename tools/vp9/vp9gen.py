@@ -29,6 +29,7 @@ class Gen:
     def __init__(self, n):
         self.n = n
         self.ops = []          # (dest, espressione) in C
+        self.sops = []         # (dest, termini, arrotonda) per l'assembly
         self.k = 0
         self.T = ['in%d' % i for i in range(n)]
         self.S = [None] * n
@@ -40,6 +41,16 @@ class Gen:
     def emit(self, expr):
         d = self.new()
         self.ops.append((d, expr))
+        return d
+
+    def op(self, terms, rnd):
+        """terms: [(coef, var)]; rnd: arrotonda di 14 bit. Tiene anche l'espressione C."""
+        terms = [(c, v) for c, v in terms if c != 0]
+        d = self.new()
+        e = ' + '.join('%s * %d' % (v, c) if c != 1 else v for c, v in terms) or '0'
+        e = e.replace('+ -', '- ')
+        self.ops.append((d, 'R14(%s)' % e if rnd else e))
+        self.sops.append((d, terms, rnd))
         return d
 
     def mul(self, v, c):
@@ -62,31 +73,31 @@ class Gen:
     def B(self, a, b, angle, fl):
         c, s = cos64(angle), sin64(angle)
         ta, tb = self.T[a], self.T[b]
-        x = self.emit('R14(%s)' % self.lin(ta, c, tb, -s))
-        y = self.emit('R14(%s)' % self.lin(ta, s, tb, c))
+        x = self.op([(c, ta), (-s, tb)], 1)
+        y = self.op([(s, ta), (c, tb)], 1)
         self.T[a], self.T[b] = x, y
         if fl: self.T[a], self.T[b] = self.T[b], self.T[a]
 
     def H(self, a, b, fl):
         if fl: a, b = b, a
         x, y = self.T[a], self.T[b]
-        self.T[a] = self.emit('%s + %s' % (x, y))
-        self.T[b] = self.emit('%s - %s' % (x, y))
+        self.T[a] = self.op([(1, x), (1, y)], 0)
+        self.T[b] = self.op([(1, x), (-1, y)], 0)
 
     def SB(self, a, b, angle, fl):
         c, s = cos64(angle), sin64(angle)
         ta, tb = self.T[a], self.T[b]
-        self.S[a] = self.emit(self.lin(ta, c, tb, -s))
-        self.S[b] = self.emit(self.lin(ta, s, tb, c))
+        self.S[a] = self.op([(c, ta), (-s, tb)], 0)
+        self.S[b] = self.op([(s, ta), (c, tb)], 0)
         if fl: self.S[a], self.S[b] = self.S[b], self.S[a]
 
     def SH(self, a, b):
         sa, sb = self.S[a], self.S[b]
-        self.T[a] = self.emit('R14(%s + %s)' % (sa, sb))
-        self.T[b] = self.emit('R14(%s - %s)' % (sa, sb))
+        self.T[a] = self.op([(1, sa), (1, sb)], 1)
+        self.T[b] = self.op([(1, sa), (-1, sb)], 1)
 
     def neg(self, i):
-        self.T[i] = self.emit('-%s' % self.T[i])
+        self.T[i] = self.op([(-1, self.T[i])], 0)
 
 def idct_perm(g, n):
     c = list(g.T)
@@ -137,15 +148,15 @@ def adst_out_perm(g, n):
 
 def adst4(g):
     T = g.T
-    s0 = g.emit('%s * 5283' % T[0]); s1 = g.emit('%s * 9929' % T[0])
-    s2 = g.emit('%s * 13377' % T[1]); s3 = g.emit('%s * 15212' % T[2])
-    s4 = g.emit('%s * 5283' % T[2]); s5 = g.emit('%s * 9929' % T[3])
-    s6 = g.emit('%s * 15212' % T[3])
-    v = g.emit('%s - %s + %s' % (T[0], T[2], T[3]))
-    s7 = g.emit('%s * 13377' % v)
-    x0 = g.emit('%s + %s + %s' % (s0, s3, s5)); x1 = g.emit('%s - %s - %s' % (s1, s4, s6))
-    o0 = g.emit('R14(%s + %s)' % (x0, s2)); o1 = g.emit('R14(%s + %s)' % (x1, s2))
-    o2 = g.emit('R14(%s)' % s7); o3 = g.emit('R14(%s + %s - %s)' % (x0, x1, s2))
+    s0 = g.op([(5283, T[0])], 0); s1 = g.op([(9929, T[0])], 0)
+    s2 = g.op([(13377, T[1])], 0); s3 = g.op([(15212, T[2])], 0)
+    s4 = g.op([(5283, T[2])], 0); s5 = g.op([(9929, T[3])], 0)
+    s6 = g.op([(15212, T[3])], 0)
+    v = g.op([(1, T[0]), (-1, T[2]), (1, T[3])], 0)
+    s7 = g.op([(13377, v)], 0)
+    x0 = g.op([(1, s0), (1, s3), (1, s5)], 0); x1 = g.op([(1, s1), (-1, s4), (-1, s6)], 0)
+    o0 = g.op([(1, x0), (1, s2)], 1); o1 = g.op([(1, x1), (1, s2)], 1)
+    o2 = g.op([(1, s7)], 1); o3 = g.op([(1, x0), (1, x1), (-1, s2)], 1)
     g.T[0:4] = [o0, o1, o2, o3]
 
 def adst8(g):
@@ -198,7 +209,65 @@ def c_func(kind, n):
     out.append('}')
     return '\n'.join(out)
 
-if __name__ == '__main__':
+def asm_func(kind, n):
+    """funzione NASM: rdi = int32 t[N] (in/out). Temporanei a 64 bit sullo stack."""
+    g = build(kind, n)
+    N = 1 << n
+    name = 'vp9_%s%d' % (kind, N)
+    last = {}
+    for k, (d, terms, rnd) in enumerate(g.sops):
+        for _, v in terms: last[v] = k
+    outs = set(g.T)
+    for v in outs: last[v] = 1 << 30
+    slot = {}
+    free = []
+    nslots = [0]
+    def alloc(v):
+        if free: slot[v] = free.pop()
+        else:
+            slot[v] = nslots[0]; nslots[0] += 1
+    L = []
+    for i in range(N):
+        v = 'in%d' % i
+        if v not in last: continue
+        alloc(v)
+        L.append('    movsxd rax, dword [rdi + %d]' % (4 * i))
+        L.append('    mov [rsp + %d], rax' % (8 * slot[v]))
+    for k, (d, terms, rnd) in enumerate(g.sops):
+        first = True
+        for c, v in terms:
+            m = '[rsp + %d]' % (8 * slot[v])
+            if c == 1:
+                L.append('    %s rax, %s' % ('mov' if first else 'add', m))
+            elif c == -1:
+                if first:
+                    L.append('    xor eax, eax'); L.append('    sub rax, %s' % m)
+                else: L.append('    sub rax, %s' % m)
+            else:
+                if first: L.append('    imul rax, %s, %d' % (m, c))
+                else:
+                    L.append('    imul rcx, %s, %d' % (m, c)); L.append('    add rax, rcx')
+            first = False
+        if rnd:
+            L.append('    add rax, 8192'); L.append('    sar rax, 14')
+        for _, v in terms:
+            if last.get(v) == k and v in slot:
+                free.append(slot.pop(v))
+        alloc(d)
+        L.append('    mov [rsp + %d], rax' % (8 * slot[d]))
+    for i in range(N):
+        L.append('    mov eax, [rsp + %d]' % (8 * slot[g.T[i]]))
+        L.append('    mov [rdi + %d], eax' % (4 * i))
+    fr = (8 * nslots[0] + 15) & ~15
+    head = ['%s:' % name, '    sub rsp, %d' % fr]
+    return '\n'.join(head + L + ['    add rsp, %d' % fr, '    ret']) + '\n'
+
+if __name__ == '__main__' and len(sys.argv) > 1 and sys.argv[1] == 'asm':
+    print('; generato da tools/vp9/vp9gen.py: trasformate inverse 1D di VP9 (specifica 8.7.1)')
+    print('; rdi = int32 t[N], trasformata sul posto; cambia rax, rcx')
+    for kind, n in [('idct', 2), ('idct', 3), ('idct', 4), ('idct', 5), ('iadst', 2), ('iadst', 3), ('iadst', 4)]:
+        print(asm_func(kind, n))
+elif __name__ == '__main__':
     print('/* generato da vp9gen.py: trasformate inverse 1D di VP9 (specifica 8.7.1) */')
     print('#define R14(x) (((x) + 8192) >> 14)')
     for kind, n in [('idct', 2), ('idct', 3), ('idct', 4), ('idct', 5), ('iadst', 2), ('iadst', 3), ('iadst', 4)]:
