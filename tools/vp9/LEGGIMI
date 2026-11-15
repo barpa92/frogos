@@ -1,0 +1,16 @@
+Strumenti per il decodificatore VP9 di girino (girino/vp9.asm)
+
+vp9ref.c   decodificatore trascritto alla lettera dalla specifica
+           "VP9 Bitstream & Decoding Process Specification v0.6" (Google, 2016):
+           lento ma fedele; e' il riferimento.
+vp9c.c/.h  modello C dell'assembly: stessa struttura, stato in una struttura V9
+           (gli scostamenti vanno all'assembly), decodificatore booleano a finestra
+           di 64 bit, scorciatoie esatte (DC solo, righe nulle, copia senza filtro).
+vp9gen.py  genera le trasformate inverse 1D eseguendo simbolicamente i passi della
+           specifica (8.7.1): codice senza cicli, uguale per costruzione.
+tab.h      tabelle estratte dalla specifica con estrai.py (dal testo del PDF).
+prova.sh   confronto con ffmpeg: sh prova.sh ./vp9c video.ivf ...
+
+Compilare: python3 vp9gen.py > vp9tx.h; gcc -O2 -o vp9c vp9c.c; gcc -O2 -o vp9ref vp9ref.c
+Video di prova: ffmpeg -f lavfi -i testsrc2=size=480x270 -frames:v 60 -c:v libvpx-vp9 -b:v 300k x.ivf
+(a due passate con -auto-alt-ref 1 per avere fotogrammi nascosti, superframe e compound).
