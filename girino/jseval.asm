@@ -1279,6 +1279,65 @@ script_thunk:
     pop rbx
     ret
 
+; nat_eval: eval(x) nell'ambito globale (eval indiretto): x non stringa torna com'e';
+; altrimenti analizza ed esegue il codice e restituisce il valore dell'ultima espressione.
+; Gli errori (anche di sintassi) arrivano a chi chiama.
+global nat_eval
+nat_eval:
+    mov rax, V_UNDEF
+    test rdx, rdx
+    jz .r
+    mov rax, [rsi]
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFA
+    jne .r
+    push rbx
+    push rbp
+    push r12
+    push qword [last_value]
+    mov rcx, PTR_MASK
+    and rax, rcx
+    lea rdi, [rax + JS_DATA]
+    mov esi, [rax + JS_LEN]
+    mov rax, V_UNDEF
+    mov [last_value], rax
+    call js_parse_program
+    mov rbx, rax
+    mov rbp, [rbx + JN_D]       ; var del codice: nell'ambito globale
+.vl:
+    test rbp, rbp
+    jz .h
+    mov rdi, [global_scope]
+    mov rsi, [rbp + JN_A]
+    push rsi
+    push rsi
+    call scope_find_local
+    pop rsi
+    pop rsi
+    test rax, rax
+    jnz .vn
+    mov rdi, [global_scope]
+    mov rdx, V_UNDEF
+    call scope_define
+.vn:
+    mov rbp, [rbp + JN_NEXT]
+    jmp .vl
+.h:
+    mov rdi, [rbx + JN_A]
+    mov rsi, [global_scope]
+    call hoist_functions
+    mov rdi, [rbx + JN_A]
+    mov rsi, [global_scope]
+    call exec_list
+    mov rax, [last_value]
+    pop qword [last_value]
+    pop r12
+    pop rbp
+    pop rbx
+.r:
+    ret
+
 ; js_page_init: prepara il mondo JavaScript di una pagina (dopo page_reset)
 js_page_init:
 .gs:
@@ -1387,6 +1446,7 @@ script_url_c: resq 1            ; URL dello script che si sta leggendo (C), per 
 script_id:  resd 1              ; numero dello script che si sta leggendo (0 = senza nome)
 cur_line:   resd 1              ; riga (e script) dell'ultima istruzione eseguita
 cur_uline:  resd 1              ; la stessa, ma solo negli script della pagina
+last_value: resq 1              ; valore dell'ultima istruzione-espressione nell'ambito globale
 js_trace:   resb 8              ; 1 = GIRINO_TRACE: ogni throw sulla console
 script_n:   resd 1
 script_tab: resq 4096           ; URL degli script numerati
@@ -4673,6 +4733,10 @@ ex_expr:
     mov rdi, [rbx + JN_A]
     mov rsi, r12
     call eval
+    cmp r12, [global_scope]     ; valore di completamento (per eval)
+    jne .nc
+    mov [last_value], rax
+.nc:
     xor eax, eax
     jmp ex_ret
 

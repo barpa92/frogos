@@ -10,7 +10,7 @@ bits 64
 %include "js.inc"
 
 extern galloc, palloc, str_new, str_from_c, str_concat, intern_c, obj_new, arr_new, arr_push
-extern big_init
+extern big_init, nat_eval
 extern def_accessor, nat_gen_next, nat_gen_throw, nat_gen_return, nat_ret_this, gen_proto, sym_iterator
 extern obj_find, obj_put, obj_get, native_new, key_from_value, to_string, to_number, to_bool
 extern global_obj, proto_object, proto_function, proto_array, proto_string, proto_number
@@ -2282,6 +2282,7 @@ js_lib_init:
     DEF [global_obj], "__codePointAt", nat_codepointat
     DEF [global_obj], "__isAscii", nat_isascii
     DEF [global_obj], "__runScript", nat_runscript
+    DEF [global_obj], "eval", nat_eval
     DEF [global_obj], "__fromCharCode", nat_fromcharcode
     DEF [global_obj], "__slice", nat_slice
     DEF [global_obj], "__indexOf", nat_indexof

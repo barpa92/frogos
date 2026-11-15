@@ -247,3 +247,11 @@ console.log('nt err', new NE('x') instanceof NE, NA.name, (function nome() {}).n
   try { BigInt(1.5) } catch (e) { console.log(e.constructor.name) }
   console.log(BigInt(Number.MAX_SAFE_INTEGER), BigInt(-Number.MAX_SAFE_INTEGER), BigInt(1e20), JSON.stringify({ n: Number(3n) }), b.toLocaleString === undefined);
 })();
+(function () { // eval globale
+  console.log(eval("1"), eval("1+2; 'x' + 3"), (0, eval)(function (a) { return a * 2; })(4), eval(5), typeof eval);
+  var e1 = eval("var ev1 = 7; function ev2() { return ev1 * 2 } ev2()"); console.log(e1, ev1, ev2());
+  try { eval("1 +"); } catch (e) { console.log("err", e instanceof SyntaxError); }
+  try { eval("throw new RangeError('r')"); } catch (e) { console.log("err2", e.name, e.message); }
+  var f = function (K) { return eval(K); }; console.log(f("[1,2].map(function (x) { return x + 1 }).join()"));
+  console.log(eval("({a: 1}).a"), eval(""), eval("if (true) { 3 }"));
+})();
