@@ -295,6 +295,16 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   videoWidth/videoHeight, `canPlayType('video/webm; codecs="vp8"')`. Un 480x270 a 25 fotogrammi al secondo
   usa il 10% della CPU con KVM. Prova senza finestra: `girino --vp8 FILE.webm` (o `.ivf`) scrive i
   fotogrammi in I420. I file oltre gli 8 MB della risposta HTTP si fermano li'.
+- **Media Source Extensions**: `MediaSource`, `SourceBuffer` (`appendBuffer`, `buffered`, `remove`, eventi
+  `updatestart`/`update`/`updateend`), `MediaSource.isTypeSupported`, `URL.createObjectURL` per i
+  MediaSource, collegati a `<video>`/`<audio>`. Ogni SourceBuffer e' un flusso WebM: i byte vanno in una
+  zona di memoria riservata (pagine pigre) e `webm_stream_feed` li analizza a pezzi, fermandosi davanti a
+  un elemento non ancora arrivato per intero. Il video si decodifica come per i file; l'audio Opus lo
+  decodifica e lo scrive il processo stesso (`__mediaPump`, a ogni giro del timer, solo quanto spazio c'e'
+  nella scheda secondo SNDCTL_DSP_GETOSPACE). Se mancano i dati il tempo si ferma ('waiting'). Anche
+  `fetch().arrayBuffer()` (le risposte di fetch si scaricano quando si chiede il corpo) e XHR con
+  `responseType = "arraybuffer"` (`__fetchBin`). Prova: `tests/dom6.html` (pezzi irregolari); nella VM
+  20 s di VP8 + Opus versati a pezzi da 128 KB suonano senza buchi.
 - **Audio Opus** (`opus.asm`, RFC 6716): decodificatore Opus tradotto dal codice di riferimento dell'RFC
   (libopus in virgola mobile) funzione per funzione, con la stessa interfaccia del C: durante lo sviluppo
   ogni funzione e' stata sostituita dentro il riferimento, che e' rimasto identico bit per bit sui 12

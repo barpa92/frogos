@@ -19,6 +19,7 @@ default rel
 %include "js.inc"
 
 extern fetch, url_resolve, cur_url, cs_of, unwrap, palloc, dom_dirty
+extern webm_stream_init, webm_stream_feed, webm_stream_info
 extern webm_parse, webm_w, webm_h, webm_dur, webm_na, webm_preskip, opus_state, opus_decoder_init, opus_decode, vp8_decode, vp8_w, vp8_h, vp8_y, vp8_u, vp8_v, vp8_ys, vp8_uvs, vp8_shown
 
 MEDIA_MAX   equ 16
@@ -41,13 +42,34 @@ M_ISV       equ 76
 M_AFR       equ 80              ; audio Opus del WebM: tabella dei pacchetti (come M_FR)
 M_ANF       equ 88              ; pacchetti (0 = nessun audio Opus)
 M_PRESKIP   equ 92
-M_SIZE      equ 96
+M_ISMSE     equ 96              ; 1 = MediaSource: i dati arrivano a pezzi nei flussi
+M_VSB       equ 104             ; flusso video (struttura di webm.asm) o 0
+M_ASB       equ 112             ; flusso audio o 0
+M_FD        equ 120             ; /dev/dsp aperto dal processo (pompa dell'audio MSE)
+M_APOS      equ 124             ; prossimo pacchetto audio da decodificare
+M_DISC      equ 128             ; campioni da scartare
+M_PEND      equ 132             ; campioni decodificati ancora da scrivere
+M_POFF      equ 136             ; da dove (campioni) in m_mpcm
+M_SIZE      equ 144
+
+SB_MAX      equ 8
+SB_STRUCT   equ 256             ; struttura del flusso (vedi webm.asm: ST_*)
+SB_DATA     equ 128 << 20       ; byte riservati per i dati di un flusso
+SB_TAB      equ 4 << 20         ; per ciascuna tabella
+ST_BUF      equ 0
+ST_LEN      equ 8
+ST_POS      equ 16
+ST_VTAB     equ 24
+ST_ATAB     equ 32
 
 section .bss
 m_tab:      resb MEDIA_MAX * M_SIZE
 m_n:        resd 1
 m_url:      resb 2048
 m_ints:     resd 4
+sb_tab:     resb SB_MAX * SB_STRUCT
+sb_n:       resd 1
+m_mpcm:     resw 5760 * 2
 m_pcm:      resw 5760 * 2
 v_owner:    resq 1              ; elemento che ha lo stato del decodificatore VP8
 global media_redraw
@@ -58,7 +80,7 @@ dsp_path:   db "/dev/dsp", 0
 
 section .text
 global nat_media_open, nat_media_info, nat_media_play, nat_media_stop, nat_media_done, media_reset
-global nat_video_frame, media_video
+global nat_video_frame, media_video, nat_sb_new, nat_sb_append, nat_sb_info, nat_ms_attach, nat_media_pump
 
 ; num: rax intero -> rax numero JS
 %macro RETNUM 0
@@ -122,6 +144,19 @@ media_reset:
 .z:
     mov dword [m_n], 0
     mov qword [v_owner], 0
+    xor ebx, ebx                ; i flussi MSE della pagina
+.s:
+    cmp ebx, [sb_n]
+    jae .sd
+    imul rax, rbx, SB_STRUCT
+    lea rcx, [sb_tab]
+    mov rdi, [rcx + rax + ST_BUF]
+    mov rsi, SB_DATA + 2 * SB_TAB
+    SYS 11
+    inc ebx
+    jmp .s
+.sd:
+    mov dword [sb_n], 0
     pop rbx
     ret
 
@@ -513,6 +548,12 @@ nat_video_frame:
     jc .no
     cmp dword [rbx + M_ISV], 0
     je .no
+    cmp dword [rbx + M_ISMSE], 0
+    je .vf
+    call mse_sync
+    cmp dword [rbx + M_NF], 0
+    je .no
+.vf:
     mov rdi, [r12 + 8]
     call arg_int
     mov edi, eax
@@ -629,6 +670,16 @@ nat_media_info:
 stop_entry:
     push rbx
     mov rbx, rdi
+    mov edi, [rbx + M_FD]       ; pompa MSE: si svuota la coda e si chiude
+    test edi, edi
+    jz .nf
+    mov esi, 0x5000
+    xor edx, edx
+    SYS 16
+    mov edi, [rbx + M_FD]
+    SYS 3
+    mov dword [rbx + M_FD], 0
+.nf:
     mov edi, [rbx + M_PID]
     test edi, edi
     jz .r
@@ -709,6 +760,8 @@ nat_media_play:
     mov rdi, [rsi]
     call entry
     jc .no
+    cmp dword [rbx + M_ISMSE], 0
+    jne .mse
     cmp dword [rbx + M_ANF], 0  ; audio Opus del WebM
     jne .opus
     cmp dword [rbx + M_ISV], 0  ; video senza audio: parte subito
@@ -910,6 +963,18 @@ nat_media_play:
     sub edx, eax
     jmp .ow
 
+.mse:                           ; MediaSource: niente processo figlio, la pompa la chiama il JS
+    mov rdi, [r12 + 8]
+    call arg_int
+    test eax, eax
+    jns .ms1
+    xor eax, eax
+.ms1:
+    mov r13d, eax
+    call mse_play
+    mov rax, V_TRUE
+    jmp .out
+
 ; dsp_open: /dev/dsp in 16 bit, stereo, 48 kHz -> eax = fd (SF se non si apre)
 dsp_open:
     push rbx
@@ -938,5 +1003,454 @@ dsp_open:
     mov eax, ebx
     test eax, eax
 .r:
+    pop rbx
+    ret
+
+; =============================================================================
+;  MediaSource: flussi WebM che arrivano a pezzi
+; =============================================================================
+; sb_ptr: rdi = valore JS dell'id -> rbx = struttura, CF se non valido
+sb_ptr:
+    call arg_int
+    cmp eax, [sb_n]
+    jae .bad
+    test eax, eax
+    js .bad
+    imul rbx, rax, SB_STRUCT
+    lea rcx, [sb_tab]
+    add rbx, rcx
+    clc
+    ret
+.bad:
+    stc
+    ret
+
+; __sbNew() -> id del flusso, o -1
+nat_sb_new:
+    push rbx
+    mov eax, [sb_n]
+    cmp eax, SB_MAX
+    jae .no
+    imul rbx, rax, SB_STRUCT
+    lea rcx, [sb_tab]
+    add rbx, rcx
+    xor edi, edi
+    mov rsi, SB_DATA + 2 * SB_TAB
+    mov edx, 3
+    mov r10d, 0x22
+    mov r8, -1
+    xor r9d, r9d
+    SYS 9
+    cmp rax, -4096
+    ja .no
+    mov [rbx + ST_BUF], rax
+    lea rcx, [rax + SB_DATA]
+    mov [rbx + ST_VTAB], rcx
+    add rcx, SB_TAB
+    mov [rbx + ST_ATAB], rcx
+    mov qword [rbx + ST_LEN], 0
+    mov qword [rbx + ST_POS], 0
+    mov rdi, rbx
+    call webm_stream_init
+    mov eax, [sb_n]
+    inc dword [sb_n]
+    jmp .r
+.no:
+    mov eax, -1
+.r:
+    RETNUM
+    pop rbx
+    ret
+
+; __sbAppend(id, arraybuffer, scarto, byte) -> true se accettato
+nat_sb_append:
+    push rbx
+    push r12
+    push r13
+    mov r12, rsi
+    cmp rdx, 4
+    jb .no
+    mov rdi, [r12]
+    call sb_ptr
+    jc .no
+    mov rax, [r12 + 8]          ; l'ArrayBuffer
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .no
+    mov rcx, PTR_MASK
+    and rax, rcx
+    cmp dword [rax + O_CLASS], C_ABUF
+    jne .no
+    mov r13, rax
+    mov rdi, [r12 + 16]
+    call arg_int
+    mov r8, rax                 ; scarto
+    mov rdi, [r12 + 24]
+    call arg_int
+    mov rcx, rax                ; byte
+    test r8, r8
+    js .no
+    test rcx, rcx
+    js .no
+    lea rdx, [r8 + rcx]
+    mov eax, [r13 + O_LENGTH]
+    cmp rdx, rax
+    ja .no
+    mov rax, [rbx + ST_LEN]
+    lea rdx, [rax + rcx]
+    cmp rdx, SB_DATA
+    ja .no
+    mov rdi, [rbx + ST_BUF]
+    add rdi, rax
+    mov rsi, [r13 + O_X]
+    add rsi, r8
+    mov [rbx + ST_LEN], rdx
+    rep movsb
+    mov rdi, rbx
+    call webm_stream_feed
+    mov rax, V_TRUE
+    jmp .r
+.no:
+    mov rax, V_FALSE
+.r:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; __sbInfo(id, k): 0..6 come webm_stream_info; 7 tempo dell'ultimo fotogramma video, 8 dell'ultimo
+; pacchetto audio, 9 del primo fotogramma video, 10 del primo pacchetto audio (ms, -1 se nessuno)
+nat_sb_info:
+    push rbx
+    push r12
+    mov r12, rsi
+    cmp rdx, 2
+    jb .nan
+    mov rdi, [r12]
+    call sb_ptr
+    jc .nan
+    mov rdi, [r12 + 8]
+    call arg_int
+    cmp eax, 7
+    jge .t
+    mov rdi, rbx
+    mov esi, eax
+    call webm_stream_info
+    jmp .num
+.t:
+    mov r8d, eax
+    mov esi, 0                  ; video
+    mov r9, [rbx + ST_VTAB]
+    cmp r8d, 8
+    je .ta
+    cmp r8d, 10
+    jne .tb
+.ta:
+    mov esi, 1
+    mov r9, [rbx + ST_ATAB]
+.tb:
+    mov rdi, rbx
+    call webm_stream_info       ; quanti
+    test eax, eax
+    jz .none
+    cmp r8d, 9
+    jge .first
+    dec eax
+    shl eax, 4
+    mov eax, [r9 + rax + 12]
+    jmp .num
+.first:
+    mov eax, [r9 + 12]
+    jmp .num
+.none:
+    mov eax, -1
+.num:
+    RETNUM
+    jmp .r
+.nan:
+    mov rax, 0x7FF8000000000000
+.r:
+    pop r12
+    pop rbx
+    ret
+
+; __msAttach(el, id flusso video o -1, id flusso audio o -1) -> id del media
+nat_ms_attach:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rsi
+    cmp rdx, 3
+    jb .no
+    mov rdi, [r12]
+    call unwrap
+    mov r14, rax                ; elemento
+    xor ecx, ecx                ; c'e' gia' una voce MSE per questo elemento? si riusa
+    lea r13, [m_tab]
+.find:
+    cmp ecx, [m_n]
+    jae .new
+    cmp dword [r13 + M_ISMSE], 0
+    je .fn
+    cmp [r13 + M_NODE], r14
+    jne .fn
+    mov r15d, ecx
+    jmp .set
+.fn:
+    add r13, M_SIZE
+    inc ecx
+    jmp .find
+.new:
+    mov eax, [m_n]
+    cmp eax, MEDIA_MAX
+    jae .no
+    mov r15d, eax
+    inc dword [m_n]
+    imul r13, rax, M_SIZE
+    lea rcx, [m_tab]
+    add r13, rcx
+    mov rdi, r13
+    mov ecx, M_SIZE
+    xor eax, eax
+    rep stosb
+    mov [r13 + M_NODE], r14
+    mov dword [r13 + M_CUR], -1
+.set:
+    mov qword [r13 + M_VSB], 0
+    mov qword [r13 + M_ASB], 0
+    mov rdi, [r12 + 8]
+    call sb_ptr
+    jc .a
+    mov [r13 + M_VSB], rbx
+    mov dword [r13 + M_ISV], 1
+.a:
+    mov rdi, [r12 + 16]
+    call sb_ptr
+    jc .b
+    mov [r13 + M_ASB], rbx
+.b:
+    mov dword [r13 + M_ISMSE], 1
+    mov qword [r13 + M_DATA], 1         ; (l'elemento e' valido)
+    mov dword [r13 + M_CH], 2
+    mov dword [r13 + M_RATE], 48000
+    mov dword [r13 + M_BITS], 16
+    mov eax, r15d
+    jmp .r
+.no:
+    mov eax, -1
+.r:
+    RETNUM
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; mse_sync: rbx = elemento MSE: tabella e dimensioni del video dal flusso; i pixel quando si sa quanto
+mse_sync:
+    push r12
+    mov r12, [rbx + M_VSB]
+    test r12, r12
+    jz .r
+    mov rax, [r12 + ST_VTAB]
+    mov [rbx + M_FR], rax
+    mov rdi, r12
+    xor esi, esi
+    call webm_stream_info
+    mov [rbx + M_NF], eax
+    cmp qword [rbx + M_PIX], 0
+    jne .r
+    mov rdi, r12
+    mov esi, 2
+    call webm_stream_info
+    mov [rbx + M_VW], eax
+    mov rdi, r12
+    mov esi, 3
+    call webm_stream_info
+    mov [rbx + M_VH], eax
+    mov eax, [rbx + M_VW]
+    mov ecx, [rbx + M_VH]
+    test eax, eax
+    jz .r
+    test ecx, ecx
+    jz .r
+    cmp eax, 4096
+    ja .r
+    cmp ecx, 4096
+    ja .r
+    mov edi, eax
+    imul edi, ecx
+    shl rdi, 2
+    call palloc
+    mov [rbx + M_PIX], rax
+    mov rdi, rax
+    mov ecx, [rbx + M_VW]
+    imul ecx, [rbx + M_VH]
+    mov eax, 0xFF000000
+    rep stosd
+    mov byte [dom_dirty], 1
+.r:
+    pop r12
+    ret
+
+; mse_play: rbx = elemento, r13d = da dove (ms): apre /dev/dsp e prepara la pompa
+mse_play:
+    push r12
+    push r14
+    push r15
+    mov rdi, rbx
+    call stop_entry
+    mov r12, [rbx + M_ASB]
+    test r12, r12
+    jz .r
+    call dsp_open
+    js .r
+    mov [rbx + M_FD], eax
+    lea rdi, [opus_state]
+    mov esi, 48000
+    mov edx, 2
+    call opus_decoder_init
+    mov rdi, r12
+    mov esi, 4
+    call webm_stream_info
+    mov [rbx + M_PRESKIP], eax
+    mov rdi, r12
+    mov esi, 1
+    call webm_stream_info
+    mov r15d, eax               ; pacchetti
+    mov r14, [r12 + ST_ATAB]
+    mov eax, r13d
+    sub eax, 80
+    xor ecx, ecx
+.f:
+    cmp ecx, r15d
+    jae .fd
+    mov edx, ecx
+    shl edx, 4
+    cmp [r14 + rdx + 12], eax
+    jge .fd
+    inc ecx
+    jmp .f
+.fd:
+    mov [rbx + M_APOS], ecx
+    mov dword [rbx + M_PEND], 0
+    mov dword [rbx + M_POFF], 0
+    mov eax, r13d               ; campioni da scartare fino al punto chiesto
+    test ecx, ecx
+    jnz .d1
+    imul eax, eax, 48
+    add eax, [rbx + M_PRESKIP]
+    jmp .d2
+.d1:
+    cmp ecx, r15d
+    jae .d0
+    shl ecx, 4
+    sub eax, [r14 + rcx + 12]
+    imul eax, eax, 48
+    test eax, eax
+    jns .d2
+.d0:
+    xor eax, eax
+.d2:
+    mov [rbx + M_DISC], eax
+.r:
+    pop r15
+    pop r14
+    pop r12
+    ret
+
+; __mediaPump(id): l'audio MSE: decodifica e scrive in /dev/dsp quanto c'e' posto (senza bloccare)
+nat_media_pump:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    test rdx, rdx
+    jz .r
+    mov rdi, [rsi]
+    call entry
+    jc .r
+    cmp dword [rbx + M_FD], 0
+    je .r
+    mov r12, [rbx + M_ASB]
+    test r12, r12
+    jz .r
+.l:
+    mov edi, [rbx + M_FD]       ; quanto posto c'e'
+    mov esi, 0x8010500C
+    lea rdx, [m_ints]
+    SYS 16
+    test eax, eax
+    js .r
+    mov r13d, [m_ints + 12]
+    and r13d, ~3
+    jz .r
+    mov eax, [rbx + M_PEND]
+    test eax, eax
+    jnz .w
+    ; un pacchetto nuovo
+    mov rdi, r12
+    mov esi, 1
+    call webm_stream_info
+    cmp [rbx + M_APOS], eax
+    jae .r
+    mov eax, [rbx + M_APOS]
+    inc dword [rbx + M_APOS]
+    shl eax, 4
+    mov rcx, [r12 + ST_ATAB]
+    lea rdi, [opus_state]
+    mov rsi, [rcx + rax]
+    mov edx, [rcx + rax + 8]
+    lea rcx, [m_mpcm]
+    mov r8d, 5760
+    xor r9d, r9d
+    call opus_decode
+    test eax, eax
+    jle .l
+    xor ecx, ecx                ; scarto
+    mov edx, [rbx + M_DISC]
+    test edx, edx
+    jz .p
+    mov ecx, edx
+    cmp ecx, eax
+    jbe .p1
+    mov ecx, eax
+.p1:
+    sub [rbx + M_DISC], ecx
+.p:
+    sub eax, ecx
+    mov [rbx + M_PEND], eax
+    mov [rbx + M_POFF], ecx
+    jmp .l
+.w:
+    shl eax, 2                  ; byte in attesa
+    cmp eax, r13d
+    jbe .w1
+    mov eax, r13d
+.w1:
+    mov r14d, eax
+    mov edi, [rbx + M_FD]
+    mov ecx, [rbx + M_POFF]
+    lea rsi, [m_mpcm]
+    lea rsi, [rsi + rcx * 4]
+    mov edx, r14d
+    SYS 1
+    test rax, rax
+    jle .r
+    shr eax, 2
+    add [rbx + M_POFF], eax
+    sub [rbx + M_PEND], eax
+    jmp .l
+.r:
+    mov rax, V_UNDEF
+    pop r15
+    pop r14
+    pop r13
+    pop r12
     pop rbx
     ret

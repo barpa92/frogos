@@ -477,15 +477,28 @@ function Response(body, init) {
   this.url = init.url || "";
   this.bodyUsed = false;
 }
-Response.prototype.text = function () { this.bodyUsed = true; return Promise.resolve(this._b); };
-Response.prototype.json = function () { var b = this._b; return new Promise(function (r) { r(JSON.parse(b)); }); };
-Response.prototype.clone = function () { return new Response(this._b, { status: this.status, url: this.url }); };
+// il corpo di una risposta di fetch() si scarica quando serve: come testo o come byte (arrayBuffer)
+Response.prototype._text = function () {
+  if (this._lazy) { var t = __fetch(this._lazy); if (t === null) throw new TypeError("Failed to fetch " + this._lazy); this._b = t; this._lazy = null; }
+  return this._b;
+};
+Response.prototype.text = function () { var r = this; this.bodyUsed = true; return new Promise(function (ok) { ok(r._text()); }); };
+Response.prototype.json = function () { var r = this; this.bodyUsed = true; return new Promise(function (ok) { ok(JSON.parse(r._text())); }); };
+Response.prototype.arrayBuffer = function () {
+  var r = this; this.bodyUsed = true;
+  return new Promise(function (ok) {
+    if (r._lazy) { var b = __fetchBin(r._lazy, ArrayBuffer.prototype); if (b === null) throw new TypeError("Failed to fetch " + r._lazy); ok(b); }
+    else ok(new TextEncoder().encode(r._b).buffer);
+  });
+};
+Response.prototype.blob = function () { return this.arrayBuffer().then(function (b) { return new Blob([b]); }); };
+Response.prototype.clone = function () { var c = new Response(this._b, { status: this.status, url: this.url }); c._lazy = this._lazy; return c; };
 function fetch(url, opts) {
-  return new Promise(function (resolve, reject) {
+  return new Promise(function (resolve) {
     var u = typeof url === "string" ? url : (url && url.url) || String(url);
-    var body = __fetch(u);
-    if (body === null) reject(new TypeError("Failed to fetch " + u));
-    else resolve(new Response(body, { status: 200, url: u }));
+    var r = new Response("", { status: 200, url: u });
+    r._lazy = u;
+    resolve(r);
   });
 }
 function XMLHttpRequest() { this.readyState = 0; this.status = 0; this.responseText = ""; this.response = ""; this._h = {}; }
@@ -497,11 +510,13 @@ XMLHttpRequest.prototype.send = function () {
   var x = this;
   setTimeout(function () {
     if (x._abort) return;
-    var body = __fetch(x._u);
+    var body = x.responseType === "arraybuffer" ? __fetchBin(x._u, ArrayBuffer.prototype) : __fetch(x._u);
     x.readyState = 4;
     if (body === null) { x.status = 0; if (x.onerror) x.onerror({ type: "error" }); }
     else {
-      x.status = 200; x.statusText = "OK"; x.responseText = body; x.response = x.responseType === "json" ? JSON.parse(body) : body;
+      x.status = 200; x.statusText = "OK";
+      if (x.responseType === "arraybuffer") { x.response = body; x.responseText = ""; }
+      else { x.responseText = body; x.response = x.responseType === "json" ? JSON.parse(body) : body; }
       if (x.onreadystatechange) x.onreadystatechange({ type: "readystatechange" });
       if (x.onload) x.onload({ type: "load" });
     }
@@ -933,19 +948,40 @@ document.implementation = {
     }
     return null;
   }
-  function now(m) { return m.playing ? Math.min(m.dur, m.off + (Date.now() - m.t0) / 1000) : m.off; }
+  function now(m) {
+    var d = m.ms ? m.ms.duration : m.dur;
+    if (!m.playing) return m.off;
+    var t = m.off + (Date.now() - m.t0) / 1000;
+    return d === d ? Math.min(d, t) : t;
+  }
+  function msEnd(m) {           // fin dove ci sono dati in tutti i flussi (secondi)
+    var i, r, e = Infinity, l = m.ms.sourceBuffers;
+    for (i = 0; i < l.length; i++) { r = l[i]._range(); e = Math.min(e, r ? r[1] : 0); }
+    return l.length ? e : 0;
+  }
+  function msFire(o, t) { fire(o, t); }
   function tick(el) {
     var m = st(el), t;
     if (!m.playing) return;
-    if (m.video) {                // video: il fotogramma del momento; la fine si decide dal tempo
+    if (m.ms) {                   // MediaSource: si aspetta se mancano i dati, l'audio lo spinge la pompa
+      t = now(m);
+      var e = msEnd(m), dd = m.ms.duration;
+      if (m.ms.readyState !== 'ended' && t > e) { m.off = e; m.t0 = Date.now(); t = e; if (!m.waiting) { m.waiting = true; fire(el, 'waiting'); } }
+      else if (m.waiting) { m.waiting = false; fire(el, 'playing'); }
+      if (m.id >= 0) { __videoFrame(m.id, Math.floor(t * 1000)); __mediaPump(m.id); }
+      if (!(m.ms.readyState === 'ended' && dd === dd && t >= dd)) {
+        if (Date.now() - m.lastTu >= 250) { m.lastTu = Date.now(); fire(el, 'timeupdate'); }
+        return;
+      }
+    } else if (m.video) {         // video: il fotogramma del momento; la fine si decide dal tempo
       t = now(m);
       __videoFrame(m.id, Math.floor(t * 1000));
       if (t < m.dur) { if (Date.now() - m.lastTu >= 250) { m.lastTu = Date.now(); fire(el, 'timeupdate'); } return; }
     }
-    if (m.video || __mediaDone(m.id)) {
+    if (m.ms || m.video || __mediaDone(m.id)) {
       m.playing = false; clearInterval(m.timer); m.timer = 0;
       if (el.hasAttribute('loop')) { m.off = 0; start(el); return; }
-      m.off = m.dur; m.ended = true;
+      m.off = m.ms ? m.ms.duration : m.dur; m.ended = true;
       fire(el, 'timeupdate'); fire(el, 'pause'); fire(el, 'ended');
     } else fire(el, 'timeupdate');
   }
@@ -954,9 +990,16 @@ document.implementation = {
     if (!isMedia(this)) return;
     var m = st(this), src = source(this);
     if (m.playing) __mediaStop(m.id);
-    m.playing = false; m.ended = false; m.off = 0; m.err = null; m.ready = 0; m.dur = NaN;
+    m.playing = false; m.ended = false; m.off = 0; m.err = null; m.ready = 0; m.dur = NaN; m.ms = null;
     if (!src) return;
     fire(this, 'loadstart');
+    var mso = window.__blobObject && __blobObject(src);
+    if (mso instanceof MediaSource) {          // MediaSource: i dati arriveranno con appendBuffer
+      var el = this;
+      m.ms = mso; m.id = -1; m.video = el.tagName === 'VIDEO'; mso._el = el;
+      setTimeout(function () { mso.readyState = 'open'; fire(mso, 'sourceopen'); }, 0);
+      return;
+    }
     m.id = __mediaOpen(src, this);
     if (m.id < 0) {
       m.err = { code: 4, message: 'Formato non supportato: Girino legge file WAV (PCM) e WebM (video VP8, audio Opus)' };
@@ -971,7 +1014,13 @@ document.implementation = {
     var el = this, m;
     if (!isMedia(el)) return Promise.resolve();
     m = st(el);
-    if (m.id < 0 && !m.err) el.load();
+    if (m.id < 0 && !m.err && !m.ms) el.load();
+    if (m.ms) {
+      if (m.playing) return Promise.resolve();
+      if (m.ended) { m.off = 0; m.ended = false; }
+      start(el); fire(el, 'play'); fire(el, 'playing');
+      return Promise.resolve();
+    }
     if (m.err || m.id < 0) { var e = new Error(m.err ? m.err.message : 'Nessuna sorgente'); e.name = 'NotSupportedError'; return Promise.reject(e); }
     if (m.playing) return Promise.resolve();
     if (m.ended || m.off >= m.dur) { m.off = 0; m.ended = false; }
@@ -981,9 +1030,9 @@ document.implementation = {
   };
   function start(el) {          // suona da m.off (senza eventi: serve anche allo spostamento)
     var m = st(el);
-    if (!m.muted && m.vol > 0) __mediaPlay(m.id, Math.floor(m.off * 1000));
+    if (!m.muted && m.vol > 0 && m.id >= 0) __mediaPlay(m.id, Math.floor(m.off * 1000));
     m.playing = true; m.t0 = Date.now(); m.lastTu = m.t0;
-    m.timer = setInterval(function () { tick(el); }, m.video ? 15 : 250);
+    m.timer = setInterval(function () { tick(el); }, m.video || m.ms ? 15 : 250);
   }
   P.pause = function () {
     if (!isMedia(this)) return;
@@ -992,6 +1041,30 @@ document.implementation = {
     m.off = now(m); m.playing = false;
     __mediaStop(m.id); clearInterval(m.timer); m.timer = 0;
     fire(this, 'timeupdate'); fire(this, 'pause');
+  };
+  P.__msLinked = function (id) {       // il MediaSource ha (ri)collegato i flussi
+    var m = st(this);
+    m.id = id;
+    if (m.playing && !m.muted && m.vol > 0 && id >= 0) __mediaPlay(id, Math.floor(now(m) * 1000));
+  };
+  P.__msData = function () {           // dati nuovi: metadati e primo fotogramma
+    var m = st(this), l = m.ms ? m.ms.sourceBuffers : [], i, sb, w;
+    if (!m.ms) return;
+    if (!m.meta) {
+      for (i = 0; i < l.length; i++) {
+        sb = l[i];
+        if (sb._video && __sbInfo(sb._id, 5) > 0) { m.vw = __sbInfo(sb._id, 2); m.vh = __sbInfo(sb._id, 3); }
+      }
+      if (m.vw || !m.video) {
+        m.meta = true; m.ready = 1;
+        fire(this, 'loadedmetadata'); fire(this, 'resize');
+      }
+    }
+    if (m.meta && m.ready < 4 && msEnd(m) > now(m)) {
+      m.ready = 4;
+      if (m.id >= 0) __videoFrame(m.id, Math.floor(now(m) * 1000));
+      fire(this, 'loadeddata'); fire(this, 'canplay'); fire(this, 'canplaythrough');
+    }
   };
   P.canPlayType = function (t) {
     t = String(t);
@@ -1019,7 +1092,7 @@ document.implementation = {
     fire(this, 'seeked'); fire(this, 'timeupdate');
     if (was) start(this);
   });
-  acc('duration', function () { return isMedia(this) ? st(this).dur : undefined; });
+  acc('duration', function () { var m = st(this); return isMedia(this) ? (m.ms ? m.ms.duration : m.dur) : undefined; });
   acc('videoWidth', function () { return isMedia(this) ? st(this).vw : undefined; });
   acc('videoHeight', function () { return isMedia(this) ? st(this).vh : undefined; });
   acc('paused', function () { return isMedia(this) ? !st(this).playing : undefined; });
@@ -1039,7 +1112,11 @@ document.implementation = {
   acc('loop', function () { return isMedia(this) ? this.hasAttribute('loop') : undefined; }, function (v) { if (isMedia(this)) { if (v) this.setAttribute('loop', ''); else this.removeAttribute('loop'); } });
   acc('autoplay', function () { return isMedia(this) ? this.hasAttribute('autoplay') : undefined; });
   acc('controls', function () { return isMedia(this) ? this.hasAttribute('controls') : undefined; }, function (v) { if (isMedia(this)) { if (v) this.setAttribute('controls', ''); else this.removeAttribute('controls'); } });
-  acc('buffered', function () { var d = this.duration; return { length: d === d ? 1 : 0, start: function () { return 0; }, end: function () { return d; } }; });
+  acc('buffered', function () {
+    var m = st(this), d = this.duration;
+    if (m.ms) { var e = msEnd(m); return new TimeRanges(e > 0 ? [[0, e]] : []); }
+    return new TimeRanges(d === d ? [[0, d]] : []);
+  });
   // quando la pagina e' pronta: i <video> si caricano (si vede il primo fotogramma), poi autoplay
   document.addEventListener('DOMContentLoaded', function () {
     var l = document.querySelectorAll('video'), i, m;
@@ -1050,6 +1127,127 @@ document.implementation = {
     l = document.querySelectorAll('audio[autoplay], video[autoplay]');
     for (i = 0; i < l.length; i++) l[i].play();
   });
+})();
+// ---- Media Source Extensions: MediaSource e SourceBuffer (WebM: video VP8, audio Opus) ----
+(function () {
+  var reg = {}, nreg = 0;
+  function ET(o) {             // eventi per oggetti che non sono nodi
+    o.addEventListener = function (t, f) { (this.__l || (this.__l = {}))[t] = (this.__l[t] || []).concat([f]); };
+    o.removeEventListener = function (t, f) { var l = this.__l && this.__l[t]; if (l) this.__l[t] = l.filter(function (g) { return g !== f; }); };
+    o.dispatchEvent = function (e) {
+      var l = (this.__l && this.__l[e.type]) || [], i;
+      try { Object.defineProperty(e, 'target', { value: this, configurable: true }); } catch (x) {}
+      if (typeof this['on' + e.type] === 'function') this['on' + e.type](e);
+      for (i = 0; i < l.length; i++) l[i].call(this, e);
+      return true;
+    };
+  }
+  function fire(o, t) { o.dispatchEvent(new Event(t)); }
+  function TimeRanges(a) { this._a = a; this.length = a.length; }
+  TimeRanges.prototype.start = function (i) { if (!(i < this._a.length)) throw new RangeError('IndexSizeError'); return this._a[i][0]; };
+  TimeRanges.prototype.end = function (i) { if (!(i < this._a.length)) throw new RangeError('IndexSizeError'); return this._a[i][1]; };
+  window.TimeRanges = TimeRanges;
+  function supported(t) {
+    t = String(t);
+    var m = /^\s*(video|audio)\/webm\s*(;\s*codecs\s*=\s*"?([^"]*)"?)?\s*$/i.exec(t), l, i;
+    if (!m) return false;
+    if (!m[3]) return true;
+    l = m[3].split(',');
+    for (i = 0; i < l.length; i++) {
+      var c = l[i].trim().toLowerCase();
+      if (c === 'opus') continue;
+      if ((c === 'vp8' || c === 'vp8.0') && m[1].toLowerCase() === 'video') continue;
+      return false;
+    }
+    return true;
+  }
+  // SourceBuffer
+  function SourceBuffer(ms, type) {
+    this._ms = ms; this._type = type; this._id = __sbNew();
+    this._video = /^\s*video/i.test(type);
+    this.updating = false; this.mode = 'segments'; this.timestampOffset = 0;
+    this.appendWindowStart = 0; this.appendWindowEnd = Infinity;
+  }
+  ET(SourceBuffer.prototype);
+  SourceBuffer.prototype._range = function () {
+    var a, b;
+    if (this._video) { a = __sbInfo(this._id, 9); b = __sbInfo(this._id, 7); if (b >= 0) b += 40; }
+    else { a = __sbInfo(this._id, 10); b = __sbInfo(this._id, 8); if (b >= 0) b += 20; }
+    return a < 0 || b < 0 ? null : [a / 1000, b / 1000];
+  };
+  Object.defineProperty(SourceBuffer.prototype, 'buffered', { get: function () { var r = this._range(); return new TimeRanges(r ? [r] : []); } });
+  SourceBuffer.prototype.appendBuffer = function (d) {
+    var sb = this, buf, off, len;
+    if (this.updating) throw new Error('InvalidStateError: SourceBuffer is updating');
+    if (d instanceof ArrayBuffer) { buf = d; off = 0; len = d.byteLength; }
+    else if (d && d.buffer instanceof ArrayBuffer) { buf = d.buffer; off = d.byteOffset; len = d.byteLength; }
+    else throw new TypeError('appendBuffer: ArrayBuffer o vista attesi');
+    this.updating = true; fire(this, 'updatestart');
+    setTimeout(function () {
+      var ok = __sbAppend(sb._id, buf, off, len);
+      sb.updating = false;
+      if (!ok) { fire(sb, 'error'); fire(sb, 'updateend'); return; }
+      fire(sb, 'update'); fire(sb, 'updateend');
+      sb._ms._appended();
+    }, 0);
+  };
+  SourceBuffer.prototype.remove = function () {
+    var sb = this;
+    this.updating = true; fire(this, 'updatestart');
+    setTimeout(function () { sb.updating = false; fire(sb, 'update'); fire(sb, 'updateend'); }, 0);
+  };
+  SourceBuffer.prototype.abort = function () { this.updating = false; };
+  SourceBuffer.prototype.changeType = function (t) { this._type = t; };
+  window.SourceBuffer = SourceBuffer;
+  function SourceBufferList() { this.length = 0; }
+  ET(SourceBufferList.prototype);
+  window.SourceBufferList = SourceBufferList;
+  // MediaSource
+  function MediaSource() {
+    this.readyState = 'closed'; this._dur = NaN; this._el = null;
+    this.sourceBuffers = new SourceBufferList(); this.activeSourceBuffers = this.sourceBuffers;
+  }
+  ET(MediaSource.prototype);
+  MediaSource.isTypeSupported = supported;
+  MediaSource.canConstructInDedicatedWorker = false;
+  Object.defineProperty(MediaSource.prototype, 'duration', {
+    get: function () { return this._dur; },
+    set: function (v) { this._dur = Number(v); if (this._el) this._el.dispatchEvent(new Event('durationchange')); }
+  });
+  MediaSource.prototype.addSourceBuffer = function (type) {
+    if (!supported(type)) { var e = new Error('NotSupportedError: ' + type); e.name = 'NotSupportedError'; throw e; }
+    if (this.readyState !== 'open') { var f = new Error('InvalidStateError'); f.name = 'InvalidStateError'; throw f; }
+    var sb = new SourceBuffer(this, type), l = this.sourceBuffers;
+    if (sb._id < 0) { var g = new Error('QuotaExceededError'); g.name = 'QuotaExceededError'; throw g; }
+    l[l.length] = sb; l.length++;
+    this._link();
+    return sb;
+  };
+  MediaSource.prototype.removeSourceBuffer = function () {};
+  MediaSource.prototype.endOfStream = function () {
+    var i, r, end = 0;
+    this.readyState = 'ended';
+    for (i = 0; i < this.sourceBuffers.length; i++) { r = this.sourceBuffers[i]._range(); if (r && r[1] > end) end = r[1]; }
+    if (!(this._dur === this._dur) || this._dur > end) this.duration = end;
+    fire(this, 'sourceended');
+  };
+  MediaSource.prototype.setLiveSeekableRange = function () {};
+  MediaSource.prototype.clearLiveSeekableRange = function () {};
+  MediaSource.prototype._link = function () {        // l'elemento <video> vede i flussi video e audio
+    var v = -1, a = -1, i, sb;
+    for (i = 0; i < this.sourceBuffers.length; i++) { sb = this.sourceBuffers[i]; if (sb._video) { if (v < 0) v = sb._id; } else if (a < 0) a = sb._id; }
+    if (this._el) this._el.__msLinked(__msAttach(this._el, v, a));
+  };
+  MediaSource.prototype._appended = function () { if (this._el) this._el.__msData(); };
+  window.MediaSource = MediaSource;
+  window.WebKitMediaSource = MediaSource;
+  // URL di oggetti: un MediaSource si riconosce dall'URL
+  URL.createObjectURL = function (o) {
+    var u = 'blob:' + (location.origin || 'null') + '/' + (++nreg) + '-' + Math.random().toString(36).slice(2);
+    reg[u] = o; return u;
+  };
+  URL.revokeObjectURL = function (u) { delete reg[u]; };
+  window.__blobObject = function (u) { return reg[u]; };
 })();
 function Audio(src) { var a = document.createElement('audio'); if (src !== undefined) { a.setAttribute('src', String(src)); a.load(); } return a; }
 var HTMLMediaElement = Node, HTMLAudioElement = Node, HTMLVideoElement = Node, HTMLSourceElement = Node;

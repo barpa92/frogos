@@ -1,0 +1,38 @@
+<!-- MediaSource: WebM video (VP8, 160x90, 2 s) e audio (Opus) aggiunti a pezzi irregolari; tipi supportati,
+     eventi, intervalli bufferizzati, dimensioni. run.sh confronta le righe "dom:" con dom6.txt -->
+<video id=v></video>
+<script>
+var v = document.getElementById('v'), ev = [];
+['loadstart', 'loadedmetadata', 'resize', 'loadeddata', 'canplay', 'durationchange'].forEach(function (t) { v.addEventListener(t, function () { if (ev.indexOf(t) < 0) ev.push(t); }); });
+console.log('dom: tipi', MediaSource.isTypeSupported('video/webm; codecs="vp8"'), MediaSource.isTypeSupported('audio/webm; codecs="opus"'),
+  MediaSource.isTypeSupported('video/webm; codecs="vp9"'), MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"'));
+var ms = new MediaSource(), u = URL.createObjectURL(ms);
+console.log('dom: url', u.slice(0, 5), ms.readyState);
+v.src = u;
+ms.addEventListener('sourceopen', function () {
+  console.log('dom: aperto', ms.readyState);
+  var vb = ms.addSourceBuffer('video/webm; codecs="vp8"'), ab = ms.addSourceBuffer('audio/webm; codecs="opus"');
+  var n = 0;
+  function feed(sb, data, step, done) {
+    var off = 0;
+    function more() {
+      if (off >= data.byteLength) { done(); return; }
+      var k = Math.min(step, data.byteLength - off);
+      sb.appendBuffer(new Uint8Array(data, off, k)); off += k;
+    }
+    sb.addEventListener('updateend', more);
+    more();
+  }
+  Promise.all([fetch('msev.webm').then(function (r) { return r.arrayBuffer(); }), fetch('msea.webm').then(function (r) { return r.arrayBuffer(); })]).then(function (b) {
+    console.log('dom: scaricati', b[0].byteLength > 50000, b[1].byteLength > 20000);
+    feed(vb, b[0], 9001, end); feed(ab, b[1], 7777, end);
+  });
+  function end() {
+    if (++n < 2) return;
+    ms.endOfStream();
+    var r = vb.buffered, q = ab.buffered;
+    console.log('dom: video', r.length, r.start(0), Math.round(r.end(0) * 100) / 100, 'audio', q.length, q.start(0), Math.round(q.end(0) * 10) / 10);
+    console.log('dom: elemento', v.videoWidth, v.videoHeight, ms.readyState, Math.round(v.duration * 10) / 10, v.buffered.length, ev.join(' '));
+  }
+});
+</script>

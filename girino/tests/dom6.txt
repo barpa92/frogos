@@ -1,0 +1,6 @@
+dom: tipi true true false false
+dom: url blob: closed
+dom: aperto open
+dom: scaricati true true
+dom: video 1 0 2 audio 1 0 2
+dom: elemento 160 90 ended 2 1 loadstart loadedmetadata resize loadeddata canplay durationchange

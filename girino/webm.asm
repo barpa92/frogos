@@ -20,6 +20,7 @@ extern vp8_decode, vp8_dump, opus_decoder_init, opus_decode
 
 section .bss
 global webm_w, webm_h, webm_dur, webm_na, webm_ach, webm_preskip
+w_state:
 webm_na:    resd 1
 webm_ach:   resd 1
 webm_preskip: resd 1
@@ -29,10 +30,6 @@ w_cpriv:    resq 1              ; CodecPrivate della traccia che si sta leggendo
 w_cplen:    resd 1
 w_alast:    resd 1
 w_atab:     resq 1
-alignb 16
-global opus_state
-opus_state: resb 72 + 8600 + 18304 ; decodificatore Opus stereo (vedi opus.asm)
-w_pcm:      resw 5760 * 2
 webm_w:     resd 1
 webm_h:     resd 1
 webm_dur:   resd 1
@@ -46,13 +43,21 @@ w_ctc:      resq 1              ; tempo del cluster
 w_durf:     resq 1              ; durata dichiarata (double, in unita')
 w_last:     resd 1              ; tempo dell'ultimo fotogramma
 w_prev:     resd 1
+w_nv:       resd 1              ; fotogrammi video gia' in tabella (modo a pezzi)
+w_state_end:
+w_feed:     resd 1              ; 1 = analisi a pezzi (MSE)
+w_pos:      resq 1
+alignb 16
+global opus_state
+opus_state: resb 72 + 8600 + 18304 ; decodificatore Opus stereo (vedi opus.asm)
+w_pcm:      resw 5760 * 2
 
 section .rodata
 s_vp8:      db "V_VP8"
 s_opus:     db "A_OPUS"
 
 section .text
-global webm_parse, vp8_webm, opus_webm
+global webm_parse, vp8_webm, opus_webm, webm_stream_init, webm_stream_feed, webm_stream_info
 
 ; vint: rsi = posizione, r13 = fine -> rax = valore, rsi avanza; %1 = 1 tiene il bit marcatore (ID)
 ; CF se non valido. Valore con tutti i bit a 1 (dimensione sconosciuta): rax = -1
@@ -198,8 +203,24 @@ webm_parse:
     mov [w_prev], eax
     mov [w_ctc], rax
     mov [w_durf], rax
+    mov [w_feed], eax
     mov qword [w_scale], 1000000
+    jmp .next
+; ingresso a pezzi (webm_stream_feed): stato gia' nei globali, r12..r15 pronti
+.feed:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    sub rsp, 8
+    mov r12, rdi
+    mov r13, rsi
+    mov r14, rdx
+    mov r15d, [w_nv]
 .next:
+    mov [w_pos], r12            ; inizio dell'elemento (per fermarsi qui se incompleto)
     mov rsi, r12
     VINT 1
     jc .end
@@ -210,9 +231,11 @@ webm_parse:
     mov r12, rsi                ; contenuto
     mov rax, r13
     sub rax, r12
+    mov dword [rsp], 0
     cmp rbx, rax                ; sconosciuta o troppo lunga: fino alla fine
     jbe .sz
     mov rbx, rax
+    mov dword [rsp], 1          ; (incompleta)
 .sz:
     ; contenitori in cui si entra
     cmp ebp, 0x18538067         ; Segment
@@ -238,6 +261,11 @@ webm_parse:
     call w_commit
     jmp .next
 .n2:
+    cmp dword [w_feed], 0       ; a pezzi: un elemento foglia incompleto si aspetta
+    je .n2a
+    cmp dword [rsp], 0
+    jne .end
+.n2a:
     mov rsi, r12
     cmp ebp, 0x2AD7B1           ; TimecodeScale
     jne .n3
@@ -402,6 +430,12 @@ webm_parse:
     idiv rcx                    ; ms
     ret
 .end:
+    cmp dword [w_feed], 0
+    je .end0
+    mov [w_nv], r15d            ; a pezzi: si riparte dall'elemento non finito
+    mov eax, r15d
+    jmp .out
+.end0:
     call w_commit
     test r15d, r15d             ; solo audio: la durata viene dall'ultimo pacchetto
     jnz .end1
@@ -433,6 +467,7 @@ webm_parse:
 .dur:
     mov [webm_dur], eax
     mov eax, r15d
+.out:
     add rsp, 8
     pop rbp
     pop r15
@@ -592,4 +627,93 @@ opus_webm:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; =============================================================================
+;  Flussi a pezzi (MSE): ogni SourceBuffer ha un suo flusso
+;  struttura: ST_BUF dati, ST_LEN byte arrivati, ST_POS byte analizzati, ST_VTAB/ST_ATAB tabelle,
+;  ST_STATE copia dello stato dell'analizzatore
+; =============================================================================
+ST_BUF      equ 0
+ST_LEN      equ 8
+ST_POS      equ 16
+ST_VTAB     equ 24
+ST_ATAB     equ 32
+ST_STATE    equ 40
+W_STATE_SIZE equ w_state_end - w_state
+
+; webm_stream_init(rdi = struttura): stato iniziale (le tabelle e il buffer li mette chi chiama)
+webm_stream_init:
+    push rdi
+    lea rdi, [rdi + ST_STATE]
+    mov ecx, W_STATE_SIZE
+    xor eax, eax
+    rep stosb
+    pop rdi
+    lea rax, [rdi + ST_STATE + (w_scale - w_state)]
+    mov qword [rax], 1000000
+    ret
+
+; webm_stream_feed(rdi = struttura): analizza i byte nuovi; -> eax = fotogrammi video
+webm_stream_feed:
+    push rbx
+    mov rbx, rdi
+    lea rsi, [rbx + ST_STATE]
+    lea rdi, [w_state]
+    mov ecx, W_STATE_SIZE
+    rep movsb
+    mov rax, [rbx + ST_ATAB]
+    mov [w_atab], rax
+    mov dword [w_feed], 1
+    mov rdi, [rbx + ST_BUF]
+    mov rsi, rdi
+    add rdi, [rbx + ST_POS]
+    add rsi, [rbx + ST_LEN]
+    mov rdx, [rbx + ST_VTAB]
+    call webm_parse.feed
+    mov rax, [w_pos]
+    sub rax, [rbx + ST_BUF]
+    mov [rbx + ST_POS], rax
+    mov dword [w_feed], 0
+    lea rsi, [w_state]
+    lea rdi, [rbx + ST_STATE]
+    mov ecx, W_STATE_SIZE
+    rep movsb
+    mov eax, [w_nv]
+    pop rbx
+    ret
+
+; webm_stream_info(rdi = struttura, esi = k) -> eax: 0 fotogrammi video, 1 pacchetti audio,
+;   2 larghezza, 3 altezza, 4 pre-skip, 5 traccia VP8 (0 = no), 6 traccia Opus (0 = no)
+webm_stream_info:
+    lea rdi, [rdi + ST_STATE]
+    xor eax, eax
+    cmp esi, 0
+    jne .1
+    mov eax, [rdi + (w_nv - w_state)]
+    ret
+.1: cmp esi, 1
+    jne .2
+    mov eax, [rdi + (webm_na - w_state)]
+    ret
+.2: cmp esi, 2
+    jne .3
+    mov eax, [rdi + (webm_w - w_state)]
+    ret
+.3: cmp esi, 3
+    jne .4
+    mov eax, [rdi + (webm_h - w_state)]
+    ret
+.4: cmp esi, 4
+    jne .5
+    mov eax, [rdi + (webm_preskip - w_state)]
+    ret
+.5: cmp esi, 5
+    jne .6
+    mov eax, [rdi + (w_vtrack - w_state)]
+    ret
+.6: cmp esi, 6
+    jne .r
+    mov eax, [rdi + (w_atrack - w_state)]
+.r:
     ret

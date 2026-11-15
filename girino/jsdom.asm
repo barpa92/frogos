@@ -10,14 +10,14 @@ bits 64
 %include "g.inc"
 %include "js.inc"
 
-extern galloc, palloc, str_new, str_from_c, str_concat, intern_c, obj_new, arr_new, arr_push, obj_put
+extern galloc, galloc_str, palloc, str_new, str_from_c, str_concat, intern_c, obj_new, arr_new, arr_push, obj_put
 extern obj_find, to_string, to_number, to_bool, key_from_value, call_function, js_call_safe
 extern js_run_script, global_obj, proto_object, str_empty, hook_get, hook_set, throw_type
 extern node_new, node_append, node_remove, get_attr, set_attr, tag_lookup, text_node_new, html_parse
 extern lower_buf, str_eq_c, mem_eq, cstr_len, def_native, global_def, console_write
 extern js_parse_program, eval, global_scope, scope_find
 extern media_ok
-extern nat_media_open, nat_media_info, nat_media_play, nat_media_stop, nat_media_done, nat_video_frame
+extern nat_media_open, nat_media_info, nat_media_play, nat_media_stop, nat_media_done, nat_video_frame, nat_sb_new, nat_sb_append, nat_sb_info, nat_ms_attach, nat_media_pump
 extern fetch, url_resolve, copy_cstr, cur_url, win_w, win_h, page_h, num_to_str, js_typeof
 
 %macro DEFN 3
@@ -1890,6 +1890,64 @@ nat_fetchtext:                  ; __fetch(url) -> testo della risposta, oppure n
     pop rbx
     ret
 
+; __fetchBin(url, prototipo) -> ArrayBuffer con i byte della risposta, oppure null
+nat_fetchbin:
+    push rbx
+    push r12
+    push r13
+    sub rsp, 2048
+    mov r13, rsi
+    mov rdi, [rsi]
+    call cs_of
+    mov rcx, rdx
+    mov rdx, rax
+    mov rdi, rsp
+    lea rsi, [cur_url]
+    call url_resolve
+    mov rdi, rsp
+    call fetch
+    test rax, rax
+    jz .fail
+    mov rbx, rax                ; byte
+    mov r12, rdx                ; quanti
+    lea rdi, [r12 + 8]
+    call galloc_str
+    push rax
+    mov rdi, rax
+    mov rsi, rbx
+    mov rcx, r12
+    rep movsb
+    mov rdi, [r13 + 8]
+    call fb_proto
+    mov rdi, rax
+    call obj_new
+    pop rcx
+    mov dword [rax + O_CLASS], C_ABUF
+    mov [rax + O_X], rcx
+    mov [rax + O_LENGTH], r12d
+    mov rcx, OBJ_TAG
+    or rax, rcx
+    jmp .out
+.fail:
+    mov rax, V_NULL
+.out:
+    add rsp, 2048
+    pop r13
+    pop r12
+    pop rbx
+    ret
+fb_proto:                       ; rdi = valore -> rax = oggetto (o Object.prototype)
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .d
+    mov rax, PTR_MASK
+    and rax, rdi
+    ret
+.d:
+    mov rax, [proto_object]
+    ret
+
 nat_navigate:
     mov rdi, [rsi]
     call cs_of
@@ -2528,6 +2586,12 @@ js_dom_init:
     DEFN [global_obj], "__mediaStop", nat_media_stop
     DEFN [global_obj], "__mediaDone", nat_media_done
     DEFN [global_obj], "__videoFrame", nat_video_frame
+    DEFN [global_obj], "__sbNew", nat_sb_new
+    DEFN [global_obj], "__sbAppend", nat_sb_append
+    DEFN [global_obj], "__sbInfo", nat_sb_info
+    DEFN [global_obj], "__msAttach", nat_ms_attach
+    DEFN [global_obj], "__mediaPump", nat_media_pump
+    DEFN [global_obj], "__fetchBin", nat_fetchbin
     ; document
     mov rdi, [dom_root]
     test rdi, rdi
