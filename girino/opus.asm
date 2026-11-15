@@ -13,6 +13,7 @@ default rel
 
 %ifndef REF_ONLY
 %include "opustab.inc"
+%include "opusmode.inc"
 %endif
 
 section .rodata
@@ -33,7 +34,14 @@ f_pi:       dd 3.141592653
 f_09375:    dd 0.09375
 f_m28:      dd -28.0
 f_0001:     dd 0.001
+f_32768:    dd 32768.0
+f_m32768:   dd -32768.0
+f_32767:    dd 32767.0
+align 8
+d_half:     dq 0.5
 f_inv32768: dd 0x38000000
+o_silence:  db 0xFF, 0xFF
+align 4
 comb_gains: dd 0.3066406250, 0.2170410156, 0.1296386719
             dd 0.4638671875, 0.2680664062, 0.0
             dd 0.7998046875, 0.1000976562, 0.0
@@ -5998,6 +6006,1345 @@ celt_decode_with_ec:
     add rsp, 17016
     pop r15
     pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+
+; opus_custom_mode_create(Fs, frame_size, err) -> la modalita' statica 48000/960 (l'unica che serve)
+global opus_custom_mode_create
+opus_custom_mode_create:
+    test rdx, rdx
+    jz .r
+    mov dword [rdx], 0
+.r:
+    lea rax, [o_mode]
+    ret
+
+; =============================================================================
+;  Livello Opus (opus_decoder.c, opus.c): pacchetti, fotogrammi, modalita'
+; =============================================================================
+global celt_decoder_init, opus_decoder_init, opus_decode_native, opus_decode, opus_decode_float
+extern silk_Get_Decoder_Size, silk_InitDecoder, silk_Decode
+
+OD_CELTOFF  equ 0
+OD_SILKOFF  equ 4
+OD_CH       equ 8
+OD_FS       equ 12
+OD_DC       equ 16              ; silk_DecControlStruct: nChannelsAPI, nChannelsInternal, API_sampleRate,
+                                ;   internalSampleRate, payloadSize_ms, prevPitchLag
+OD_STREAMCH equ 40
+OD_BW       equ 44
+OD_MODE     equ 48
+OD_PREVMODE equ 52
+OD_FSIZE    equ 56
+OD_PREVRED  equ 60
+OD_RANGE    equ 64
+OD_SIZE     equ 72
+MODE_SILK   equ 1000
+MODE_HYBRID equ 1001
+MODE_CELT   equ 1002
+
+; celt_size: esi = canali -> eax = byte del decodificatore CELT
+celt_size:
+    imul eax, esi, DECODE_BUFFER_SIZE + 120
+    dec eax
+    shl eax, 2
+    add eax, 88 + 4 * 2 * 21 * 4
+    imul ecx, esi, LPC_ORDER * 4
+    add eax, ecx
+    ret
+
+; celt_reset: rdi = decodificatore CELT (OPUS_RESET_STATE)
+celt_reset:
+    push rdi
+    mov esi, [rdi + CD_CHANNELS]
+    call celt_size
+    pop rdi
+    mov r8, rdi
+    lea rdx, [rdi + CD_RNG]
+    sub eax, CD_RNG
+    mov ecx, eax
+    mov rdi, rdx
+    xor eax, eax
+    rep stosb
+    ; oldLogE, oldLogE2 = -28
+    mov eax, [r8 + CD_OVERLAP]
+    add eax, DECODE_BUFFER_SIZE
+    imul eax, [r8 + CD_CHANNELS]
+    lea rdx, [r8 + CD_DMEM + rax * 4]
+    mov eax, [r8 + CD_CHANNELS]
+    imul eax, LPC_ORDER * 4
+    add rdx, rax                ; oldBandE
+    mov rcx, [r8 + CD_MODE]
+    mov ecx, [rcx + M_NBEBANDS]
+    lea rdx, [rdx + rcx * 8]    ; oldLogE
+    shl ecx, 2                  ; 4*nb = oldLogE e oldLogE2
+    mov eax, [f_m28]
+.l:
+    mov [rdx], eax
+    add rdx, 4
+    dec ecx
+    jnz .l
+    ret
+
+; celt_decoder_init(st, Fs, channels) -> 0 o errore
+celt_decoder_init:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov r12d, esi
+    mov r13d, edx
+    cmp edx, 2
+    ja .bad
+    mov esi, edx
+    call celt_size
+    mov ecx, eax
+    mov rdi, rbx
+    xor eax, eax
+    rep stosb
+    xor edi, edi
+    xor esi, esi
+    xor edx, edx
+    call opus_custom_mode_create
+    mov [rbx + CD_MODE], rax
+    mov ecx, [rax + M_OVERLAP]
+    mov [rbx + CD_OVERLAP], ecx
+    mov [rbx + CD_CHANNELS], r13d
+    mov [rbx + CD_STREAMCH], r13d
+    mov ecx, [rax + M_EFFEBANDS]
+    mov [rbx + CD_END], ecx
+    mov dword [rbx + CD_START], 0
+    mov dword [rbx + 32], 1     ; signalling
+    mov rdi, rbx
+    call celt_reset
+    mov eax, 1                  ; fattore di sottocampionamento
+    cmp r12d, 48000
+    je .ds
+    mov eax, 2
+    cmp r12d, 24000
+    je .ds
+    mov eax, 3
+    cmp r12d, 16000
+    je .ds
+    mov eax, 4
+    cmp r12d, 12000
+    je .ds
+    mov eax, 6
+    cmp r12d, 8000
+    jne .bad
+.ds:
+    mov [rbx + CD_DOWNS], eax
+    xor eax, eax
+    jmp .r
+.bad:
+    mov eax, -1
+.r:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; opus_decoder_init(st, Fs, channels)
+opus_decoder_init:
+    push rbx
+    push r12
+    push r13
+    sub rsp, 16
+    mov rbx, rdi
+    mov r12d, esi
+    mov r13d, edx
+    lea eax, [rdx - 1]
+    cmp eax, 1
+    ja .bad
+    cmp esi, 48000
+    je .ok
+    cmp esi, 24000
+    je .ok
+    cmp esi, 16000
+    je .ok
+    cmp esi, 12000
+    je .ok
+    cmp esi, 8000
+    jne .bad
+.ok:
+    lea rdi, [rsp]
+    call silk_Get_Decoder_Size
+    test eax, eax
+    jnz .int
+    mov eax, [rsp]
+    add eax, 7
+    and eax, -8
+    mov [rsp + 4], eax          ; silk allineato
+    mov esi, r13d
+    call celt_size
+    add eax, [rsp + 4]
+    add eax, OD_SIZE
+    mov ecx, eax
+    mov rdi, rbx
+    xor eax, eax
+    rep stosb
+    mov dword [rbx + OD_SILKOFF], OD_SIZE
+    mov eax, [rsp + 4]
+    add eax, OD_SIZE
+    mov [rbx + OD_CELTOFF], eax
+    mov [rbx + OD_CH], r13d
+    mov [rbx + OD_STREAMCH], r13d
+    mov [rbx + OD_FS], r12d
+    mov [rbx + OD_DC + 8], r12d
+    mov [rbx + OD_DC], r13d
+    lea rdi, [rbx + OD_SIZE]
+    call silk_InitDecoder
+    test eax, eax
+    jnz .int
+    mov eax, [rbx + OD_CELTOFF]
+    lea rdi, [rbx + rax]
+    mov esi, r12d
+    mov edx, r13d
+    call celt_decoder_init
+    test eax, eax
+    jnz .int
+    mov eax, [rbx + OD_CELTOFF]
+    mov dword [rbx + rax + 32], 0   ; signalling = 0
+    mov dword [rbx + OD_PREVMODE], 0
+    mov eax, r12d
+    xor edx, edx
+    mov ecx, 400
+    div ecx
+    mov [rbx + OD_FSIZE], eax
+    xor eax, eax
+    jmp .r
+.int:
+    mov eax, -3
+    jmp .r
+.bad:
+    mov eax, -1
+.r:
+    add rsp, 16
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; smooth_fade(in1, in2, out, overlap, channels, window, Fs)
+smooth_fade:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r15, rdx                ; out
+    mov r11d, r8d               ; canali
+    mov r10d, ecx               ; overlap
+    mov eax, 48000
+    xor edx, edx
+    div dword [rsp + 48]        ; Fs
+    mov r12d, eax               ; inc
+    xor r13d, r13d              ; c
+.c:
+    cmp r13d, r11d
+    jge .r
+    xor r14d, r14d              ; i
+.i:
+    cmp r14d, r10d
+    jge .cn
+    mov eax, r14d
+    imul eax, r12d
+    movss xmm0, [r9 + rax * 4]
+    mulss xmm0, xmm0            ; w
+    mov eax, r14d
+    imul eax, r11d
+    add eax, r13d
+    movaps xmm1, xmm0
+    mulss xmm1, [rsi + rax * 4]
+    movss xmm2, [f_one]
+    subss xmm2, xmm0
+    mulss xmm2, [rdi + rax * 4]
+    addss xmm1, xmm2
+    movss [r15 + rax * 4], xmm1
+    inc r14d
+    jmp .i
+.cn:
+    inc r13d
+    jmp .c
+.r:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; parse_size: rdi = dati, esi = byte rimasti, rdx = short* -> eax = byte letti (-1 = errore)
+parse_size:
+    cmp esi, 1
+    jl .bad
+    movzx eax, byte [rdi]
+    cmp eax, 252
+    jae .two
+    mov [rdx], ax
+    mov eax, 1
+    ret
+.two:
+    cmp esi, 2
+    jl .bad
+    movzx ecx, byte [rdi + 1]
+    lea eax, [rax + rcx * 4]
+    mov [rdx], ax
+    mov eax, 2
+    ret
+.bad:
+    mov word [rdx], -1
+    mov eax, -1
+    ret
+
+; spf: al = TOC, esi = Fs -> eax = campioni per fotogramma (opus_packet_get_samples_per_frame)
+spf:
+    movzx ecx, al
+    test cl, 0x80
+    jz .n1
+    shr ecx, 3
+    and ecx, 3
+    mov eax, esi
+    shl eax, cl
+    xor edx, edx
+    mov ecx, 400
+    div ecx
+    ret
+.n1:
+    mov edx, ecx
+    and edx, 0x60
+    cmp edx, 0x60
+    jne .silk
+    mov eax, esi
+    xor edx, edx
+    test cl, 0x08
+    jz .h1
+    mov ecx, 50
+    div ecx
+    ret
+.h1:
+    mov ecx, 100
+    div ecx
+    ret
+.silk:
+    shr ecx, 3
+    and ecx, 3
+    cmp ecx, 3
+    jne .s1
+    imul eax, esi, 60
+    xor edx, edx
+    mov ecx, 1000
+    div ecx
+    ret
+.s1:
+    mov eax, esi
+    shl eax, cl
+    xor edx, edx
+    mov ecx, 100
+    div ecx
+    ret
+
+; packet_parse(data, len, self_delimited, out_toc, size[48], payload_offset) -> numero di fotogrammi o errore
+; rdi, esi, edx, rcx, r8 = size, r9 = payload_offset
+packet_parse:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 40
+    mov r12, rdi                ; data0
+    mov [rsp], rcx              ; out_toc
+    mov r13, r8                 ; size
+    mov [rsp + 8], r9           ; payload_offset
+    mov [rsp + 16], edx         ; self_delimited
+    mov al, [rdi]
+    push rsi
+    mov esi, 48000
+    call spf
+    pop rsi
+    mov [rsp + 20], eax         ; framesize
+    mov dword [rsp + 24], 0     ; cbr
+    movzx eax, byte [r12]
+    mov [rsp + 28], eax         ; toc
+    lea rbx, [r12 + 1]          ; data
+    lea r14d, [rsi - 1]         ; len
+    mov r15d, r14d              ; last_size
+    and eax, 3
+    cmp eax, 1
+    je .c1
+    cmp eax, 2
+    je .c2
+    cmp eax, 3
+    je .c3
+    mov ebp, 1                  ; count
+    jmp .sd
+.c1:
+    mov ebp, 2
+    mov dword [rsp + 24], 1
+    cmp dword [rsp + 16], 0
+    jne .sd
+    test r14d, 1
+    jnz .inv
+    mov eax, r14d
+    sar eax, 1
+    mov [r13], ax
+    mov r15d, eax
+    jmp .sd
+.c2:
+    mov ebp, 2
+    mov rdi, rbx
+    mov esi, r14d
+    mov rdx, r13
+    call parse_size
+    sub r14d, eax
+    movsx ecx, word [r13]
+    test ecx, ecx
+    js .inv
+    cmp ecx, r14d
+    jg .inv
+    movsxd rax, eax
+    add rbx, rax
+    mov r15d, r14d
+    sub r15d, ecx
+    jmp .sd
+.c3:
+    cmp r14d, 1
+    jl .inv
+    movzx eax, byte [rbx]
+    inc rbx
+    mov ebp, eax
+    and ebp, 0x3F
+    jz .inv
+    mov ecx, [rsp + 20]
+    imul ecx, ebp
+    cmp ecx, 5760
+    jg .inv
+    dec r14d
+    mov [rsp + 32], eax         ; ch
+    test eax, 0x40
+    jz .np
+    xor edx, edx                ; padding
+.pd:
+    cmp r14d, 0
+    jle .inv
+    movzx ecx, byte [rbx]
+    inc rbx
+    dec r14d
+    cmp ecx, 255
+    jne .pd1
+    add edx, 254
+    jmp .pd
+.pd1:
+    add edx, ecx
+    sub r14d, edx
+.np:
+    test r14d, r14d
+    js .inv
+    xor eax, eax
+    test dword [rsp + 32], 0x80
+    setz al
+    mov [rsp + 24], eax         ; cbr
+    test eax, eax
+    jnz .cbr
+    mov r15d, r14d
+    xor ecx, ecx
+.vb:
+    lea eax, [rbp - 1]
+    cmp ecx, eax
+    jge .vbd
+    push rcx
+    push rcx
+    mov rdi, rbx
+    mov esi, r14d
+    lea rdx, [r13 + rcx * 2]
+    call parse_size
+    pop rcx
+    pop rcx
+    sub r14d, eax
+    movsx edx, word [r13 + rcx * 2]
+    test edx, edx
+    js .inv
+    cmp edx, r14d
+    jg .inv
+    movsxd rax, eax
+    add rbx, rax
+    sub r15d, eax
+    sub r15d, edx
+    inc ecx
+    jmp .vb
+.vbd:
+    test r15d, r15d
+    js .inv
+    jmp .sd
+.cbr:
+    cmp dword [rsp + 16], 0
+    jne .sd
+    mov eax, r14d
+    cdq
+    idiv ebp
+    mov r15d, eax
+    imul eax, ebp
+    cmp eax, r14d
+    jne .inv
+    xor ecx, ecx
+.cb:
+    lea eax, [rbp - 1]
+    cmp ecx, eax
+    jge .sd
+    mov [r13 + rcx * 2], r15w
+    inc ecx
+    jmp .cb
+.sd:
+    cmp dword [rsp + 16], 0
+    je .nsd
+    lea rdx, [r13 + rbp * 2 - 2]
+    mov rdi, rbx
+    mov esi, r14d
+    call parse_size
+    sub r14d, eax
+    movsx ecx, word [r13 + rbp * 2 - 2]
+    test ecx, ecx
+    js .inv
+    cmp ecx, r14d
+    jg .inv
+    movsxd rax, eax
+    add rbx, rax
+    cmp dword [rsp + 24], 0
+    je .sd2
+    imul ecx, ebp
+    cmp ecx, r14d
+    jg .inv
+    movzx eax, word [r13 + rbp * 2 - 2]
+    xor ecx, ecx
+.sd1:
+    lea edx, [rbp - 1]
+    cmp ecx, edx
+    jge .fin
+    mov [r13 + rcx * 2], ax
+    inc ecx
+    jmp .sd1
+.sd2:
+    cmp ecx, r15d
+    jg .inv
+    jmp .fin
+.nsd:
+    cmp r15d, 1275
+    jg .inv
+    mov [r13 + rbp * 2 - 2], r15w
+.fin:
+    mov rax, [rsp]
+    test rax, rax
+    jz .f1
+    mov ecx, [rsp + 28]
+    mov [rax], cl
+.f1:
+    mov rax, [rsp + 8]
+    test rax, rax
+    jz .f2
+    mov rcx, rbx
+    sub rcx, r12
+    mov [rax], ecx
+.f2:
+    mov eax, ebp
+    jmp .r
+.inv:
+    mov eax, -4
+.r:
+    add rsp, 40
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; ---------------------------------------------------------------------------------
+; opus_decode_frame(st, data, len, pcm, frame_size, decode_fec) -> campioni o errore
+%define S_ST        [rbp - 48]
+%define S_DATA      [rbp - 56]
+%define S_PCM       [rbp - 64]
+%define S_LEN       [rbp - 68]
+%define S_FSZ       [rbp - 72]
+%define S_FEC       [rbp - 76]
+%define S_F20       [rbp - 80]
+%define S_F10       [rbp - 84]
+%define S_F5        [rbp - 88]
+%define S_F25       [rbp - 92]
+%define S_AUDIO     [rbp - 96]
+%define S_MODE      [rbp - 100]
+%define S_TRANS     [rbp - 104]
+%define S_START     [rbp - 108]
+%define S_RED       [rbp - 112]
+%define S_REDB      [rbp - 116]
+%define S_C2S       [rbp - 120]
+%define S_RRNG      [rbp - 124]
+%define S_CELTRET   [rbp - 128]
+%define S_SILK      [rbp - 136]
+%define S_CELT      [rbp - 144]
+%define S_DECODED   [rbp - 148]
+%define S_PCMPTR    [rbp - 160]
+%define S_SFS       [rbp - 164]
+%define S_CH        [rbp - 168]
+%define S_NB        [rbp - 172]
+FR_DEC      equ 240             ; ec_dec locale
+FR_TRANS    equ 2400            ; pcm_transition (float)
+FR_RED      equ 4400            ; redundant_audio (float)
+FR_SILK     equ 16000           ; pcm_silk (int16)
+
+opus_decode_frame:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 15976
+    mov S_ST, rdi
+    mov S_DATA, rsi
+    mov S_LEN, edx
+    mov S_PCM, rcx
+    mov S_FSZ, r8d
+    mov S_FEC, r9d
+    mov r12, rdi
+    mov eax, [r12 + OD_CELTOFF]
+    lea rax, [r12 + rax]
+    mov S_CELT, rax
+    mov eax, [r12 + OD_SILKOFF]
+    lea rax, [r12 + rax]
+    mov S_SILK, rax
+    mov eax, [r12 + OD_CH]
+    mov S_CH, eax
+    mov eax, [r12 + OD_FS]
+    xor edx, edx
+    mov ecx, 50
+    div ecx
+    mov S_F20, eax
+    sar eax, 1
+    mov S_F10, eax
+    sar eax, 1
+    mov S_F5, eax
+    sar eax, 1
+    mov S_F25, eax
+    mov ecx, S_FSZ
+    cmp ecx, eax
+    jl .small
+    cmp dword S_LEN, 1
+    jg .l1
+    mov qword S_DATA, 0
+    mov eax, [r12 + OD_FSIZE]
+    cmp ecx, eax
+    jle .l1
+    mov S_FSZ, eax
+.l1:
+    cmp qword S_DATA, 0
+    je .nodata
+    mov eax, [r12 + OD_FSIZE]
+    mov S_AUDIO, eax
+    mov eax, [r12 + OD_MODE]
+    mov S_MODE, eax
+    lea rdi, [rbp - FR_DEC]
+    mov rsi, S_DATA
+    mov edx, S_LEN
+    call ec_dec_init
+    jmp .l2
+.nodata:
+    mov eax, S_FSZ
+    mov S_AUDIO, eax
+    mov eax, [r12 + OD_PREVMODE]
+    test eax, eax
+    jnz .nd1
+    mov ecx, S_AUDIO            ; nessun fotogramma prima: silenzio
+    imul ecx, S_CH
+    mov rdi, S_PCM
+    xor eax, eax
+    rep stosd
+    mov eax, S_AUDIO
+    jmp .ret
+.nd1:
+    mov S_MODE, eax
+    mov eax, S_FSZ
+    cmp eax, S_F20
+    jle .l2
+    cmp dword S_MODE, MODE_SILK
+    je .l2
+    mov dword S_NB, 0           ; perdita lunga: a pezzi di 20 ms
+.nd2:
+    mov rdi, S_ST
+    xor esi, esi
+    xor edx, edx
+    mov rcx, S_PCM
+    mov r8d, S_F20
+    xor r9d, r9d
+    call opus_decode_frame
+    cmp eax, S_F20
+    jne .int
+    imul eax, S_CH
+    shl rax, 2
+    add S_PCM, rax
+    mov eax, S_F20
+    add S_NB, eax
+    mov eax, S_NB
+    cmp eax, S_FSZ
+    jl .nd2
+    mov eax, S_FSZ
+    jmp .ret
+.l2:
+    mov dword S_TRANS, 0
+    cmp qword S_DATA, 0
+    je .l3
+    mov eax, [r12 + OD_PREVMODE]
+    test eax, eax
+    jle .l3
+    cmp dword S_MODE, MODE_CELT
+    jne .t1
+    cmp eax, MODE_CELT
+    je .l3
+    cmp dword [r12 + OD_PREVRED], 0
+    jne .l3
+    jmp .t2
+.t1:
+    cmp eax, MODE_CELT
+    jne .l3
+.t2:
+    mov dword S_TRANS, 1
+    cmp dword S_MODE, MODE_CELT
+    jne .l3
+    mov r8d, S_F5
+    cmp r8d, S_AUDIO
+    jle .t3
+    mov r8d, S_AUDIO
+.t3:
+    mov rdi, S_ST
+    xor esi, esi
+    xor edx, edx
+    lea rcx, [rbp - FR_TRANS]
+    xor r9d, r9d
+    call opus_decode_frame
+.l3:
+    mov eax, S_AUDIO
+    cmp eax, S_FSZ
+    jg .badarg
+    mov S_FSZ, eax
+    ; --- SILK
+    cmp dword S_MODE, MODE_CELT
+    je .nosilk
+    cmp dword [r12 + OD_PREVMODE], MODE_CELT
+    jne .s1
+    mov rdi, S_SILK
+    call silk_InitDecoder
+.s1:
+    mov eax, S_AUDIO
+    imul eax, eax, 1000
+    xor edx, edx
+    div dword [r12 + OD_FS]
+    cmp eax, 10
+    jge .s2
+    mov eax, 10
+.s2:
+    mov [r12 + OD_DC + 16], eax     ; payloadSize_ms
+    cmp qword S_DATA, 0
+    je .s4
+    mov eax, [r12 + OD_STREAMCH]
+    mov [r12 + OD_DC + 4], eax      ; nChannelsInternal
+    mov eax, 16000
+    cmp dword S_MODE, MODE_SILK
+    jne .s3
+    mov ecx, [r12 + OD_BW]
+    cmp ecx, 1101
+    jne .s3a
+    mov eax, 8000
+    jmp .s3
+.s3a:
+    cmp ecx, 1102
+    jne .s3
+    mov eax, 12000
+.s3:
+    mov [r12 + OD_DC + 12], eax     ; internalSampleRate
+.s4:
+    mov r14d, 1                     ; lost_flag
+    cmp qword S_DATA, 0
+    je .s5
+    mov r14d, S_FEC
+    add r14d, r14d
+.s5:
+    mov dword S_DECODED, 0
+    lea rax, [rbp - FR_SILK]
+    mov S_PCMPTR, rax
+.sl:
+    xor ecx, ecx
+    cmp dword S_DECODED, 0
+    sete cl
+    sub rsp, 16
+    lea rax, S_SFS
+    mov [rsp], rax
+    mov rdi, S_SILK
+    lea rsi, [r12 + OD_DC]
+    mov edx, r14d
+    lea r8, [rbp - FR_DEC]
+    mov r9, S_PCMPTR
+    call silk_Decode
+    add rsp, 16
+    test eax, eax
+    jz .sl2
+    test r14d, r14d
+    jz .invpk
+    mov eax, S_FSZ
+    mov S_SFS, eax
+    imul eax, S_CH
+    mov ecx, eax
+    mov rdi, S_PCMPTR
+    xor eax, eax
+    rep stosw
+.sl2:
+    mov eax, S_SFS
+    imul eax, S_CH
+    add rax, rax
+    add S_PCMPTR, rax
+    mov eax, S_SFS
+    add S_DECODED, eax
+    mov eax, S_DECODED
+    cmp eax, S_FSZ
+    jl .sl
+.nosilk:
+    ; --- ridondanza
+    mov dword S_START, 0
+    mov dword S_RED, 0
+    mov dword S_REDB, 0
+    mov dword S_C2S, 0
+    mov dword S_RRNG, 0
+    cmp dword S_FEC, 0
+    jne .r9
+    cmp dword S_MODE, MODE_CELT
+    je .r9
+    cmp qword S_DATA, 0
+    je .r9
+    lea rdi, [rbp - FR_DEC]
+    EC_TELL rdi
+    add eax, 17
+    cmp dword [r12 + OD_MODE], MODE_HYBRID
+    jne .r1
+    add eax, 20
+.r1:
+    mov ecx, S_LEN
+    shl ecx, 3
+    cmp eax, ecx
+    jg .r9
+    mov dword S_RED, 1
+    cmp dword S_MODE, MODE_HYBRID
+    jne .r2
+    lea rdi, [rbp - FR_DEC]
+    mov esi, 12
+    call ec_dec_bit_logp
+    mov S_RED, eax
+.r2:
+    cmp dword S_RED, 0
+    je .r9
+    lea rdi, [rbp - FR_DEC]
+    mov esi, 1
+    call ec_dec_bit_logp
+    mov S_C2S, eax
+    cmp dword S_MODE, MODE_HYBRID
+    jne .r3
+    lea rdi, [rbp - FR_DEC]
+    mov esi, 256
+    call ec_dec_uint
+    add eax, 2
+    jmp .r4
+.r3:
+    lea rdi, [rbp - FR_DEC]
+    EC_TELL rdi
+    add eax, 7
+    sar eax, 3
+    mov ecx, S_LEN
+    sub ecx, eax
+    mov eax, ecx
+.r4:
+    mov S_REDB, eax
+    sub S_LEN, eax
+    lea rdi, [rbp - FR_DEC]
+    EC_TELL rdi
+    mov ecx, S_LEN
+    shl ecx, 3
+    cmp ecx, eax
+    jge .r5
+    mov dword S_LEN, 0
+    mov dword S_REDB, 0
+    mov dword S_RED, 0
+.r5:
+    mov eax, S_REDB
+    sub [rbp - FR_DEC + EC_STORAGE], eax
+.r9:
+    cmp dword S_MODE, MODE_CELT
+    je .eb
+    mov dword S_START, 17
+.eb:
+    mov eax, 21
+    mov ecx, [r12 + OD_BW]
+    cmp ecx, 1101
+    jne .eb1
+    mov eax, 13
+    jmp .eb3
+.eb1:
+    cmp ecx, 1102
+    je .eb2
+    cmp ecx, 1103
+    jne .eb2a
+.eb2:
+    mov eax, 17
+    jmp .eb3
+.eb2a:
+    cmp ecx, 1104
+    jne .eb3
+    mov eax, 19
+.eb3:
+    mov r13, S_CELT
+    mov [r13 + CD_END], eax
+    mov eax, [r12 + OD_STREAMCH]
+    mov [r13 + CD_STREAMCH], eax
+    cmp dword S_RED, 0
+    je .tr0
+    mov dword S_TRANS, 0
+.tr0:
+    cmp dword S_TRANS, 0
+    je .tr1
+    cmp dword S_MODE, MODE_CELT
+    je .tr1
+    mov r8d, S_F5
+    cmp r8d, S_AUDIO
+    jle .tr0a
+    mov r8d, S_AUDIO
+.tr0a:
+    mov rdi, S_ST
+    xor esi, esi
+    xor edx, edx
+    lea rcx, [rbp - FR_TRANS]
+    xor r9d, r9d
+    call opus_decode_frame
+.tr1:
+    cmp dword S_RED, 0
+    je .cs
+    cmp dword S_C2S, 0
+    je .cs
+    mov dword [r13 + CD_START], 0
+    call .redundant
+.cs:
+    mov eax, S_START
+    mov [r13 + CD_START], eax
+    cmp dword S_MODE, MODE_SILK
+    je .silkonly
+    mov r8d, S_F20
+    cmp r8d, S_FSZ
+    jle .cs1
+    mov r8d, S_FSZ
+.cs1:
+    mov eax, S_MODE
+    cmp eax, [r12 + OD_PREVMODE]
+    je .cs2
+    cmp dword [r12 + OD_PREVMODE], 0
+    jle .cs2
+    cmp dword [r12 + OD_PREVRED], 0
+    jne .cs2
+    push r8
+    push r8
+    mov rdi, r13
+    call celt_reset
+    pop r8
+    pop r8
+.cs2:
+    mov rdi, r13
+    mov rsi, S_DATA
+    cmp dword S_FEC, 0
+    je .cs3
+    xor esi, esi
+.cs3:
+    mov edx, S_LEN
+    mov rcx, S_PCM
+    lea r9, [rbp - FR_DEC]
+    call celt_decode_with_ec
+    mov S_CELTRET, eax
+    jmp .mix
+.silkonly:
+    mov dword S_CELTRET, 0
+    mov ecx, S_FSZ
+    imul ecx, S_CH
+    mov rdi, S_PCM
+    xor eax, eax
+    rep stosd
+    cmp dword [r12 + OD_PREVMODE], MODE_HYBRID
+    jne .mix
+    cmp dword S_RED, 0
+    je .so1
+    cmp dword S_C2S, 0
+    je .so1
+    cmp dword [r12 + OD_PREVRED], 0
+    jne .mix
+.so1:
+    mov dword [r13 + CD_START], 0
+    mov rdi, r13
+    lea rsi, [o_silence]
+    mov edx, 2
+    mov rcx, S_PCM
+    mov r8d, S_F25
+    xor r9d, r9d
+    call celt_decode_with_ec
+.mix:
+    cmp dword S_MODE, MODE_CELT
+    je .w
+    mov ecx, S_FSZ
+    imul ecx, S_CH
+    mov rdi, S_PCM
+    xor eax, eax
+.mx:
+    cmp eax, ecx
+    jge .w
+    movsx edx, word [rbp - FR_SILK + rax * 2]
+    cvtsi2ss xmm0, edx
+    mulss xmm0, [f_inv32768]
+    addss xmm0, [rdi + rax * 4]
+    movss [rdi + rax * 4], xmm0
+    inc eax
+    jmp .mx
+.w:
+    mov rax, [r13 + CD_MODE]
+    mov r15, [rax + M_WINDOW]   ; finestra
+    cmp dword S_RED, 0
+    je .w2
+    cmp dword S_C2S, 0
+    jne .w1
+    mov rdi, r13
+    call celt_reset
+    mov dword [r13 + CD_START], 0
+    call .redundant
+    ; smooth_fade(pcm + ch*(fsz - F25), red + ch*F25, pcm + ch*(fsz - F25), F25, ch, window, Fs)
+    mov eax, S_FSZ
+    sub eax, S_F25
+    imul eax, S_CH
+    mov rdi, S_PCM
+    lea rdi, [rdi + rax * 4]
+    mov rdx, rdi
+    mov eax, S_F25
+    imul eax, S_CH
+    lea rsi, [rbp - FR_RED]
+    lea rsi, [rsi + rax * 4]
+    call .fade
+    jmp .w2
+.w1:
+    mov ecx, S_F25
+    imul ecx, S_CH
+    lea rsi, [rbp - FR_RED]
+    mov rdi, S_PCM
+    rep movsd
+    mov eax, S_F25
+    imul eax, S_CH
+    lea rdi, [rbp - FR_RED]
+    lea rdi, [rdi + rax * 4]
+    mov rsi, S_PCM
+    lea rsi, [rsi + rax * 4]
+    mov rdx, rsi
+    call .fade
+.w2:
+    cmp dword S_TRANS, 0
+    je .fin
+    mov eax, S_AUDIO
+    cmp eax, S_F5
+    jl .w3
+    mov ecx, S_F25
+    imul ecx, S_CH
+    lea rsi, [rbp - FR_TRANS]
+    mov rdi, S_PCM
+    rep movsd
+    mov eax, S_F25
+    imul eax, S_CH
+    lea rdi, [rbp - FR_TRANS]
+    lea rdi, [rdi + rax * 4]
+    mov rsi, S_PCM
+    lea rsi, [rsi + rax * 4]
+    mov rdx, rsi
+    call .fade
+    jmp .fin
+.w3:
+    lea rdi, [rbp - FR_TRANS]
+    mov rsi, S_PCM
+    mov rdx, rsi
+    call .fade
+.fin:
+    xor eax, eax
+    cmp dword S_LEN, 1
+    jle .fin1
+    mov eax, [rbp - FR_DEC + EC_RNG]
+    xor eax, S_RRNG
+.fin1:
+    mov [r12 + OD_RANGE], eax
+    mov eax, S_MODE
+    mov [r12 + OD_PREVMODE], eax
+    xor eax, eax
+    cmp dword S_RED, 0
+    je .fin2
+    cmp dword S_C2S, 0
+    jne .fin2
+    mov eax, 1
+.fin2:
+    mov [r12 + OD_PREVRED], eax
+    mov eax, S_CELTRET
+    test eax, eax
+    js .ret
+    mov eax, S_AUDIO
+    jmp .ret
+.small:
+    mov eax, -2
+    jmp .ret
+.badarg:
+    mov eax, -1
+    jmp .ret
+.int:
+    mov eax, -3
+    jmp .ret
+.invpk:
+    mov eax, -4
+.ret:
+    add rsp, 15976
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+; .redundant: decodifica il fotogramma CELT ridondante in FR_RED (r13 = CELT)
+.redundant:
+    sub rsp, 8
+    mov rdi, r13
+    mov rsi, S_DATA
+    mov eax, S_LEN
+    add rsi, rax
+    mov edx, S_REDB
+    lea rcx, [rbp - FR_RED]
+    mov r8d, S_F5
+    xor r9d, r9d
+    call celt_decode_with_ec
+    mov eax, [r13 + CD_RNG]
+    mov S_RRNG, eax
+    add rsp, 8
+    ret
+; .fade: rdi = in1, rsi = in2, rdx = out, per F25 campioni (finestra in r15)
+.fade:
+    sub rsp, 24
+    mov eax, [r12 + OD_FS]
+    mov [rsp], rax
+    mov ecx, S_F25
+    mov r8d, S_CH
+    mov r9, r15
+    call smooth_fade
+    add rsp, 24
+    ret
+
+; opus_decode_native(st, data, len, pcm, frame_size, decode_fec, self_delimited, packet_offset)
+opus_decode_native:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 152                ; size[48] e locali
+    mov r12, rdi
+    mov r13, rsi
+    mov r14d, edx
+    mov r15, rcx
+    mov [rbp - 48], r8d         ; frame_size
+    mov [rbp - 52], r9d         ; decode_fec
+    cmp r9d, 1
+    ja .bad
+    test r14d, r14d
+    jz .lost
+    test r13, r13
+    jz .lost
+    test r14d, r14d
+    js .bad
+    mov al, [r13]               ; modo, banda, campioni, canali dal TOC
+    mov ecx, MODE_CELT
+    test al, 0x80
+    jnz .m1
+    mov ecx, MODE_SILK
+    mov dl, al
+    and dl, 0x60
+    cmp dl, 0x60
+    jne .m1
+    mov ecx, MODE_HYBRID
+.m1:
+    mov [r12 + OD_MODE], ecx
+    movzx eax, byte [r13]
+    test al, 0x80
+    jz .b1
+    mov ecx, eax
+    shr ecx, 5
+    and ecx, 3
+    add ecx, 1102
+    cmp ecx, 1102
+    jne .b3
+    mov ecx, 1101
+    jmp .b3
+.b1:
+    mov edx, eax
+    and edx, 0x60
+    cmp edx, 0x60
+    jne .b2
+    mov ecx, 1104
+    test al, 0x10
+    jz .b3
+    mov ecx, 1105
+    jmp .b3
+.b2:
+    mov ecx, eax
+    shr ecx, 5
+    and ecx, 3
+    add ecx, 1101
+.b3:
+    mov [r12 + OD_BW], ecx
+    mov al, [r13]
+    mov esi, [r12 + OD_FS]
+    call spf
+    mov [r12 + OD_FSIZE], eax
+    movzx eax, byte [r13]
+    shr eax, 2
+    and eax, 1
+    inc eax
+    mov [r12 + OD_STREAMCH], eax
+    mov rdi, r13
+    mov esi, r14d
+    mov edx, [rbp + 16]         ; self_delimited
+    lea rcx, [rbp - 56]         ; toc
+    lea r8, [rbp - 160]         ; size[48]
+    lea r9, [rbp - 60]          ; offset
+    call packet_parse
+    test eax, eax
+    js .r
+    mov [rbp - 64], eax         ; count
+    mov ecx, [rbp - 60]
+    add r13, rcx
+    mov [rbp - 68], ecx         ; tot_offset
+    imul eax, [r12 + OD_FSIZE]
+    cmp eax, [rbp - 48]
+    jg .small
+    mov dword [rbp - 72], 0     ; nb_samples
+    xor ebx, ebx
+.f:
+    cmp ebx, [rbp - 64]
+    jge .fd
+    mov rdi, r12
+    mov rsi, r13
+    movsx edx, word [rbp - 160 + rbx * 2]
+    mov rcx, r15
+    mov r8d, [rbp - 48]
+    sub r8d, [rbp - 72]
+    mov r9d, [rbp - 52]
+    call opus_decode_frame
+    test eax, eax
+    js .r
+    movsx rdx, word [rbp - 160 + rbx * 2]
+    add r13, rdx
+    add [rbp - 68], edx
+    mov ecx, eax
+    imul ecx, [r12 + OD_CH]
+    lea r15, [r15 + rcx * 4]
+    add [rbp - 72], eax
+    inc ebx
+    jmp .f
+.fd:
+    mov rax, [rbp + 24]         ; packet_offset
+    test rax, rax
+    jz .fd1
+    mov ecx, [rbp - 68]
+    mov [rax], ecx
+.fd1:
+    mov eax, [rbp - 72]
+    jmp .r
+.lost:
+    mov rdi, r12
+    xor esi, esi
+    xor edx, edx
+    mov rcx, r15
+    mov r8d, [rbp - 48]
+    xor r9d, r9d
+    call opus_decode_frame
+    jmp .r
+.small:
+    mov eax, -2
+    jmp .r
+.bad:
+    mov eax, -1
+.r:
+    add rsp, 152
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+
+; opus_decode_float(st, data, len, pcm, frame_size, decode_fec)
+opus_decode_float:
+    sub rsp, 24
+    mov qword [rsp], 0
+    mov qword [rsp + 8], 0
+    call opus_decode_native
+    add rsp, 24
+    ret
+
+; opus_decode(st, data, len, pcm16, frame_size, decode_fec): come sopra, poi in interi a 16 bit
+opus_decode:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    sub rsp, 46104              ; float[5760*2]
+    test r8d, r8d
+    js .bad
+    mov r12, rcx
+    mov r13, rdi
+    lea rcx, [rsp + 16]
+    sub rsp, 16
+    mov qword [rsp], 0
+    mov qword [rsp + 8], 0
+    call opus_decode_native
+    add rsp, 16
+    test eax, eax
+    jle .r
+    mov ecx, eax
+    imul ecx, [r13 + OD_CH]
+    xor edx, edx
+.c:
+    cmp edx, ecx
+    jge .r
+    movss xmm0, [rsp + 16 + rdx * 4]
+    mulss xmm0, [f_32768]
+    maxss xmm0, [f_m32768]
+    minss xmm0, [f_32767]
+    cvtss2sd xmm0, xmm0         ; floor(x + 0.5) come il riferimento
+    addsd xmm0, [d_half]
+    cvttsd2si r8d, xmm0
+    cvtsi2sd xmm1, r8d
+    comisd xmm1, xmm0
+    jbe .c1
+    dec r8d
+.c1:
+    mov [r12 + rdx * 2], r8w
+    inc edx
+    jmp .c
+.bad:
+    mov eax, -1
+.r:
+    add rsp, 46104
     pop r13
     pop r12
     pop rbx
