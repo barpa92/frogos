@@ -12,7 +12,7 @@ extern rt_init, palloc, page_reset, cstr_len, str_eq_c, utf8_next, memcpy_
 extern html_parse, get_attr, css_reset, css_collect, page_layout, page_h, page_bg, items_head
 extern js_page_init, js_lib_init, js_dom_init, dom_run_scripts, dom_fire_load, dom_click, dom_key, focus_node, focus_col, focus_line
 extern timers_run, timers_delay, nav_pending, pending_nav, dom_root, dom_dirty
-extern img_reset, view_w, media_h, pf_page, media_reset
+extern img_reset, view_w, media_h, pf_page, media_reset, media_redraw
 extern fetch, url_resolve, copy_cstr, err_page, err_tail, err_mid, net_msg, final_url
 
 TOOL_H      equ 32
@@ -1944,6 +1944,11 @@ pointer_down:
 
 ; after_js: dopo script, timer ed eventi: navigazioni richieste e pagina cambiata
 after_js:
+    cmp byte [media_redraw], 0  ; un video ha un fotogramma nuovo: solo ridisegno
+    je .nr
+    mov byte [media_redraw], 0
+    mov byte [dirty], 1
+.nr:
     call nav_pending
     cmp eax, 1
     je .nav

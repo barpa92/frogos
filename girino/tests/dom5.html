@@ -1,0 +1,21 @@
+<!-- <video> con un WebM VP8 (150x100, 2 s, 24 fotogrammi al secondo): metadati, dimensioni del riquadro,
+     spostamento, fine. run.sh confronta le righe "dom:" con dom5.txt -->
+<video id=v src="video1.webm" onloadedmetadata="ev.push('onloadedmetadata')"></video>
+<video id=w width=300><source src="x.mp4" type="video/mp4"><source src="video1.webm" type='video/webm; codecs="vp8"'></video>
+<video id=x src="beep.wav" preload=none></video>
+<p>dopo</p>
+<script>
+var ev = [], v = document.getElementById('v');
+['loadedmetadata', 'play', 'playing', 'pause', 'seeked', 'timeupdate', 'ended'].forEach(function (t) { v.addEventListener(t, function () { if (ev[ev.length - 1] !== t) ev.push(t); }); });
+console.log('dom: tipi', v.canPlayType('video/webm'), v.canPlayType('video/webm; codecs="vp8, vorbis"') === '', v.canPlayType('video/webm; codecs="vp8"'), v.canPlayType('video/webm; codecs=vp9') === '', v.canPlayType('video/mp4') === '');
+v.load();
+console.log('dom: caricato', v.duration, v.videoWidth, v.videoHeight, v.readyState, v.paused);
+var w = document.getElementById('w'); w.load();
+console.log('dom: source', w.currentSrc, w.videoWidth);
+setTimeout(function () {
+  v.currentTime = 1.95;
+  console.log('dom: spostato', v.currentTime, v.paused);
+  v.play();
+  setTimeout(function () { console.log('dom: fine', v.ended, v.paused, v.currentTime === v.duration, ev.join(' ')); }, 70);
+}, 5);
+</script>

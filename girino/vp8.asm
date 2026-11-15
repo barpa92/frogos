@@ -186,7 +186,7 @@ vp8_ys:     resq 1
 vp8_uvs:    resq 1
 
 section .text
-global vp8_decode, vp8_ivf
+global vp8_decode, vp8_ivf, vp8_dump
 
 ; --- limiti -------------------------------------------------------------------
 %macro CLAMP 1                  ; 0..255

@@ -36,7 +36,7 @@ o_tree:     db "--tree", 0
 s_text:     db "#text ", 0
 
 section .text
-extern vp8_ivf, img_decode, ui_shot, font_load, x509_set_ca, tls_insecure
+extern vp8_ivf, vp8_webm, img_decode, ui_shot, font_load, x509_set_ca, tls_insecure
 extern net_msg, fetch, cur_url, copy_cstr, has_scheme, final_url
 global _start
 extern os_stack_top
@@ -182,7 +182,13 @@ _start:
     jz .noopen
     mov rdi, rax
     mov rsi, rdx
+    cmp dword [rax], 0xA3DF451A ; EBML: un file WebM
+    je .webm
     call vp8_ivf
+    mov edi, eax
+    SYS 60
+.webm:
+    call vp8_webm
     mov edi, eax
     SYS 60
 .get:                           ; --get URL: scarica la pagina e ne scrive il contenuto

@@ -12,7 +12,7 @@
 bits 64
 %include "g.inc"
 
-extern img_get, url_resolve, cur_url, adv_char
+extern img_get, url_resolve, cur_url, adv_char, media_video
 extern salloc, scratch_reset, get_attr, parse_uint, str_eq_c, style_tree, view_w, media_h
 
 TB_N        equ 0               ; colonne
@@ -643,11 +643,17 @@ atomic_info:
     cmp eax, T_CANVAS
     je .frame
     cmp eax, T_VIDEO
-    je .frame
+    je .video
     cmp eax, T_AUDIO
     je .audio
     xor eax, eax
     jmp .out
+.video:                         ; <video> con un video caricato: come un'immagine (i pixel cambiano)
+    mov rdi, rbx
+    call media_video
+    test rax, rax
+    jz .frame
+    jmp .imgok
 .audio:                         ; <audio controls>: un pulsante (il clic lo gestisce dom.js)
     lea rax, [t_audio]
     mov [at_text], rax
@@ -661,6 +667,7 @@ atomic_info:
     call img_node
     test rax, rax
     jz .alt
+.imgok:
     mov [at_img], rax
     mov [at_iw], edx
     mov [at_ih], ecx

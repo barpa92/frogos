@@ -1,8 +1,13 @@
 ; =============================================================================
-;  Girino - media.asm: audio per <audio> e <video> (per ora file WAV, PCM 8/16 bit)
+;  Girino - media.asm: <audio> e <video>: file WAV (PCM 8/16 bit) e video WebM/VP8 (senza audio)
 ;
-;  __mediaOpen(url)        -> id (>= 0), o -1: scarica il file e ne legge l'intestazione
-;  __mediaInfo(id, k)      -> k = 0 canali, 1 frequenza, 2 bit, 3 durata in secondi
+;  __mediaOpen(url, el)    -> id (>= 0), o -1: scarica il file e ne legge l'intestazione
+;  __mediaInfo(id, k)      -> k = 0 canali, 1 frequenza, 2 bit, 3 durata in secondi,
+;                             4 larghezza, 5 altezza del video, 6 = 1 se e' un video
+;  __videoFrame(id, ms)    -> true se c'e' un fotogramma nuovo: decodifica fino al tempo ms
+;                             (dall'ultimo fotogramma chiave se serve) e lo converte in RGB;
+;                             la finestra lo ridisegna (media_redraw)
+;  media_video(rdi = nodo) -> rax = pixel del video di quell'elemento (0 se nessuno), edx x ecx
 ;  __mediaPlay(id, ms)     -> 1 se parte: un processo figlio suona su /dev/dsp da ms in poi
 ;                             (la finestra resta viva: il figlio scrive e aspetta la scheda)
 ;  __mediaStop(id)         -> ferma il figlio e svuota subito la coda della scheda
@@ -13,7 +18,8 @@ default rel
 %include "g.inc"
 %include "js.inc"
 
-extern fetch, url_resolve, cur_url, cs_of
+extern fetch, url_resolve, cur_url, cs_of, unwrap, palloc, dom_dirty
+extern webm_parse, webm_w, webm_h, webm_dur, vp8_decode, vp8_w, vp8_h, vp8_y, vp8_u, vp8_v, vp8_ys, vp8_uvs, vp8_shown
 
 MEDIA_MAX   equ 16
 ; un elemento della tabella
@@ -23,24 +29,46 @@ M_CH        equ 16              ; dword
 M_RATE      equ 20
 M_BITS      equ 24
 M_PID       equ 28              ; figlio che suona (0 = nessuno)
-M_SIZE      equ 32
+M_NODE      equ 32              ; video: elemento <video>
+M_PIX       equ 40              ; video: fotogramma in ARGB
+M_FR        equ 48              ; video: tabella dei fotogrammi (16 byte ciascuno, vedi webm.asm)
+M_NF        equ 56
+M_VW        equ 60
+M_VH        equ 64
+M_CUR       equ 68              ; ultimo fotogramma decodificato (-1 = nessuno)
+M_DUR       equ 72              ; durata in ms
+M_ISV       equ 76
+M_SIZE      equ 80
 
 section .bss
 m_tab:      resb MEDIA_MAX * M_SIZE
 m_n:        resd 1
 m_url:      resb 2048
 m_ints:     resd 4
+v_owner:    resq 1              ; elemento che ha lo stato del decodificatore VP8
+global media_redraw
+media_redraw: resb 1
 
 section .rodata
 dsp_path:   db "/dev/dsp", 0
 
 section .text
 global nat_media_open, nat_media_info, nat_media_play, nat_media_stop, nat_media_done, media_reset
+global nat_video_frame, media_video
 
 ; num: rax intero -> rax numero JS
 %macro RETNUM 0
     cvtsi2sd xmm0, rax
     movq rax, xmm0
+%endmacro
+
+%macro CLAMPB 1
+    cmp %1, 255
+    jbe %%ok
+    sar %1, 31
+    not %1
+    and %1, 255
+%%ok:
 %endmacro
 
 ; arg_int: rsi = argomenti, rdx = quanti, %1 = indice -> eax (0 se manca)
@@ -89,6 +117,7 @@ media_reset:
     jmp .l
 .z:
     mov dword [m_n], 0
+    mov qword [v_owner], 0
     pop rbx
     ret
 
@@ -97,9 +126,22 @@ nat_media_open:
     push rbx
     push r12
     push r13
+    push r14
+    push r15
     mov rax, -1
     test rdx, rdx
     jz .ret
+    xor r15d, r15d              ; elemento (secondo argomento)
+    cmp rdx, 2
+    jb .noel
+    push rsi
+    push rdx
+    mov rdi, [rsi + 8]
+    call unwrap
+    mov r15, rax
+    pop rdx
+    pop rsi
+.noel:
     mov eax, [m_n]
     cmp eax, MEDIA_MAX
     jae .fail
@@ -116,6 +158,10 @@ nat_media_open:
     jz .fail
     mov r12, rax                ; file
     lea r13, [rax + rdx]        ; fine
+    cmp rdx, 4
+    jb .fail
+    cmp dword [r12], 0xA3DF451A ; EBML: WebM
+    je .webm
     cmp rdx, 44
     jb .fail
     cmp dword [r12], 'RIFF'
@@ -191,9 +237,293 @@ nat_media_open:
     mov rax, -1
 .ret:
     RETNUM
+    pop r15
+    pop r14
     pop r13
     pop r12
     pop rbx
+    ret
+.webm:                          ; video WebM: tabella dei fotogrammi VP8 e primo fotogramma
+    mov eax, [m_n]
+    imul rbx, rax, M_SIZE
+    lea rcx, [m_tab]
+    add rbx, rcx
+    mov rdi, rbx
+    mov ecx, M_SIZE
+    xor eax, eax
+    rep stosb
+    mov rdi, r12
+    mov rsi, r13
+    sub rsi, r12
+    xor edx, edx
+    call webm_parse
+    test eax, eax
+    jz .fail
+    mov [rbx + M_NF], eax
+    mov eax, [webm_w]
+    mov [rbx + M_VW], eax
+    mov ecx, [webm_h]
+    mov [rbx + M_VH], ecx
+    test eax, eax
+    jz .fail
+    test ecx, ecx
+    jz .fail
+    cmp eax, 4096
+    ja .fail
+    cmp ecx, 4096
+    ja .fail
+    mov eax, [webm_dur]
+    mov [rbx + M_DUR], eax
+    mov edi, [rbx + M_NF]
+    shl rdi, 4
+    call palloc
+    mov [rbx + M_FR], rax
+    mov rdi, r12
+    mov rsi, r13
+    sub rsi, r12
+    mov rdx, [rbx + M_FR]
+    call webm_parse
+    mov edi, [rbx + M_VW]
+    imul edi, [rbx + M_VH]
+    shl rdi, 2
+    call palloc
+    mov [rbx + M_PIX], rax
+    mov rdi, rax                ; nero finche' non c'e' un fotogramma
+    mov ecx, [rbx + M_VW]
+    imul ecx, [rbx + M_VH]
+    mov eax, 0xFF000000
+    rep stosd
+    mov [rbx + M_DATA], r12
+    mov [rbx + M_NODE], r15
+    mov dword [rbx + M_ISV], 1
+    mov dword [rbx + M_CUR], -1
+    xor edi, edi
+    call video_show
+    mov byte [dom_dirty], 1     ; il riquadro prende le dimensioni del video
+    mov eax, [m_n]
+    inc dword [m_n]
+    jmp .ret
+
+; video_show: rbx = elemento della tabella, edi = tempo in ms -> eax = 1 se c'e' un fotogramma nuovo
+video_show:
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    mov r12, [rbx + M_FR]
+    mov r13d, [rbx + M_NF]
+    xor r14d, r14d              ; t = ultimo fotogramma con tempo <= ms
+    mov ecx, 1
+.ft:
+    cmp ecx, r13d
+    jae .ftd
+    mov eax, ecx
+    shl eax, 4
+    cmp edi, [r12 + rax + 12]
+    jl .ftd
+    mov r14d, ecx
+    inc ecx
+    jmp .ft
+.ftd:
+    mov r15d, -1                ; da dove si riparte (-1 = da un fotogramma chiave)
+    cmp [v_owner], rbx
+    jne .key
+    mov eax, [rbx + M_CUR]
+    test eax, eax
+    js .key
+    cmp eax, r14d
+    je .none                    ; gia' mostrato
+    jg .key                     ; indietro
+    lea r15d, [rax + 1]
+.key:
+    mov ebp, r14d               ; ultimo fotogramma chiave <= t
+.kl:
+    test ebp, ebp
+    jz .kd
+    mov eax, ebp
+    shl eax, 4
+    mov rax, [r12 + rax]
+    test byte [rax], 1
+    jz .kd
+    dec ebp
+    jmp .kl
+.kd:
+    test r15d, r15d
+    js .from
+    cmp ebp, r15d
+    jle .go
+.from:
+    mov r15d, ebp
+.go:
+    mov [v_owner], rbx
+    xor ebp, ebp                ; mostrato almeno uno?
+.dl:
+    cmp r15d, r14d
+    jg .dd
+    mov eax, r15d
+    shl eax, 4
+    mov rdi, [r12 + rax]
+    mov esi, [r12 + rax + 8]
+    call vp8_decode
+    test eax, eax
+    jnz .derr
+    mov [rbx + M_CUR], r15d
+    or ebp, [vp8_shown]
+    inc r15d
+    jmp .dl
+.derr:
+    mov qword [v_owner], 0      ; stato incerto: la prossima volta si riparte da un chiave
+.dd:
+    test ebp, ebp
+    jz .none
+    call yuv2rgb
+    mov byte [media_redraw], 1
+    mov eax, 1
+    jmp .out
+.none:
+    xor eax, eax
+.out:
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    ret
+
+; yuv2rgb: rbx = elemento: il fotogramma del decodificatore in M_PIX (BT.601, gamma ridotta)
+yuv2rgb:
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    mov r12d, [rbx + M_VW]
+    cmp r12d, [vp8_w]
+    jbe .w
+    mov r12d, [vp8_w]
+.w:
+    mov r13d, [rbx + M_VH]
+    cmp r13d, [vp8_h]
+    jbe .h
+    mov r13d, [vp8_h]
+.h:
+    xor r14d, r14d              ; riga
+.row:
+    cmp r14d, r13d
+    jae .done
+    mov eax, r14d
+    imul eax, [rbx + M_VW]
+    mov rdi, [rbx + M_PIX]
+    lea rdi, [rdi + rax * 4]
+    mov eax, r14d
+    imul rax, [vp8_ys]
+    mov rsi, [vp8_y]
+    add rsi, rax
+    mov eax, r14d
+    shr eax, 1
+    imul rax, [vp8_uvs]
+    mov r8, [vp8_u]
+    add r8, rax
+    mov r9, [vp8_v]
+    add r9, rax
+    xor ecx, ecx
+.px:
+    cmp ecx, r12d
+    jae .rn
+    movzx eax, byte [rsi + rcx]
+    sub eax, 16
+    imul eax, eax, 298
+    add eax, 128                ; c
+    mov edx, ecx
+    shr edx, 1
+    movzx r10d, byte [r8 + rdx]
+    sub r10d, 128               ; d (U)
+    movzx r11d, byte [r9 + rdx]
+    sub r11d, 128               ; e (V)
+    imul edx, r11d, 409
+    add edx, eax
+    sar edx, 8
+    CLAMPB edx
+    mov ebp, edx
+    shl ebp, 16                 ; R
+    imul edx, r10d, -100
+    imul r15d, r11d, -208
+    add edx, r15d
+    add edx, eax
+    sar edx, 8
+    CLAMPB edx
+    shl edx, 8
+    or ebp, edx                 ; G
+    imul edx, r10d, 516
+    add edx, eax
+    sar edx, 8
+    CLAMPB edx
+    or ebp, edx                 ; B
+    or ebp, 0xFF000000
+    mov [rdi + rcx * 4], ebp
+    inc ecx
+    jmp .px
+.rn:
+    inc r14d
+    jmp .row
+.done:
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    ret
+
+; __videoFrame(id, ms)
+nat_video_frame:
+    push rbx
+    push r12
+    mov r12, rsi
+    cmp rdx, 2
+    jb .no
+    mov rdi, [rsi]
+    call entry
+    jc .no
+    cmp dword [rbx + M_ISV], 0
+    je .no
+    mov rdi, [r12 + 8]
+    call arg_int
+    mov edi, eax
+    call video_show
+    test eax, eax
+    jz .no
+    mov rax, V_TRUE
+    jmp .r
+.no:
+    mov rax, V_FALSE
+.r:
+    pop r12
+    pop rbx
+    ret
+
+; media_video: rdi = nodo -> rax = pixel, edx = larghezza, ecx = altezza (rax = 0 se non c'e')
+media_video:
+    xor eax, eax
+    xor ecx, ecx
+    lea rdx, [m_tab]
+.l:
+    cmp ecx, [m_n]
+    jae .no
+    cmp dword [rdx + M_ISV], 0
+    je .n
+    cmp [rdx + M_NODE], rdi
+    jne .n
+    mov rax, [rdx + M_PIX]
+    mov ecx, [rdx + M_VH]
+    mov edx, [rdx + M_VW]
+    ret
+.n:
+    add rdx, M_SIZE
+    inc ecx
+    jmp .l
+.no:
+    xor eax, eax
     ret
 
 ; __mediaInfo(id, k)
@@ -208,6 +538,35 @@ nat_media_info:
     jc .nan
     mov rdi, [r12 + 8]
     call arg_int
+    cmp eax, 6
+    je .isv
+    cmp dword [rbx + M_ISV], 0
+    je .audio
+    cmp eax, 3
+    je .vdur
+    cmp eax, 4
+    je .vw
+    cmp eax, 5
+    jne .nan
+    mov eax, [rbx + M_VH]
+    RETNUM
+    jmp .out
+.vw:
+    mov eax, [rbx + M_VW]
+    RETNUM
+    jmp .out
+.vdur:
+    cvtsi2sd xmm0, dword [rbx + M_DUR]
+    mov eax, 1000
+    cvtsi2sd xmm1, eax
+    divsd xmm0, xmm1
+    movq rax, xmm0
+    jmp .out
+.isv:
+    mov eax, [rbx + M_ISV]
+    RETNUM
+    jmp .out
+.audio:
     cmp eax, 3
     je .dur
     cmp eax, 2
@@ -319,6 +678,8 @@ nat_media_play:
     mov rdi, [rsi]
     call entry
     jc .no
+    cmp dword [rbx + M_ISV], 0  ; video: niente audio (per ora), parte subito
+    jne .vyes
     mov rdi, rbx
     call stop_entry
     xor r13d, r13d              ; da dove (byte)
@@ -344,6 +705,7 @@ nat_media_play:
     js .no
     jz .child
     mov [rbx + M_PID], eax
+.vyes:
     mov rax, V_TRUE
     jmp .out
 .no:

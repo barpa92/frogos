@@ -1,0 +1,5 @@
+dom: tipi maybe true probably true true
+dom: caricato 2 150 100 4 true
+dom: source video1.webm 150
+dom: spostato 1.95 true
+dom: fine true true true onloadedmetadata loadedmetadata seeked timeupdate play playing timeupdate pause ended

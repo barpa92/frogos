@@ -286,6 +286,15 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   scrittura, duration, loop, muted, autoplay, `<source>`, `new Audio()`, eventi). Per ora file WAV (PCM 8/16 bit):
   `media.asm` scarica e legge l'intestazione, un processo figlio suona su `/dev/dsp` (la finestra resta viva).
   `<audio controls>` e' un pulsante (clic: suona/ferma); senza controls non si vede.
+- **Video**: `<video>` con file WebM e codec VP8 (senza audio, per ora). `webm.asm` legge il contenitore
+  (EBML, anche con dimensioni sconosciute) e fa la tabella dei fotogrammi; `vp8.asm` e' un decodificatore
+  VP8 completo (RFC 6386), tradotto dal decodificatore di riferimento dell'RFC e identico a esso e a
+  ffmpeg bit per bit; `__videoFrame(id, ms)` decodifica fino al tempo chiesto (dall'ultimo fotogramma
+  chiave se si salta) e converte in RGB. Il riquadro si disegna come un'immagine che cambia: un fotogramma
+  nuovo fa solo ridisegnare la finestra. Primo fotogramma al caricamento, play/pause/currentTime/loop,
+  videoWidth/videoHeight, `canPlayType('video/webm; codecs="vp8"')`. Un 480x270 a 25 fotogrammi al secondo
+  usa il 10% della CPU con KVM. Prova senza finestra: `girino --vp8 FILE.webm` (o `.ivf`) scrive i
+  fotogrammi in I420. I file oltre gli 8 MB della risposta HTTP si fermano li'.
 - **Rete**: HTTP/1.1 con DNS, redirect, chunked e gzip/deflate (`Accept-Encoding`); la lettura si ferma
   a Content-Length o all'ultimo pezzo anche se il server non chiude; connessione con tempo massimo di 10 s,
   risposte fino a 8 MB (oltre si tronca); prove con un server locale: `python3 girino/tests/http.py`;

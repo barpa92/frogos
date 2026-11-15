@@ -914,11 +914,12 @@ document.implementation = {
   },
   hasFeature: function () { return true; }
 };
-// ---- <audio> e <video> (HTMLMediaElement): per ora file WAV (PCM), suonati da un processo figlio su /dev/dsp ----
+// ---- <audio> e <video> (HTMLMediaElement): file WAV (PCM), suonati da un processo figlio su /dev/dsp,
+//      e video WebM/VP8 (senza audio per ora), decodificati in media.asm e disegnati nel riquadro ----
 (function () {
   function isMedia(el) { var t = el.tagName; return t === 'AUDIO' || t === 'VIDEO'; }
   function st(el) {
-    if (!el.__m) el.__m = { id: -1, off: 0, t0: 0, playing: false, ended: false, dur: NaN, timer: 0, vol: 1, muted: false, rate: 1, err: null, ready: 0 };
+    if (!el.__m) el.__m = { id: -1, off: 0, t0: 0, playing: false, ended: false, dur: NaN, timer: 0, vol: 1, muted: false, rate: 1, err: null, ready: 0, video: false, vw: 0, vh: 0, lastTu: 0 };
     return el.__m;
   }
   function fire(el, type) { el.dispatchEvent(new Event(type)); }   // (dispatchEvent chiama anche on<tipo>)
@@ -934,9 +935,14 @@ document.implementation = {
   }
   function now(m) { return m.playing ? Math.min(m.dur, m.off + (Date.now() - m.t0) / 1000) : m.off; }
   function tick(el) {
-    var m = st(el);
+    var m = st(el), t;
     if (!m.playing) return;
-    if (__mediaDone(m.id)) {
+    if (m.video) {                // video: il fotogramma del momento; la fine si decide dal tempo
+      t = now(m);
+      __videoFrame(m.id, Math.floor(t * 1000));
+      if (t < m.dur) { if (Date.now() - m.lastTu >= 250) { m.lastTu = Date.now(); fire(el, 'timeupdate'); } return; }
+    }
+    if (m.video || __mediaDone(m.id)) {
       m.playing = false; clearInterval(m.timer); m.timer = 0;
       if (el.hasAttribute('loop')) { m.off = 0; start(el); return; }
       m.off = m.dur; m.ended = true;
@@ -951,12 +957,14 @@ document.implementation = {
     m.playing = false; m.ended = false; m.off = 0; m.err = null; m.ready = 0; m.dur = NaN;
     if (!src) return;
     fire(this, 'loadstart');
-    m.id = __mediaOpen(src);
+    m.id = __mediaOpen(src, this);
     if (m.id < 0) {
-      m.err = { code: 4, message: 'Formato non supportato: Girino suona solo file WAV (PCM)' };
+      m.err = { code: 4, message: 'Formato non supportato: Girino legge file WAV (PCM) e video WebM con VP8' };
       fire(this, 'error'); return;
     }
     m.dur = __mediaInfo(m.id, 3); m.ready = 4;
+    m.video = __mediaInfo(m.id, 6) === 1;
+    if (m.video) { m.vw = __mediaInfo(m.id, 4); m.vh = __mediaInfo(m.id, 5); fire(this, 'resize'); }
     fire(this, 'durationchange'); fire(this, 'loadedmetadata'); fire(this, 'loadeddata'); fire(this, 'canplay'); fire(this, 'canplaythrough');
   };
   P.play = function () {
@@ -974,8 +982,8 @@ document.implementation = {
   function start(el) {          // suona da m.off (senza eventi: serve anche allo spostamento)
     var m = st(el);
     if (!m.muted && m.vol > 0) __mediaPlay(m.id, Math.floor(m.off * 1000));
-    m.playing = true; m.t0 = Date.now();
-    m.timer = setInterval(function () { tick(el); }, 250);
+    m.playing = true; m.t0 = Date.now(); m.lastTu = m.t0;
+    m.timer = setInterval(function () { tick(el); }, m.video ? 15 : 250);
   }
   P.pause = function () {
     if (!isMedia(this)) return;
@@ -985,7 +993,16 @@ document.implementation = {
     __mediaStop(m.id); clearInterval(m.timer); m.timer = 0;
     fire(this, 'timeupdate'); fire(this, 'pause');
   };
-  P.canPlayType = function (t) { return /^audio\/(x-)?(wav|wave)\b/i.test(String(t)) ? 'probably' : ''; };
+  P.canPlayType = function (t) {
+    t = String(t);
+    if (/^audio\/(x-)?(wav|wave)\b/i.test(t)) return 'probably';
+    if (/^video\/webm\b/i.test(t)) {
+      var c = /codecs\s*=\s*"?([^"]*)"?/i.exec(t);
+      if (!c) return 'maybe';
+      return /^\s*vp8(\.0)?\s*$/i.test(c[1]) ? 'probably' : '';
+    }
+    return '';
+  };
   P.fastSeek = function (t) { this.currentTime = t; };
   function acc(name, get, set) { Object.defineProperty(P, name, { get: get, set: set || function () {}, configurable: true }); }
   acc('currentTime', function () { return isMedia(this) ? now(st(this)) : undefined; }, function (v) {
@@ -994,10 +1011,14 @@ document.implementation = {
     v = Math.max(0, Number(v) || 0); if (m.dur === m.dur) v = Math.min(v, m.dur);
     if (was) { __mediaStop(m.id); clearInterval(m.timer); m.playing = false; }
     m.off = v; m.ended = false;
-    fire(this, 'seeking'); fire(this, 'seeked'); fire(this, 'timeupdate');
+    fire(this, 'seeking');
+    if (m.video) __videoFrame(m.id, Math.floor(v * 1000));
+    fire(this, 'seeked'); fire(this, 'timeupdate');
     if (was) start(this);
   });
   acc('duration', function () { return isMedia(this) ? st(this).dur : undefined; });
+  acc('videoWidth', function () { return isMedia(this) ? st(this).vw : undefined; });
+  acc('videoHeight', function () { return isMedia(this) ? st(this).vh : undefined; });
   acc('paused', function () { return isMedia(this) ? !st(this).playing : undefined; });
   acc('ended', function () { return isMedia(this) ? st(this).ended : undefined; });
   acc('readyState', function () { return isMedia(this) ? st(this).ready : undefined; });
@@ -1016,9 +1037,14 @@ document.implementation = {
   acc('autoplay', function () { return isMedia(this) ? this.hasAttribute('autoplay') : undefined; });
   acc('controls', function () { return isMedia(this) ? this.hasAttribute('controls') : undefined; }, function (v) { if (isMedia(this)) { if (v) this.setAttribute('controls', ''); else this.removeAttribute('controls'); } });
   acc('buffered', function () { var d = this.duration; return { length: d === d ? 1 : 0, start: function () { return 0; }, end: function () { return d; } }; });
-  // autoplay: quando la pagina e' pronta
+  // quando la pagina e' pronta: i <video> si caricano (si vede il primo fotogramma), poi autoplay
   document.addEventListener('DOMContentLoaded', function () {
-    var l = document.querySelectorAll('audio[autoplay], video[autoplay]'), i;
+    var l = document.querySelectorAll('video'), i, m;
+    for (i = 0; i < l.length; i++) {
+      m = st(l[i]);
+      if (m.id < 0 && !m.err && l[i].getAttribute('preload') !== 'none' && !l[i].hasAttribute('autoplay')) l[i].load();
+    }
+    l = document.querySelectorAll('audio[autoplay], video[autoplay]');
     for (i = 0; i < l.length; i++) l[i].play();
   });
 })();

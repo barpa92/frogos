@@ -17,7 +17,7 @@ extern node_new, node_append, node_remove, get_attr, set_attr, tag_lookup, text_
 extern lower_buf, str_eq_c, mem_eq, cstr_len, def_native, global_def, console_write
 extern js_parse_program, eval, global_scope, scope_find
 extern media_ok
-extern nat_media_open, nat_media_info, nat_media_play, nat_media_stop, nat_media_done
+extern nat_media_open, nat_media_info, nat_media_play, nat_media_stop, nat_media_done, nat_video_frame
 extern fetch, url_resolve, copy_cstr, cur_url, win_w, win_h, page_h, num_to_str, js_typeof
 
 %macro DEFN 3
@@ -174,7 +174,7 @@ v_num:                          ; rax = intero -> numero, edx = 1
     ret
 
 ; cs_of: rdi = valore -> rax = byte della stringa, rdx = lunghezza
-global cs_of
+global cs_of, unwrap
 cs_of:
     call to_string
     mov rdx, rax
@@ -2527,6 +2527,7 @@ js_dom_init:
     DEFN [global_obj], "__mediaPlay", nat_media_play
     DEFN [global_obj], "__mediaStop", nat_media_stop
     DEFN [global_obj], "__mediaDone", nat_media_done
+    DEFN [global_obj], "__videoFrame", nat_video_frame
     ; document
     mov rdi, [dom_root]
     test rdi, rdi
