@@ -1,0 +1,20 @@
+<!-- TreeWalker, NodeIterator, NodeFilter: run.sh confronta le righe "dom:" con dom7.txt -->
+<div id=r><p>uno<b>due</b></p><!--c--><span>tre</span></div>
+<script>
+var w = document.createTreeWalker(document.getElementById('r'), NodeFilter.SHOW_ELEMENT), o = [];
+while (w.nextNode()) o.push(w.currentNode.tagName);
+var t = document.createTreeWalker(document.getElementById('r'), NodeFilter.SHOW_TEXT), o2 = [];
+while (t.nextNode()) o2.push(t.currentNode.data || t.currentNode.textContent);
+var f = document.createTreeWalker(document.getElementById('r'), 1, { acceptNode: function (n) { return n.tagName === 'P' ? NodeFilter.FILTER_REJECT : 1; } }), o3 = [];
+while (f.nextNode()) o3.push(f.currentNode.tagName);
+var it = document.createNodeIterator(document.getElementById('r'), 1), o4 = [], n;
+while ((n = it.nextNode())) o4.push(n.tagName);
+console.log('dom: tw', o.join(','), o2.join(','), o3.join(','), o4.join(','));
+</script>
+<div id=d></div><script>
+var d = document.getElementById('d'), got = [];
+d.addEventListener('click', function (e) { got.push(e.type + ':' + e.clientX + ':' + (e instanceof MouseEvent) + ':' + (e instanceof Event)); });
+d.dispatchEvent(new MouseEvent('click', { clientX: 5, bubbles: true }));
+var k = new KeyboardEvent('keydown', { key: 'a' }), c = new CustomEvent('x', { detail: 3 });
+console.log('dom: ev', got.join(','), k.key, k instanceof UIEvent, c.detail, MouseEvent.name, Event.AT_TARGET);
+</script>

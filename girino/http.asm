@@ -12,7 +12,7 @@ extern page_ptr
 extern inflate
 extern palloc, read_file, url_resolve, copy_cstr, cstr_len, mem_eq
 
-RMAX        equ 8 << 20         ; massimo di una risposta (spazio di indirizzi: le pagine arrivano all'uso)
+RMAX        equ 24 << 20        ; massimo di una risposta (spazio di indirizzi: le pagine arrivano all'uso)
 TIMEOUT     equ 10000           ; ms senza dati
 CONN_MS     equ 10000           ; ms per stabilire la connessione
 
@@ -52,7 +52,7 @@ s_http:     db "http://", 0
 s_https:    db "https://", 0
 r_get:      db "GET ", 0
 r_mid:      db " HTTP/1.1", 13, 10, "Host: ", 0
-r_tail:     db 13, 10, "User-Agent: Girino/0.1 (Frog)", 13, 10
+r_tail:     db 13, 10, "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0 Girino/0.1", 13, 10
             db "Accept: text/html,text/plain;q=0.9,*/*;q=0.5", 13, 10
             db "Accept-Encoding: gzip, deflate", 13, 10
             db "Connection: close", 13, 10, 13, 10, 0

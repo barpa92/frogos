@@ -17,7 +17,7 @@ extern palloc, memcpy_, cstr_len, fetch, url_resolve, get_attr, cur_url, net_msg
 
 PF_MAX      equ 128             ; risorse per pagina
 PF_PAR      equ 6               ; download contemporanei (come i browser per sito)
-PF_CAP      equ (8 << 20) + 4096 ; il massimo di una risposta, piu' l'intestazione
+PF_CAP      equ (24 << 20) + 4096 ; il massimo di una risposta, piu' l'intestazione
 PF_WAIT     equ 60000           ; ms al massimo per tutto il precaricamento
 ; un elemento della tabella
 E_URL       equ 0               ; indirizzo (stringa C)

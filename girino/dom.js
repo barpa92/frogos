@@ -306,7 +306,43 @@ function Event(type, init) {
   this.stopPropagation = function () { self._stop = true; };
   this.stopImmediatePropagation = this.stopPropagation;
 }
-var CustomEvent = Event;
+Event.NONE = 0; Event.CAPTURING_PHASE = 1; Event.AT_TARGET = 2; Event.BUBBLING_PHASE = 3;
+Event.prototype.cancelable = false; Event.prototype.composed = false; Event.prototype.eventPhase = 0;
+Event.prototype.isTrusted = false; Event.prototype.composedPath = function () { var p = [], n = this.target; while (n) { p.push(n); n = n.parentNode; } return p; };
+// sottoclassi: copiano dal dizionario i campi che conoscono
+function __evClass(name, parent, fields) {
+  var C = function (type, init) {
+    parent.call(this, type, init);
+    for (var i = 0; i < fields.length; i += 2) this[fields[i]] = init && init[fields[i]] !== undefined ? init[fields[i]] : fields[i + 1];
+    if (init && init.cancelable) this.cancelable = true;
+    if (init && init.composed) this.composed = true;
+  };
+  C.prototype = Object.create(parent.prototype);
+  C.prototype.constructor = C;
+  Object.defineProperty(C, 'name', { value: name });
+  window[name] = C;
+  return C;
+}
+var CustomEvent = __evClass('CustomEvent', Event, ['detail', null]);
+var UIEvent = __evClass('UIEvent', Event, ['view', null, 'detail', 0]);
+var MouseEvent = __evClass('MouseEvent', UIEvent, ['screenX', 0, 'screenY', 0, 'clientX', 0, 'clientY', 0, 'ctrlKey', false,
+  'shiftKey', false, 'altKey', false, 'metaKey', false, 'button', 0, 'buttons', 0, 'relatedTarget', null, 'movementX', 0, 'movementY', 0]);
+MouseEvent.prototype.getModifierState = function (k) { return !!this[{ Control: 'ctrlKey', Shift: 'shiftKey', Alt: 'altKey', Meta: 'metaKey' }[k]]; };
+var PointerEvent = __evClass('PointerEvent', MouseEvent, ['pointerId', 0, 'width', 1, 'height', 1, 'pressure', 0, 'pointerType', 'mouse', 'isPrimary', false]);
+var WheelEvent = __evClass('WheelEvent', MouseEvent, ['deltaX', 0, 'deltaY', 0, 'deltaZ', 0, 'deltaMode', 0]);
+var KeyboardEvent = __evClass('KeyboardEvent', UIEvent, ['key', '', 'code', '', 'location', 0, 'ctrlKey', false, 'shiftKey', false,
+  'altKey', false, 'metaKey', false, 'repeat', false, 'isComposing', false, 'keyCode', 0, 'charCode', 0, 'which', 0]);
+var FocusEvent = __evClass('FocusEvent', UIEvent, ['relatedTarget', null]);
+var InputEvent = __evClass('InputEvent', UIEvent, ['data', null, 'inputType', '', 'isComposing', false]);
+var TouchEvent = __evClass('TouchEvent', UIEvent, ['touches', [], 'targetTouches', [], 'changedTouches', []]);
+var ErrorEvent = __evClass('ErrorEvent', Event, ['message', '', 'filename', '', 'lineno', 0, 'colno', 0, 'error', null]);
+var ProgressEvent = __evClass('ProgressEvent', Event, ['lengthComputable', false, 'loaded', 0, 'total', 0]);
+var PopStateEvent = __evClass('PopStateEvent', Event, ['state', null]);
+var HashChangeEvent = __evClass('HashChangeEvent', Event, ['oldURL', '', 'newURL', '']);
+var AnimationEvent = __evClass('AnimationEvent', Event, ['animationName', '', 'elapsedTime', 0, 'pseudoElement', '']);
+var TransitionEvent = __evClass('TransitionEvent', Event, ['propertyName', '', 'elapsedTime', 0, 'pseudoElement', '']);
+var PageTransitionEvent = __evClass('PageTransitionEvent', Event, ['persisted', false]);
+var StorageEvent = __evClass('StorageEvent', Event, ['key', null, 'oldValue', null, 'newValue', null, 'url', '', 'storageArea', null]);
 function __mkEvent(type, tgt, x, y) {
   var ev = new Event(type, { bubbles: true });
   ev.target = tgt; ev.currentTarget = tgt; ev.clientX = x; ev.clientY = y; ev.pageX = x; ev.pageY = y; ev.button = 0;
@@ -423,7 +459,7 @@ var performance = {
   clearResourceTimings: function () {}, setResourceTimingBufferSize: function () {},
   toJSON: function () { return { timeOrigin: this.timeOrigin }; }
 };
-var navigator = { userAgent: 'Mozilla/5.0 (Frog OS; x86_64) Girino/0.1', language: 'it', languages: ['it'], platform: 'Frog', onLine: true, cookieEnabled: false };
+var navigator = { userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0 Girino/0.1', language: 'it', languages: ['it'], platform: 'Frog', onLine: true, cookieEnabled: false };
 var screen = { width: innerWidth, height: innerHeight, availWidth: innerWidth, availHeight: innerHeight, colorDepth: 24 };
 var history = { length: 1, back: function () { __back(); }, forward: function () {}, go: function () {}, pushState: function () {}, replaceState: function () {} };
 function __makeStorage() {
@@ -806,6 +842,12 @@ function Image(w, h) {
   if (h !== undefined) i.setAttribute('height', String(h));
   return i;
 }
+// attributi con namespace (SVG, xlink): il namespace si ignora, conta il nome locale (o qualificato)
+__EP.setAttributeNS = function (ns, n, v) { this.setAttribute(n, v); };
+__EP.getAttributeNS = function (ns, n) { var v = this.getAttribute(n); if (v === null) { var i = n.indexOf(':'); if (i < 0) { var a = this.attributes || [], k; for (k = 0; k < a.length; k++) if (a[k].name.split(':').pop() === n) return a[k].value; } } return v; };
+__EP.hasAttributeNS = function (ns, n) { return this.getAttributeNS(ns, n) !== null; };
+__EP.removeAttributeNS = function (ns, n) { this.removeAttribute(n); };
+__EP.setAttributeNodeNS = __EP.setAttributeNode || function (a) { this.setAttribute(a.name, a.value); };
 __EP.toggleAttribute = function (n, force) {
   var has = this.hasAttribute(n);
   if (force === undefined) force = !has;
@@ -1268,3 +1310,122 @@ document.implementation = {
 })();
 function Audio(src) { var a = document.createElement('audio'); if (src !== undefined) { a.setAttribute('src', String(src)); a.load(); } return a; }
 var HTMLMediaElement = Node, HTMLAudioElement = Node, HTMLVideoElement = Node, HTMLSourceElement = Node;
+
+// ---- NodeFilter, TreeWalker, NodeIterator (DOM Traversal) ----
+(function () {
+  var NF = { FILTER_ACCEPT: 1, FILTER_REJECT: 2, FILTER_SKIP: 3, SHOW_ALL: 0xFFFFFFFF, SHOW_ELEMENT: 1,
+    SHOW_ATTRIBUTE: 2, SHOW_TEXT: 4, SHOW_CDATA_SECTION: 8, SHOW_PROCESSING_INSTRUCTION: 0x40, SHOW_COMMENT: 0x80,
+    SHOW_DOCUMENT: 0x100, SHOW_DOCUMENT_TYPE: 0x200, SHOW_DOCUMENT_FRAGMENT: 0x400 };
+  window.NodeFilter = NF;
+  function test(w, n) {
+    var t = n.nodeType || 1;
+    if (!((w.whatToShow >>> 0) & (1 << (t - 1)))) return 3;
+    var f = w.filter;
+    if (!f) return 1;
+    var r = typeof f === 'function' ? f.call(null, n) : f.acceptNode(n);
+    return r || 1;
+  }
+  function TreeWalker(root, what, filter) {
+    this.root = root; this.whatToShow = what === undefined ? 0xFFFFFFFF : what; this.filter = filter || null;
+    this.currentNode = root;
+  }
+  var P = TreeWalker.prototype;
+  // il nodo seguente in ordine di documento dentro root; skipKids: non scende nei figli
+  function after(w, n, skipKids) {
+    if (!skipKids && n.firstChild) return n.firstChild;
+    while (n && n !== w.root) {
+      if (n.nextSibling) return n.nextSibling;
+      n = n.parentNode;
+    }
+    return null;
+  }
+  P.nextNode = function () {
+    var n = this.currentNode, r = 1;
+    for (;;) {
+      n = after(this, n, r === 2);
+      if (!n) return null;
+      r = test(this, n);
+      if (r === 1) { this.currentNode = n; return n; }
+    }
+  };
+  P.previousNode = function () {
+    var n = this.currentNode;
+    while (n && n !== this.root) {
+      var p = n.previousSibling;
+      if (p) { while (p.lastChild) p = p.lastChild; n = p; }
+      else n = n.parentNode;
+      if (n && test(this, n) === 1) { this.currentNode = n; return n; }
+    }
+    return null;
+  };
+  P.parentNode = function () {
+    var n = this.currentNode;
+    while (n && n !== this.root) {
+      n = n.parentNode;
+      if (n && test(this, n) === 1) { this.currentNode = n; return n; }
+    }
+    return null;
+  };
+  function sib(w, first, next) {
+    var n = first;
+    while (n) {
+      var r = test(w, n);
+      if (r === 1) { w.currentNode = n; return n; }
+      if (r === 3 && (next ? n.firstChild : n.lastChild)) { n = next ? n.firstChild : n.lastChild; continue; }
+      while (n && !(next ? n.nextSibling : n.previousSibling)) {
+        n = n.parentNode;
+        if (!n || n === w.root || n === w.currentNode) return null;
+      }
+      n = n && (next ? n.nextSibling : n.previousSibling);
+    }
+    return null;
+  }
+  P.firstChild = function () { return sib(this, this.currentNode.firstChild, true); };
+  P.lastChild = function () { return sib(this, this.currentNode.lastChild, false); };
+  P.nextSibling = function () {
+    var n = this.currentNode;
+    while (n && n !== this.root) {
+      var s = n.nextSibling;
+      while (s) { if (test(this, s) === 1) { this.currentNode = s; return s; } s = s.nextSibling; }
+      n = n.parentNode;
+      if (!n || n === this.root || test(this, n) === 1) return null;
+    }
+    return null;
+  };
+  P.previousSibling = function () {
+    var s = this.currentNode === this.root ? null : this.currentNode.previousSibling;
+    while (s) { if (test(this, s) === 1) { this.currentNode = s; return s; } s = s.previousSibling; }
+    return null;
+  };
+  window.TreeWalker = TreeWalker;
+  function NodeIterator(root, what, filter) {
+    this.root = root; this.whatToShow = what === undefined ? 0xFFFFFFFF : what; this.filter = filter || null;
+    this.referenceNode = root; this._before = true;
+  }
+  NodeIterator.prototype.nextNode = function () {
+    var n = this.referenceNode, first = this._before;
+    for (;;) {
+      if (first) first = false; else { n = after(this, n, false); if (!n) return null; }
+      this.referenceNode = n; this._before = false;
+      if (test(this, n) === 1) return n;
+    }
+  };
+  NodeIterator.prototype.previousNode = function () {
+    var n = this.referenceNode;
+    for (;;) {
+      if (!this._before) this._before = true;
+      else {
+        if (n === this.root) return null;
+        var p = n.previousSibling;
+        if (p) { while (p.lastChild) p = p.lastChild; n = p; } else n = n.parentNode;
+        if (!n) return null;
+      }
+      this.referenceNode = n;
+      if (test(this, n) === 1) return n;
+    }
+  };
+  NodeIterator.prototype.detach = function () {};
+  window.NodeIterator = NodeIterator;
+  document.createTreeWalker = function (root, what, filter) { return new TreeWalker(root, what, filter); };
+  document.createNodeIterator = function (root, what, filter) { return new NodeIterator(root, what, filter); };
+})();

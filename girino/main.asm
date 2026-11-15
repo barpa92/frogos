@@ -21,6 +21,7 @@ o_vp8:      db "--vp8", 0
 o_opus:     db "--opus", 0
 o_shot:     db "--shot", 0
 s_fontenv:  db "GIRINO_FONT="
+s_traceenv: db "GIRINO_TRACE="
 s_caenv:    db "GIRINO_CA="
 s_insenv:   db "GIRINO_INSECURE=1", 0
 s_procfont: db "/proc/font", 0
@@ -38,6 +39,7 @@ s_text:     db "#text ", 0
 
 section .text
 extern vp8_ivf, vp8_webm, opus_webm, img_decode, ui_shot, font_load, x509_set_ca, tls_insecure
+extern js_trace
 extern net_msg, fetch, cur_url, copy_cstr, has_scheme, final_url
 global _start
 extern os_stack_top
@@ -65,6 +67,20 @@ _start:
     lea rdi, [s_procfont]
     call font_load
 .fdone:
+    lea rbx, [r13 + r12 * 8 + 8]    ; GIRINO_TRACE=1: ogni throw sulla console (prove)
+.tenv:
+    mov rdi, [rbx]
+    test rdi, rdi
+    jz .tdone
+    lea rsi, [s_traceenv]
+    mov ecx, 13
+    repe cmpsb
+    jne .tnext
+    mov byte [js_trace], 1
+.tnext:
+    add rbx, 8
+    jmp .tenv
+.tdone:
     lea rdi, [r13 + r12 * 8 + 8]
     call env_tls
     xor edi, edi                ; senza argomenti: la finestra, pagina iniziale

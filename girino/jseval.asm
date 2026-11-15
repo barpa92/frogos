@@ -16,6 +16,7 @@ extern obj_new, arr_new, arr_push, obj_find, obj_get, obj_put, get_member, set_m
 extern get_index, set_index, to_string, to_number, to_bool, js_typeof, strict_eq, loose_eq
 extern js_cmp, js_add, num_to_str, key_from_value, obj_delete, native_new, arr_get, num_is_int
 extern global_obj, proto_object, proto_function, proto_array, proto_string, proto_error
+extern perm_alloc
 extern k_length, k_prototype, k_constructor, k_name, k_message, str_undefined, str_empty, k_next, k_done, k_value, sym_iterator, sym_asynciter
 extern lx_beg, lx_end, tok_start
 extern js_parse_program, js_parse_init, kw, lx_line, js_val_init, str_eq_js
@@ -59,6 +60,7 @@ m_nonobj:   db "Cannot convert undefined or null to object", 0
 m_instof:   db "Right-hand side of 'instanceof' is not callable", 0
 m_inop:     db "Cannot use 'in' operator on a non-object", 0
 m_uncaught: db "Uncaught ", 0
+m_trthrow: db "throw: ", 0
 m_atline:   db " (riga ", 0
 m_paren:    db ")", 0
 m_near:     db ", vicino a: ", 0
@@ -79,6 +81,16 @@ global collect_keys, parse_index, fmod_d, copy_props, js_run_script, js_call_saf
 ; js_throw: rdi = valore. Non ritorna: salta all'ultimo try aperto.
 js_throw:
     mov [exc_val], rdi
+    cmp byte [js_trace], 1
+    jne .nt
+    mov byte [js_trace], 2          ; niente tracce dentro la traccia
+    push rdi
+    mov rsi, [handler_top]
+    lea rdx, [m_trthrow]
+    call report_prefixed
+    pop rdi
+    mov byte [js_trace], 1
+.nt:
     mov rsp, [handler_top]
     test rsp, rsp
     jz .nohandler
@@ -238,6 +250,24 @@ throw_syntax:
 .s4:
     lea rsi, [m_near2]
     call copy_c
+    mov rsi, [script_url_c]     ; in quale script (se si sa)
+    test rsi, rsi
+    jz .s6
+    mov byte [rdi], ' '
+    inc rdi
+    mov ecx, 160
+.s5:
+    mov al, [rsi]
+    test al, al
+    jz .s5e
+    mov [rdi], al
+    inc rsi
+    inc rdi
+    dec ecx
+    jnz .s5
+.s5e:
+    mov byte [rdi], 0
+.s6:
     lea rdi, [c_syntaxerror]
     lea rsi, [msgbuf]
     pop rbx
@@ -348,14 +378,90 @@ throw_not_function_str:
     lea rdi, [msgbuf]
     jmp throw_type
 
-; report_exception: rdi = valore -> lo scrive nella console come errore
-report_exception:
+; script_register: rdi = URL (stringa C) -> script_id = numero nuovo (la stringa si copia)
+script_register:
     push rbx
     mov rbx, rdi
-    call to_string
+    mov eax, [script_n]
+    cmp eax, 4094
+    jae .full
+    inc eax
+    mov [script_n], eax
+    mov [script_id], eax
+    xor ecx, ecx
+.len:
+    cmp byte [rbx + rcx], 0
+    je .l2
+    inc ecx
+    jmp .len
+.l2:
+    lea rdi, [rcx + 1]
+    push rcx
+    push rcx
+    call perm_alloc
+    pop rcx
+    pop rcx
+    mov edx, [script_id]
+    mov [script_tab + rdx * 8], rax
     mov rdi, rax
-    mov esi, 2                  ; livello "errore"
+    mov rsi, rbx
+    inc ecx
+    rep movsb
+    pop rbx
+    ret
+.full:
+    mov dword [script_id], 0
+    pop rbx
+    ret
+
+; report_exception: rdi = valore -> lo scrive nella console come errore
+report_exception:
     lea rdx, [m_uncaught]
+; report_prefixed: rdi = valore, rdx = prefisso (C): lo scrive come errore con la posizione
+report_prefixed:
+    push rbx
+    push rdx
+    mov rbx, rdi
+    call to_string
+    mov rbx, rax
+    ; " [script:riga]" dell'ultima istruzione eseguita
+    mov eax, [cur_line]
+    mov ecx, eax
+    shr ecx, 20
+    jz .nos
+    mov rsi, [script_tab + rcx * 8]
+    test rsi, rsi
+    jz .nos
+    lea rdi, [msgbuf]
+    mov dword [rdi], ' ['
+    add rdi, 2
+    mov ecx, 200
+.cu:
+    mov al, [rsi]
+    test al, al
+    jz .cu2
+    mov [rdi], al
+    inc rsi
+    inc rdi
+    dec ecx
+    jnz .cu
+.cu2:
+    mov byte [rdi], ':'
+    inc rdi
+    mov eax, [cur_line]
+    and eax, 0xFFFFF
+    call put_dec
+    mov word [rdi], ']'
+    lea rdi, [msgbuf]
+    call str_from_c
+    mov rsi, rax
+    mov rdi, rbx
+    call str_concat
+    mov rbx, rax
+.nos:
+    mov rdi, rbx
+    mov esi, 2                  ; livello "errore"
+    pop rdx
     call console_write_prefixed
     pop rbx
     ret
@@ -1268,8 +1374,14 @@ MAXDEPTH equ 9000
 section .bss
 js_stack_top: resq 1
 stack_saved: resq 1
-global new_flag
+global new_flag, script_url_c, script_id, script_register, js_trace
 new_flag:   resd 2
+script_url_c: resq 1            ; URL dello script che si sta leggendo (C), per gli errori
+script_id:  resd 1              ; numero dello script che si sta leggendo (0 = senza nome)
+cur_line:   resd 1              ; riga (e script) dell'ultima istruzione eseguita
+js_trace:   resb 8              ; 1 = GIRINO_TRACE: ogni throw sulla console
+script_n:   resd 1
+script_tab: resq 4096           ; URL degli script numerati
 nt_called:  resd 2
 pending_nt: resq 1
 safe_fn:    resq 1
@@ -2820,34 +2932,55 @@ ev_member:
     mov rdi, [rbx + JN_A]
     mov rsi, r12
     call eval
+    mov rcx, V_SHORT
+    test dword [rbx + JN_FLAGS], 4
+    jz .c1
+    cmp rax, rcx
+    je .end
+.c1:
     test dword [rbx + JN_FLAGS], 1
     jz .go
-    mov rcx, rax
-    push rax
-    mov rax, rcx
+    mov rdx, rax
     IS_NULLISH
-    pop rax
+    mov rax, rdx
     ja .go
-    mov rax, V_UNDEF
-    jmp ev_ret
+    mov rax, V_SHORT
+    jmp .end
 .go:
     mov rdi, rax
     mov rsi, [rbx + JN_B]
     call get_member
+.end:
+    jmp chain_end
+
+; chain_end: rax = risultato del nodo rbx: alla fine di una catena ?. l'interruzione e' undefined
+chain_end:
+    test dword [rbx + JN_FLAGS], 8
+    jz ev_ret
+    mov rcx, V_SHORT
+    cmp rax, rcx
+    jne ev_ret
+    mov rax, V_UNDEF
     jmp ev_ret
 
 ev_index:
     mov rdi, [rbx + JN_A]
     mov rsi, r12
     call eval
+    mov rcx, V_SHORT
+    test dword [rbx + JN_FLAGS], 4
+    jz .c1
+    cmp rax, rcx
+    je chain_end
+.c1:
     push rax
     test dword [rbx + JN_FLAGS], 1
     jz .go
     IS_NULLISH
     ja .go
     pop rax
-    mov rax, V_UNDEF
-    jmp ev_ret
+    mov rax, V_SHORT
+    jmp chain_end
 .go:
     mov rdi, [rbx + JN_B]
     mov rsi, r12
@@ -2855,7 +2988,7 @@ ev_index:
     mov rsi, rax
     pop rdi
     call get_index
-    jmp ev_ret
+    jmp chain_end
 
 ev_template:
     push r13
@@ -3242,6 +3375,8 @@ ev_call:
     push r14
     push r15
     push rbp
+    mov eax, [rbx + JN_LINE]
+    mov [cur_line], eax
     mov r13, [rbx + JN_A]
     mov eax, [r13]
     cmp eax, E_MEMBER
@@ -3292,12 +3427,17 @@ ev_call:
     mov rsi, r12
     call eval
     mov r15, rax
+    mov rcx, V_SHORT
+    test dword [r13 + JN_FLAGS], 4
+    jz .m3
+    cmp rax, rcx
+    je .short
+.m3:
     test dword [r13 + JN_FLAGS], 1
     jz .mget
     IS_NULLISH
     ja .mget
-    mov rax, V_UNDEF
-    jmp .out
+    jmp .short
 .mget:
     mov rdi, r15
     mov rsi, [r13 + JN_B]
@@ -3309,12 +3449,17 @@ ev_call:
     mov rsi, r12
     call eval
     mov r15, rax
+    mov rcx, V_SHORT
+    test dword [r13 + JN_FLAGS], 4
+    jz .i3
+    cmp rax, rcx
+    je .short
+.i3:
     test dword [r13 + JN_FLAGS], 1
     jz .iget
     IS_NULLISH
     ja .iget
-    mov rax, V_UNDEF
-    jmp .out
+    jmp .short
 .iget:
     mov rdi, [r13 + JN_B]
     mov rsi, r12
@@ -3324,12 +3469,16 @@ ev_call:
     call get_index
     mov r14, rax
 .have:
+    mov rcx, V_SHORT
+    cmp r14, rcx                ; il chiamato viene da una catena interrotta
+    je .short
     test dword [rbx + JN_FLAGS], 1
     jz .args
     mov rax, r14
     IS_NULLISH
     ja .args
-    mov rax, V_UNDEF
+.short:
+    mov rax, V_SHORT
     jmp .out
 .args:
     BUILD_ARGS
@@ -3393,7 +3542,7 @@ ev_call:
     pop r15
     pop r14
     pop r13
-    jmp ev_ret
+    jmp chain_end
 .nf:
     mov r13, [rbx + JN_A]
     mov eax, [r13]
@@ -4453,6 +4602,8 @@ exec:                           ; rdi = nodo, rsi = ambiente -> eax = esito
     push r12
     mov rbx, rdi
     mov r12, rsi
+    mov eax, [rbx + JN_LINE]
+    mov [cur_line], eax
     mov eax, [rbx]
     sub eax, S_EXPR
     cmp eax, S_LABEL - S_EXPR

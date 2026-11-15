@@ -12,6 +12,7 @@ bits 64
 
 extern galloc, galloc_str, palloc, str_new, str_from_c, str_concat, intern_c, obj_new, arr_new, arr_push, obj_put
 extern obj_find, to_string, to_number, to_bool, key_from_value, call_function, js_call_safe
+extern script_url_c, script_register, script_id
 extern js_run_script, global_obj, proto_object, str_empty, hook_get, hook_set, throw_type
 extern node_new, node_append, node_remove, get_attr, set_attr, tag_lookup, text_node_new, html_parse
 extern lower_buf, str_eq_c, mem_eq, cstr_len, def_native, global_def, console_write
@@ -2467,7 +2468,19 @@ run_script_node:
 run_text:
     test ecx, ecx
     jnz .mod
-    jmp js_run_script
+    mov [script_url_c], rdx
+    push rdi
+    push rsi
+    mov rdi, rdx
+    call script_register
+    pop rsi
+    pop rdi
+    sub rsp, 8
+    call js_run_script
+    add rsp, 8
+    mov qword [script_url_c], 0
+    mov dword [script_id], 0
+    ret
 .mod:
     push rbx
     push rcx

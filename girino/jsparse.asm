@@ -12,7 +12,7 @@ bits 64
 
 extern tpl_expr_end
 extern palloc, str_new, intern_c, intern_bytes, str_escape
-extern next_token, lex_set, throw_syntax
+extern next_token, lex_set, throw_syntax, script_id
 extern lx_pos, lx_end, tok_type, tok_nl, tok_val, tok_len, lx_line
 
 %assign kwi 0
@@ -133,6 +133,10 @@ node_new:                       ; edi = tipo -> rax
     pop rdi
     mov [rax], edi
     mov rcx, [lx_line]
+    and ecx, 0xFFFFF
+    mov edi, [script_id]        ; script nei 12 bit alti (per i messaggi d'errore)
+    shl edi, 20
+    or ecx, edi
     mov [rax + JN_LINE], ecx
     ret
 
@@ -1873,6 +1877,8 @@ parse_args:
 parse_call:
     push rbx
     push r12
+    push qword 0                ; 4 dopo il primo ?. (gli anelli seguenti sono nella catena)
+    push qword 0
     IFNKW KW_new, .prim
     call parse_new
     jmp .have
@@ -1918,7 +1924,7 @@ parse_call:
     mov [rax + JN_A], rbx
     mov rcx, [tok_val]
     mov [rax + JN_B], rcx
-    mov [rax + JN_FLAGS], r12d
+    call .chain
     mov rbx, rax
     call next_token
     jmp .l
@@ -1939,7 +1945,7 @@ parse_call:
     pop r8
     mov [rax + JN_A], rbx
     mov [rax + JN_B], r8
-    mov [rax + JN_FLAGS], r12d
+    call .chain
     mov rbx, rax
     jmp .l
 .call:
@@ -1956,7 +1962,7 @@ parse_call:
     pop r8
     mov [rax + JN_A], rbx
     mov [rax + JN_B], r8
-    mov [rax + JN_FLAGS], r12d
+    call .chain
     mov rbx, rax
     jmp .l
 .tag:
@@ -1971,8 +1977,22 @@ parse_call:
     jmp .l
 .done:
     mov rax, rbx
+    cmp qword [rsp], 0
+    je .d1
+    or dword [rax + JN_FLAGS], 8  ; fine della catena: l'interruzione diventa undefined
+.d1:
+    add rsp, 16
     pop r12
     pop rbx
+    ret
+.chain:                         ; rax = nodo: flag 1 se ?., 4 se dentro una catena (chiamata: [rsp] sposta di 8)
+    mov ecx, r12d
+    or ecx, [rsp + 8]
+    mov [rax + JN_FLAGS], ecx
+    test r12d, r12d
+    jz .ch1
+    mov qword [rsp + 8], 4
+.ch1:
     ret
 .bad:
     lea rdi, [m_ident]

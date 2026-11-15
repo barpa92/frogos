@@ -1,0 +1,2 @@
+dom: tw P,B,SPAN uno,due,tre SPAN DIV,P,B,SPAN
+dom: ev click:5:true:true a true 3 MouseEvent 2

@@ -230,3 +230,9 @@ function NT() { console.log('nt', new.target === NT); } new NT(); NT();
 class NA { constructor() { console.log('nt class', new.target.name); } } class NB extends NA {} new NA(); new NB();
 class NE extends Error { constructor(m) { super(m); Object.setPrototypeOf(this, new.target.prototype); } }
 console.log('nt err', new NE('x') instanceof NE, NA.name, (function nome() {}).name, Object.keys(NA).length);
+{ // catene ?. interrotte per intero
+  var o = { parent: null, a: { b: { c: function () { return 7; } } }, f: null };
+  console.log(o.parent?.children.add(1), o.a?.b.c(), o.f?.(), o.f?.().x.y, o.a?.["b"].c(), o.x?.y.z[1]);
+  console.log(typeof o.parent?.x.y, o.a?.b?.c?.(), (o.parent?.x) === undefined, o.a.b?.d?.e);
+  var n = null; console.log(n?.a.b.c, n?.[0].x, o.a?.b.c.call(null));
+}
