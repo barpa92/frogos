@@ -959,7 +959,7 @@ document.implementation = {
     fire(this, 'loadstart');
     m.id = __mediaOpen(src, this);
     if (m.id < 0) {
-      m.err = { code: 4, message: 'Formato non supportato: Girino legge file WAV (PCM) e video WebM con VP8' };
+      m.err = { code: 4, message: 'Formato non supportato: Girino legge file WAV (PCM) e WebM (video VP8, audio Opus)' };
       fire(this, 'error'); return;
     }
     m.dur = __mediaInfo(m.id, 3); m.ready = 4;
@@ -996,10 +996,13 @@ document.implementation = {
   P.canPlayType = function (t) {
     t = String(t);
     if (/^audio\/(x-)?(wav|wave)\b/i.test(t)) return 'probably';
-    if (/^video\/webm\b/i.test(t)) {
-      var c = /codecs\s*=\s*"?([^"]*)"?/i.exec(t);
+    if (/^(video|audio)\/webm\b/i.test(t)) {        // WebM: video VP8, audio Opus
+      var c = /codecs\s*=\s*"?([^"]*)"?/i.exec(t), l, i;
       if (!c) return 'maybe';
-      return /^\s*vp8(\.0)?\s*$/i.test(c[1]) ? 'probably' : '';
+      l = c[1].split(',');
+      for (i = 0; i < l.length; i++)
+        if (!/^\s*(vp8(\.0)?|opus)\s*$/i.test(l[i]) || (/^audio/i.test(t) && /vp8/i.test(l[i]))) return '';
+      return 'probably';
     }
     return '';
   };

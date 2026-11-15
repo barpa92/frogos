@@ -19,4 +19,8 @@ for f in girino/tests/vp8*.ivf; do            # video VP8: fotogrammi I420 ident
   h=$("$G" --vp8 "$f" | sha256sum | cut -c1-64)
   if grep -q "^$h  ${f##*/}$" girino/tests/vp8.sha; then echo "ok   $f"; else echo "DIFF $f"; bad=1; fi
 done
+for f in girino/tests/opus*.webm; do           # audio Opus: PCM uguale a quello verificato (99% identico a libopus)
+  h=$("$G" --opus "$f" | sha256sum | cut -c1-64)
+  if grep -q "^$h  ${f##*/}$" girino/tests/opus.sha; then echo "ok   $f"; else echo "DIFF $f"; bad=1; fi
+done
 exit $bad

@@ -78,8 +78,8 @@ build/rootfs/bin/%: user/%.asm
 GIRINO_SRC = $(wildcard girino/*.asm girino/*.inc girino/*.js)
 build/rootfs/bin/girino: $(GIRINO_SRC)
 	@mkdir -p $(dir $@) build/girino
-	cd girino && for f in gc ustr image jpeg rt html css layout net http prefetch media vp8 webm ui jsval jslex jsparse jseval jslib jsdom sha256 sha512 bn pk x509 x25519 chacha gcm tls main; do $(ASM) -f elf64 -o ../build/girino/$$f.o $$f.asm || exit 1; done
-	$(LD) -o $@ $(addprefix build/girino/,gc.o ustr.o image.o jpeg.o rt.o html.o css.o layout.o net.o http.o prefetch.o media.o vp8.o webm.o ui.o jsval.o jslex.o jsparse.o jseval.o jslib.o jsdom.o sha256.o sha512.o bn.o pk.o x509.o x25519.o chacha.o gcm.o tls.o main.o)
+	cd girino && for f in gc ustr image jpeg rt html css layout net http prefetch media vp8 webm opus silk ui jsval jslex jsparse jseval jslib jsdom sha256 sha512 bn pk x509 x25519 chacha gcm tls main; do $(ASM) -f elf64 -o ../build/girino/$$f.o $$f.asm || exit 1; done
+	$(LD) -o $@ $(addprefix build/girino/,gc.o ustr.o image.o jpeg.o rt.o html.o css.o layout.o net.o http.o prefetch.o media.o vp8.o webm.o opus.o silk.o ui.o jsval.o jslex.o jsparse.o jseval.o jslib.o jsdom.o sha256.o sha512.o bn.o pk.o x509.o x25519.o chacha.o gcm.o tls.o main.o)
 	strip $@
 
 # Albero dell'initramfs: programmi compilati + file fissi da rootfs/ + link

@@ -295,6 +295,17 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   videoWidth/videoHeight, `canPlayType('video/webm; codecs="vp8"')`. Un 480x270 a 25 fotogrammi al secondo
   usa il 10% della CPU con KVM. Prova senza finestra: `girino --vp8 FILE.webm` (o `.ivf`) scrive i
   fotogrammi in I420. I file oltre gli 8 MB della risposta HTTP si fermano li'.
+- **Audio Opus** (`opus.asm`, RFC 6716): decodificatore Opus tradotto dal codice di riferimento dell'RFC
+  (libopus in virgola mobile) funzione per funzione, con la stessa interfaccia del C: durante lo sviluppo
+  ogni funzione e' stata sostituita dentro il riferimento, che e' rimasto identico bit per bit sui 12
+  vettori di prova ufficiali. Fatti: decodificatore a intervalli, CELT completo (energie, allocazione,
+  PVQ, bande con stereo e ripiegamento, FFT/MDCT, postfiltro) e il livello del pacchetto (fotogrammi
+  multipli, passaggi tra modalita', ridondanza). Tabelle generate da `tools/opusgen.py` e
+  `tools/opusmode.c`. **SILK (il parlato) non c'e' ancora**: `silk.asm` e' un segnaposto che da' silenzio,
+  quindi i pacchetti SILK e ibridi sono muti; i flussi solo CELT (la musica) suonano. Nei WebM la traccia
+  `A_OPUS` si decodifica al volo nel processo figlio che scrive su `/dev/dsp` (16 bit, stereo, 48 kHz);
+  funziona per `<video>` (insieme al VP8) e per `<audio>`. Contro libopus 1.6: 99% dei campioni identici,
+  differenza massima 1. Prova: `girino --opus FILE.webm > pcm` (s16le, stereo, 48 kHz).
 - **Rete**: HTTP/1.1 con DNS, redirect, chunked e gzip/deflate (`Accept-Encoding`); la lettura si ferma
   a Content-Length o all'ultimo pezzo anche se il server non chiude; connessione con tempo massimo di 10 s,
   risposte fino a 8 MB (oltre si tronca); prove con un server locale: `python3 girino/tests/http.py`;

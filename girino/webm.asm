@@ -1,9 +1,11 @@
 ; =============================================================================
 ;  Girino - webm.asm: contenitore WebM (Matroska/EBML), solo cio' che serve per il video VP8
 ;
-;  webm_parse(rdi = file, rsi = byte, rdx = tabella o 0) -> eax = fotogrammi della traccia V_VP8
-;      la tabella ha 16 byte per fotogramma: dati (qword), byte (dword), tempo in ms (dword);
-;      dopo: webm_w, webm_h (dimensioni dichiarate), webm_dur (durata in ms)
+;  webm_parse(rdi = file, rsi = byte, rdx = tabella video o 0, rcx = tabella audio o 0)
+;      -> eax = fotogrammi della traccia V_VP8, webm_na = pacchetti della traccia A_OPUS;
+;      le tabelle hanno 16 byte per fotogramma: dati (qword), byte (dword), tempo in ms (dword);
+;      dopo: webm_w, webm_h (dimensioni dichiarate), webm_dur (durata in ms),
+;      webm_ach (canali dell'audio), webm_preskip (campioni da scartare all'inizio, a 48 kHz)
 ;  vp8_webm(rdi = file, rsi = byte) -> eax = 0: decodifica e scrive i fotogrammi I420 (prove)
 ;
 ;  Il file si percorre in modo piatto: negli elementi contenitore che interessano (Segment, Info,
@@ -14,10 +16,23 @@ bits 64
 default rel
 %include "g.inc"
 
-extern vp8_decode, vp8_dump
+extern vp8_decode, vp8_dump, opus_decoder_init, opus_decode
 
 section .bss
-global webm_w, webm_h, webm_dur
+global webm_w, webm_h, webm_dur, webm_na, webm_ach, webm_preskip
+webm_na:    resd 1
+webm_ach:   resd 1
+webm_preskip: resd 1
+w_atrack:   resd 1
+w_copus:    resd 1
+w_cpriv:    resq 1              ; CodecPrivate della traccia che si sta leggendo
+w_cplen:    resd 1
+w_alast:    resd 1
+w_atab:     resq 1
+alignb 16
+global opus_state
+opus_state: resb 72 + 8600 + 18304 ; decodificatore Opus stereo (vedi opus.asm)
+w_pcm:      resw 5760 * 2
 webm_w:     resd 1
 webm_h:     resd 1
 webm_dur:   resd 1
@@ -34,9 +49,10 @@ w_prev:     resd 1
 
 section .rodata
 s_vp8:      db "V_VP8"
+s_opus:     db "A_OPUS"
 
 section .text
-global webm_parse, vp8_webm
+global webm_parse, vp8_webm, opus_webm
 
 ; vint: rsi = posizione, r13 = fine -> rax = valore, rsi avanza; %1 = 1 tiene il bit marcatore (ID)
 ; CF se non valido. Valore con tutti i bit a 1 (dimensione sconosciuta): rax = -1
@@ -116,17 +132,39 @@ w_uint:
 ; commit: la traccia appena letta, se e' VP8 e non ne abbiamo ancora una
 w_commit:
     cmp dword [w_cvp8], 0
-    je .r
+    je .a
     cmp dword [w_vtrack], 0
-    jne .r
+    jne .a
     mov eax, [w_cnum]
     mov [w_vtrack], eax
     mov eax, [w_cw]
     mov [webm_w], eax
     mov eax, [w_ch]
     mov [webm_h], eax
+.a:
+    cmp dword [w_copus], 0      ; Opus: canali e pre-skip da OpusHead
+    je .r
+    cmp dword [w_atrack], 0
+    jne .r
+    mov eax, [w_cnum]
+    mov [w_atrack], eax
+    mov dword [webm_ach], 2
+    mov dword [webm_preskip], 0
+    mov rax, [w_cpriv]
+    test rax, rax
+    jz .r
+    cmp dword [w_cplen], 19
+    jb .r
+    cmp dword [rax], 'Opus'
+    jne .r
+    movzx ecx, byte [rax + 9]
+    mov [webm_ach], ecx
+    movzx ecx, word [rax + 10]
+    mov [webm_preskip], ecx
 .r:
     mov dword [w_cvp8], 0
+    mov dword [w_copus], 0
+    mov qword [w_cpriv], 0
     ret
 
 webm_parse:
@@ -140,12 +178,20 @@ webm_parse:
     mov r12, rdi                ; posizione
     lea r13, [rdi + rsi]        ; fine
     mov r14, rdx                ; tabella
+    mov [w_atab], rcx
     xor r15d, r15d              ; fotogrammi
     xor eax, eax
     mov [webm_w], eax
     mov [webm_h], eax
     mov [webm_dur], eax
     mov [w_vtrack], eax
+    mov [w_atrack], eax
+    mov [webm_na], eax
+    mov [w_copus], eax
+    mov [w_alast], eax
+    mov [webm_ach], eax
+    mov [webm_preskip], eax
+    mov [w_cpriv], rax
     mov [w_cnum], eax
     mov [w_cvp8], eax
     mov [w_last], eax
@@ -226,8 +272,24 @@ webm_parse:
     mov [w_cnum], eax
     jmp .skip
 .n5:
+    cmp ebp, 0x63A2             ; CodecPrivate
+    jne .n5a
+    mov [w_cpriv], rsi
+    mov [w_cplen], ebx
+    jmp .skip
+.n5a:
     cmp ebp, 0x86               ; CodecID
     jne .n6
+    cmp rbx, 6
+    jne .n5b
+    mov eax, [rsi]
+    cmp eax, [s_opus]
+    jne .skip
+    cmp word [rsi + 4], 'US'
+    jne .skip
+    mov dword [w_copus], 1
+    jmp .skip
+.n5b:
     cmp rbx, 5
     jne .skip
     mov eax, [rsi]
@@ -268,23 +330,45 @@ webm_parse:
     pop r13
     jc .skip
     cmp eax, [w_vtrack]
+    je .bv
+    cmp eax, [w_atrack]
     jne .skip
+    test eax, eax
+    jz .skip
+    ; --- pacchetto audio
+    lea rax, [rsi + 3]
+    lea rcx, [r12 + rbx]
+    cmp rax, rcx
+    ja .skip
+    test byte [rsi + 2], 0x06
+    jnz .skip
+    call .btime
+    mov rdx, [w_atab]
+    test rdx, rdx
+    jz .acnt
+    mov ecx, [webm_na]
+    shl rcx, 4
+    add rdx, rcx
+    lea rdi, [rsi + 3]
+    mov [rdx], rdi
+    lea rcx, [r12 + rbx]
+    sub rcx, rdi
+    mov [rdx + 8], ecx
+    mov [rdx + 12], eax
+.acnt:
+    mov [w_alast], eax
+    inc dword [webm_na]
+    jmp .skip
+.bv:
+    test eax, eax
+    jz .skip
     lea rax, [rsi + 3]
     lea rcx, [r12 + rbx]
     cmp rax, rcx
     ja .skip
     test byte [rsi + 2], 0x06   ; fotogrammi "allacciati": non si usano per il video
     jnz .skip
-    movzx eax, byte [rsi]       ; tempo relativo al cluster (int16 big endian)
-    shl eax, 8
-    movzx edx, byte [rsi + 1]
-    or eax, edx
-    movsx rax, ax
-    add rax, [w_ctc]
-    imul rax, [w_scale]
-    mov ecx, 1000000
-    cqo
-    idiv rcx                    ; ms
+    call .btime
     test r14, r14
     jz .cnt
     mov rdx, r15
@@ -304,8 +388,28 @@ webm_parse:
 .skip:
     add r12, rbx
     jmp .next
+; .btime: rsi = intestazione del blocco dopo la traccia -> eax = tempo in ms
+.btime:
+    movzx eax, byte [rsi]       ; tempo relativo al cluster (int16 big endian)
+    shl eax, 8
+    movzx edx, byte [rsi + 1]
+    or eax, edx
+    movsx rax, ax
+    add rax, [w_ctc]
+    imul rax, [w_scale]
+    mov ecx, 1000000
+    cqo
+    idiv rcx                    ; ms
+    ret
 .end:
     call w_commit
+    test r15d, r15d             ; solo audio: la durata viene dall'ultimo pacchetto
+    jnz .end1
+    mov eax, [w_alast]
+    add eax, 20
+    mov [w_last], eax
+    mov dword [w_prev], 0
+.end1:
     movq xmm0, [w_durf]         ; durata: dichiarata, o l'ultimo fotogramma piu' uno
     xorpd xmm1, xmm1
     ucomisd xmm0, xmm1
@@ -348,6 +452,7 @@ vp8_webm:
     mov r12, rdi
     mov r13, rsi
     xor edx, edx
+    xor ecx, ecx
     call webm_parse
     test eax, eax
     jz .bad
@@ -366,6 +471,7 @@ vp8_webm:
     mov rdi, r12
     mov rsi, r13
     mov rdx, r15
+    xor ecx, ecx
     call webm_parse
     xor ebx, ebx
 .l:
@@ -379,6 +485,100 @@ vp8_webm:
     test eax, eax
     jnz .bad
     call vp8_dump
+    inc ebx
+    jmp .l
+.ok:
+    xor eax, eax
+    jmp .r
+.bad:
+    mov eax, 1
+.r:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; opus_webm: prove, la traccia Opus di un WebM in PCM a 16 bit, stereo, 48 kHz sull'uscita standard
+opus_webm:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rdi
+    mov r13, rsi
+    xor edx, edx
+    xor ecx, ecx
+    call webm_parse
+    mov r14d, [webm_na]
+    test r14d, r14d
+    jz .bad
+    mov rsi, r14
+    shl rsi, 4
+    xor edi, edi
+    mov edx, 3
+    mov r10d, 0x22
+    mov r8, -1
+    xor r9d, r9d
+    SYS 9
+    cmp rax, -4096
+    ja .bad
+    mov r15, rax
+    mov rdi, r12
+    mov rsi, r13
+    xor edx, edx
+    mov rcx, r15
+    call webm_parse
+    lea rdi, [opus_state]
+    mov esi, 48000
+    mov edx, 2
+    call opus_decoder_init
+    test eax, eax
+    jnz .bad
+    mov r12d, [webm_preskip]    ; campioni ancora da scartare
+    xor ebx, ebx
+.l:
+    cmp ebx, r14d
+    jae .ok
+    mov rax, rbx
+    shl rax, 4
+    lea rdi, [opus_state]
+    mov rsi, [r15 + rax]
+    mov edx, [r15 + rax + 8]
+    lea rcx, [w_pcm]
+    mov r8d, 5760
+    xor r9d, r9d
+    call opus_decode
+    test eax, eax
+    js .bad
+    lea rsi, [w_pcm]
+    mov edx, eax
+    cmp r12d, edx
+    jb .w0
+    sub r12d, edx
+    jmp .n
+.w0:
+    sub edx, r12d
+    lea rsi, [rsi + r12 * 4]
+    xor r12d, r12d
+    shl edx, 2                  ; 2 canali x 2 byte
+.w:
+    test edx, edx
+    jle .n
+    push rsi
+    push rdx
+    mov edi, 1
+    SYS 1
+    pop rdx
+    pop rsi
+    test rax, rax
+    jle .bad
+    add rsi, rax
+    sub edx, eax
+    jmp .w
+.n:
     inc ebx
     jmp .l
 .ok:

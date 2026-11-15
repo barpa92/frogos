@@ -18,6 +18,7 @@ o_js:       db "--js", 0
 o_get:      db "--get", 0
 o_img:      db "--img", 0
 o_vp8:      db "--vp8", 0
+o_opus:     db "--opus", 0
 o_shot:     db "--shot", 0
 s_fontenv:  db "GIRINO_FONT="
 s_caenv:    db "GIRINO_CA="
@@ -36,7 +37,7 @@ o_tree:     db "--tree", 0
 s_text:     db "#text ", 0
 
 section .text
-extern vp8_ivf, vp8_webm, img_decode, ui_shot, font_load, x509_set_ca, tls_insecure
+extern vp8_ivf, vp8_webm, opus_webm, img_decode, ui_shot, font_load, x509_set_ca, tls_insecure
 extern net_msg, fetch, cur_url, copy_cstr, has_scheme, final_url
 global _start
 extern os_stack_top
@@ -106,6 +107,14 @@ _start:
     call str_eq_c
     test eax, eax
     jnz .vp8
+    mov rdi, [r13 + 8]
+    call cstr_len
+    mov rdx, rax
+    mov rdi, [r13 + 8]
+    mov rsi, o_opus
+    call str_eq_c
+    test eax, eax
+    jnz .opus
     mov rdi, [r13 + 8]
     call cstr_len
     mov rdx, rax
@@ -189,6 +198,16 @@ _start:
     SYS 60
 .webm:
     call vp8_webm
+    mov edi, eax
+    SYS 60
+.opus:                          ; --opus FILE.webm: decodifica l'audio Opus in PCM s16le stereo 48 kHz
+    mov rdi, [r13 + 16]
+    call read_file
+    test rax, rax
+    jz .noopen
+    mov rdi, rax
+    mov rsi, rdx
+    call opus_webm
     mov edi, eax
     SYS 60
 .get:                           ; --get URL: scarica la pagina e ne scrive il contenuto

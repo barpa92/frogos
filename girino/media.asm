@@ -19,7 +19,7 @@ default rel
 %include "js.inc"
 
 extern fetch, url_resolve, cur_url, cs_of, unwrap, palloc, dom_dirty
-extern webm_parse, webm_w, webm_h, webm_dur, vp8_decode, vp8_w, vp8_h, vp8_y, vp8_u, vp8_v, vp8_ys, vp8_uvs, vp8_shown
+extern webm_parse, webm_w, webm_h, webm_dur, webm_na, webm_preskip, opus_state, opus_decoder_init, opus_decode, vp8_decode, vp8_w, vp8_h, vp8_y, vp8_u, vp8_v, vp8_ys, vp8_uvs, vp8_shown
 
 MEDIA_MAX   equ 16
 ; un elemento della tabella
@@ -38,13 +38,17 @@ M_VH        equ 64
 M_CUR       equ 68              ; ultimo fotogramma decodificato (-1 = nessuno)
 M_DUR       equ 72              ; durata in ms
 M_ISV       equ 76
-M_SIZE      equ 80
+M_AFR       equ 80              ; audio Opus del WebM: tabella dei pacchetti (come M_FR)
+M_ANF       equ 88              ; pacchetti (0 = nessun audio Opus)
+M_PRESKIP   equ 92
+M_SIZE      equ 96
 
 section .bss
 m_tab:      resb MEDIA_MAX * M_SIZE
 m_n:        resd 1
 m_url:      resb 2048
 m_ints:     resd 4
+m_pcm:      resw 5760 * 2
 v_owner:    resq 1              ; elemento che ha lo stato del decodificatore VP8
 global media_redraw
 media_redraw: resb 1
@@ -243,7 +247,7 @@ nat_media_open:
     pop r12
     pop rbx
     ret
-.webm:                          ; video WebM: tabella dei fotogrammi VP8 e primo fotogramma
+.webm:                          ; WebM: fotogrammi VP8 e/o pacchetti Opus
     mov eax, [m_n]
     imul rbx, rax, M_SIZE
     lea rcx, [m_tab]
@@ -256,10 +260,19 @@ nat_media_open:
     mov rsi, r13
     sub rsi, r12
     xor edx, edx
+    xor ecx, ecx
     call webm_parse
-    test eax, eax
-    jz .fail
     mov [rbx + M_NF], eax
+    mov ecx, [webm_na]
+    mov [rbx + M_ANF], ecx
+    or eax, ecx
+    jz .fail
+    mov eax, [webm_preskip]
+    mov [rbx + M_PRESKIP], eax
+    mov eax, [webm_dur]
+    mov [rbx + M_DUR], eax
+    cmp dword [rbx + M_NF], 0
+    je .wa
     mov eax, [webm_w]
     mov [rbx + M_VW], eax
     mov ecx, [webm_h]
@@ -272,17 +285,30 @@ nat_media_open:
     ja .fail
     cmp ecx, 4096
     ja .fail
-    mov eax, [webm_dur]
-    mov [rbx + M_DUR], eax
     mov edi, [rbx + M_NF]
     shl rdi, 4
     call palloc
     mov [rbx + M_FR], rax
+.wa:
+    mov edi, [rbx + M_ANF]
+    test edi, edi
+    jz .wb
+    shl rdi, 4
+    call palloc
+    mov [rbx + M_AFR], rax
+.wb:
     mov rdi, r12
     mov rsi, r13
     sub rsi, r12
     mov rdx, [rbx + M_FR]
+    mov rcx, [rbx + M_AFR]
     call webm_parse
+    mov [rbx + M_DATA], r12
+    mov dword [rbx + M_CH], 2   ; l'audio Opus si suona sempre in stereo a 48 kHz
+    mov dword [rbx + M_RATE], 48000
+    mov dword [rbx + M_BITS], 16
+    cmp dword [rbx + M_NF], 0
+    je .wdone
     mov edi, [rbx + M_VW]
     imul edi, [rbx + M_VH]
     shl rdi, 2
@@ -293,13 +319,13 @@ nat_media_open:
     imul ecx, [rbx + M_VH]
     mov eax, 0xFF000000
     rep stosd
-    mov [rbx + M_DATA], r12
     mov [rbx + M_NODE], r15
     mov dword [rbx + M_ISV], 1
     mov dword [rbx + M_CUR], -1
     xor edi, edi
     call video_show
     mov byte [dom_dirty], 1     ; il riquadro prende le dimensioni del video
+.wdone:
     mov eax, [m_n]
     inc dword [m_n]
     jmp .ret
@@ -540,6 +566,11 @@ nat_media_info:
     call arg_int
     cmp eax, 6
     je .isv
+    cmp eax, 3
+    jne .i1
+    cmp dword [rbx + M_ANF], 0
+    jne .vdur
+.i1:
     cmp dword [rbx + M_ISV], 0
     je .audio
     cmp eax, 3
@@ -678,7 +709,9 @@ nat_media_play:
     mov rdi, [rsi]
     call entry
     jc .no
-    cmp dword [rbx + M_ISV], 0  ; video: niente audio (per ora), parte subito
+    cmp dword [rbx + M_ANF], 0  ; audio Opus del WebM
+    jne .opus
+    cmp dword [rbx + M_ISV], 0  ; video senza audio: parte subito
     jne .vyes
     mov rdi, rbx
     call stop_entry
@@ -777,3 +810,133 @@ nat_media_play:
 .exit:
     xor edi, edi
     SYS 231
+
+; --- WebM con audio Opus: il figlio decodifica i pacchetti e suona (16 bit, stereo, 48 kHz)
+.opus:
+    mov rdi, rbx
+    call stop_entry
+    mov rdi, [r12 + 8]
+    call arg_int
+    test eax, eax
+    jns .o0
+    xor eax, eax
+.o0:
+    mov r13d, eax               ; da dove (ms)
+    SYS 57
+    test eax, eax
+    js .no
+    jz .ochild
+    mov [rbx + M_PID], eax
+    mov rax, V_TRUE
+    jmp .out
+.ochild:
+    call dsp_open
+    js .exit
+    mov r12d, eax
+    lea rdi, [opus_state]
+    mov esi, 48000
+    mov edx, 2
+    call opus_decoder_init
+    test eax, eax
+    jnz .exit
+    ; primo pacchetto: 80 ms prima del punto chiesto (il decodificatore ha bisogno di "scaldarsi")
+    mov r14, [rbx + M_AFR]
+    mov eax, r13d
+    sub eax, 80
+    xor r15d, r15d              ; indice
+.of:
+    cmp r15d, [rbx + M_ANF]
+    jae .exit
+    mov ecx, r15d
+    shl ecx, 4
+    cmp [r14 + rcx + 12], eax
+    jge .ofd
+    inc r15d
+    jmp .of
+.ofd:
+    test r15d, r15d             ; campioni da scartare
+    jnz .od1
+    mov ebp, r13d
+    imul ebp, 48
+    add ebp, [rbx + M_PRESKIP]
+    jmp .ol
+.od1:
+    mov ecx, r15d
+    shl ecx, 4
+    mov ebp, r13d
+    sub ebp, [r14 + rcx + 12]
+    imul ebp, 48
+    test ebp, ebp
+    jns .ol
+    xor ebp, ebp
+.ol:
+    cmp r15d, [rbx + M_ANF]
+    jae .sync
+    mov ecx, r15d
+    shl ecx, 4
+    lea rdi, [opus_state]
+    mov rsi, [r14 + rcx]
+    mov edx, [r14 + rcx + 8]
+    lea rcx, [m_pcm]
+    mov r8d, 5760
+    xor r9d, r9d
+    call opus_decode
+    inc r15d
+    test eax, eax
+    jle .ol
+    lea rsi, [m_pcm]
+    mov edx, eax
+    cmp ebp, edx
+    jb .ow0
+    sub ebp, edx
+    jmp .ol
+.ow0:
+    sub edx, ebp
+    lea rsi, [rsi + rbp * 4]
+    xor ebp, ebp
+    shl edx, 2
+.ow:
+    test edx, edx
+    jle .ol
+    push rsi
+    push rdx
+    mov edi, r12d
+    SYS 1
+    pop rdx
+    pop rsi
+    test rax, rax
+    jle .exit
+    add rsi, rax
+    sub edx, eax
+    jmp .ow
+
+; dsp_open: /dev/dsp in 16 bit, stereo, 48 kHz -> eax = fd (SF se non si apre)
+dsp_open:
+    push rbx
+    lea rdi, [dsp_path]
+    mov esi, 1
+    xor edx, edx
+    SYS 2
+    test eax, eax
+    js .r
+    mov ebx, eax
+    mov dword [m_ints], 0x10    ; AFMT_S16_LE
+    mov edi, ebx
+    mov esi, 0xC0045005
+    lea rdx, [m_ints]
+    SYS 16
+    mov dword [m_ints], 2
+    mov edi, ebx
+    mov esi, 0xC0045006
+    lea rdx, [m_ints]
+    SYS 16
+    mov dword [m_ints], 48000
+    mov edi, ebx
+    mov esi, 0xC0045002
+    lea rdx, [m_ints]
+    SYS 16
+    mov eax, ebx
+    test eax, eax
+.r:
+    pop rbx
+    ret
