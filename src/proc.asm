@@ -1,6 +1,6 @@
 ; =============================================================================
 ;  Frog OS - proc.asm: un /proc minimo, compatibile con quello di Linux
-;    /proc/<pid>/{stat,status,cmdline}  per ogni processo (ps, top)
+;    /proc/<pid>/{stat,status,cmdline,exe}  per ogni processo (ps, top)
 ;    /proc/{meminfo,stat,uptime,loadavg,version,mounts} e /proc/self
 ;  /proc e' una directory normale del VFS: le cartelle dei processi le crea e
 ;  le toglie lo scheduler. Il contenuto di un file viene generato all'open
@@ -33,6 +33,7 @@ PK_GUI      equ 12
 PK_KBD      equ 13
 PK_KEYMAP   equ 14
 PK_FONT     equ 15
+PK_EXE      equ 16              ; link /proc/<pid>/exe
 GEN_SIZE    equ 4096
 
 section .bss
@@ -48,6 +49,7 @@ s_proc:     db "proc", 0
 s_stat:     db "stat", 0
 s_status:   db "status", 0
 s_cmdline:  db "cmdline", 0
+s_exe:      db "exe", 0
 align 8
 globals:    dq g1, PK_MEMINFO, g2, PK_CPUSTAT, g3, PK_UPTIME, g4, PK_LOADAVG
             dq g5, PK_VERSION, g6, PK_MOUNTS, g7, PK_NETDEV, g8, PK_CPUINFO, g9, PK_GUI, g10, PK_KBD, g11, PK_KEYMAP, g12, PK_FONT, 0
@@ -235,8 +237,11 @@ proc_init:
     pop rbx
     ret
 
-; proc_self_target: rdi = inode del link /proc/self -> riscrive "<pid>"
+; proc_self_target: rdi = link di /proc -> riscrive la destinazione:
+; "<pid>" per /proc/self, il percorso del programma per /proc/<pid>/exe
 proc_self_target:
+    cmp qword [rdi + I_RDEV], PK_EXE
+    je .exe
     push rdi
     mov rdx, rdi
     mov rdi, [rdx + I_DATA]
@@ -244,6 +249,22 @@ proc_self_target:
     call emit_dec
     mov byte [rdi], 0
     pop rdx
+    sub rdi, [rdx + I_DATA]
+    mov [rdx + I_SIZE], rdi
+    ret
+.exe:                           ; vuoto (-> ENOENT) se il processo non c'e' piu'
+    mov rdx, rdi
+    mov rdi, [rdx + I_DATA]
+    mov rcx, [rdx + I_PARENT]
+    test rcx, rcx
+    jz .end
+    mov rcx, [rcx + T_LEADER]
+    test rcx, rcx
+    jz .end
+    lea rsi, [rcx + T_EXE]
+    call emit_str
+.end:
+    mov byte [rdi], 0
     sub rdi, [rdx + I_DATA]
     mov [rdx + I_SIZE], rdi
     ret
@@ -294,6 +315,29 @@ proc_add_task:
     PFILE s_stat, PK_STAT
     PFILE s_status, PK_STATUS
     PFILE s_cmdline, PK_CMDLINE
+    mov edi, S_IFLNK | 0o777    ; exe: link generato a ogni uso
+    call inode_new
+    test rax, rax
+    jz .out
+    mov r13, rax
+    mov qword [r13 + I_DEV], DEV_PROC
+    mov qword [r13 + I_RDEV], PK_EXE
+    mov [r13 + I_PARENT], rbx
+    mov edi, 256
+    call kmalloc
+    test rax, rax
+    jz .noexe
+    mov [r13 + I_DATA], rax
+    mov qword [r13 + I_CAP], 256
+    mov rdi, r12
+    mov rsi, s_exe
+    mov edx, 3
+    mov rcx, r13
+    call dir_add
+    jmp .out
+.noexe:
+    mov rdi, r13
+    call kfree
     jmp .out
 .free_dir:
     mov rdi, r12

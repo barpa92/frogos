@@ -17,7 +17,7 @@ bits 64
 extern kmalloc, kfree, pmm_alloc, pmm_alloc_zero, pmm_free, file_put, inode_put, pmm_share
 extern copy_to_user, copy_from_user, putc, puts, ext2_idle
 extern proc_cr3, proc_pid, proc_brk_start, proc_brk, proc_brk_mapped, proc_mmap_next
-extern cwd_inode, umask_val, fd_table, fd_cloexec, kernel_cr3
+extern cwd_inode, umask_val, fd_table, fd_cloexec, kernel_cr3, fd_hi
 extern tss_rsp0, kstack_top, proc_free_space, free_table, ticks
 extern proc_add_task, proc_remove_task, cpu_idle
 
@@ -119,11 +119,17 @@ save_globals:                   ; rdi = task: lo stato condiviso va al capogrupp
     SAVE T_MMAP_NEXT, proc_mmap_next
     SAVE T_CWD, cwd_inode
     SAVE T_UMASK, umask_val
-    push rdi
+    push rdi                            ; file descriptor fino a fd_hi
+    mov rcx, [fd_hi]
+    mov [rdi + T_FDHI], rcx
     mov rsi, fd_table
     add rdi, T_FDS
-    mov ecx, (64 * 8 + 64) / 8          ; fd_table e fd_cloexec sono contigui
     rep movsq
+    mov rdi, [rsp]
+    mov rcx, [fd_hi]
+    mov rsi, fd_cloexec
+    add rdi, T_CLOEXEC
+    rep movsb
     pop rdi
     ret
 
@@ -144,10 +150,31 @@ load_globals:                   ; rdi = task (non viene toccato)
     LOAD T_CWD, cwd_inode
     LOAD T_UMASK, umask_val
     push rdi
+    push rdx
+    mov rdx, [rdi + T_FDHI]
+    mov rcx, [fd_hi]                    ; via quelli del processo di prima
+    sub rcx, rdx                        ; oltre il fd_hi del nuovo
+    jbe .copy
+    lea rdi, [fd_table + rdx*8]
+    xor eax, eax
+    push rcx
+    rep stosq
+    pop rcx
+    lea rdi, [fd_cloexec + rdx]
+    rep stosb
+    mov rdi, [rsp + 8]
+.copy:
+    mov [fd_hi], rdx
     lea rsi, [rdi + T_FDS]
     mov rdi, fd_table
-    mov ecx, (64 * 8 + 64) / 8
+    mov rcx, rdx
     rep movsq
+    mov rdi, [rsp + 8]
+    lea rsi, [rdi + T_CLOEXEC]
+    mov rdi, fd_cloexec
+    mov rcx, rdx
+    rep movsb
+    pop rdx
     pop rdi
     ret
 
@@ -1715,6 +1742,12 @@ sys_clone:
     lea rsi, [rcx + T_CMDLINE]
     lea rdi, [rbx + T_CMDLINE]
     mov ecx, 128 / 8
+    rep movsq
+    mov rcx, [cur_task]
+    mov rcx, [rcx + T_LEADER]
+    lea rsi, [rcx + T_EXE]
+    lea rdi, [rbx + T_EXE]
+    mov ecx, 256 / 8
     rep movsq
     mov rcx, [cur_task]
     lea rsi, [rcx + T_SIGACT]

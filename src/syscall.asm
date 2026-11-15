@@ -1921,8 +1921,8 @@ sys_prlimit64:
 .nofile:
     cmp esi, 7                          ; RLIMIT_NOFILE
     jne .copy
-    mov qword [kbuf], 1024
-    mov qword [kbuf + 8], 4096
+    mov qword [kbuf], FD_MAX
+    mov qword [kbuf + 8], FD_MAX
 .copy:
     mov rdi, rcx
     mov rsi, kbuf

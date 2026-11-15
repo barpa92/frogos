@@ -249,6 +249,33 @@ nota: Frog copia in memoria per intero ogni libreria che un programma
 mappa. Caricarle a richiesta, pagina per pagina, e' il prossimo lavoro
 sulla leggerezza.
 
+## Firefox
+
+Il Firefox ufficiale di Alpine (142, pacchetto `firefox`, glibc no: musl)
+gira su Frog senza modifiche: finestra Wayland, schede, HTTPS, i processi
+separati per i contenuti e i media. Il disco si prepara sul PC, Firefox si
+installa da dentro Frog con `apk`:
+
+    sh tools/mkfirefox.sh build/firefox.img      # Alpine + /root/firefox.sh, ext2 3 GiB
+    qemu-system-x86_64 -accel kvm -cpu host -m 3G -kernel build/frog.bin \
+        -initrd build/initramfs.cpio -append "root=/dev/vda" \
+        -drive file=build/firefox.img,if=virtio,format=raw \
+        -netdev user,id=n0 -device virtio-net-pci,netdev=n0
+    apk update && apk add firefox font-dejavu    # ~700 MiB, ~10 minuti con KVM
+    sh /root/firefox.sh https://example.com      # finestra dopo ~1-2 minuti
+
+`/root/firefox.sh` imposta `WAYLAND_DISPLAY`, un profilo leggero (un solo
+processo dei contenuti, niente Fission, rendering software) e spegne la
+sandbox: Frog non ha seccomp ne' namespace, e Firefox lo segnala con una barra
+gialla. Spegne anche il proxy Wayland di Firefox, con cui la connessione al
+compositore si chiude (da capire). Servono circa 3 GiB di RAM: Frog copia per
+intero ogni libreria mappata, e `libxul.so` e' grande.
+
+Per Firefox il kernel ha guadagnato `/proc/<pid>/exe` (il lanciatore ci
+ricava la sua cartella; per un link simbolico finale da' il nome del link, non
+la destinazione) e 1024 file descriptor per processo invece di 64, anche in
+`select`.
+
 ## Girino: il browser (0.16)
 
 `girino` e' un browser web scritto interamente in assembly (NASM, nessuna libreria C,

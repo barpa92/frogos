@@ -21,7 +21,7 @@ extern cur_task, cur_kstack_top, tty_fg_pgrp, fx_clean, child_entry
 extern task_new, task_link, do_exit, sig_reset_on_exec
 extern namei, get_user_path, file_new, file_put, copy_from_user
 extern cwd_inode, umask_val, fd_table, fd_cloexec, upath
-extern kfree, vmm_pte, nx_mask
+extern kfree, vmm_pte, nx_mask, build_path, cwd_buf
 
 PHYS_MASK   equ 0x000FFFFFFFFFF000
 PAGE_SIZE   equ 4096
@@ -91,6 +91,7 @@ exec_strings:    resb STRINGS_MAX
 rng_state:       resq 1
 ex_cmdline:      resb 128       ; argv uniti da NUL, per /proc/<pid>/cmdline
 ex_cmdlen:       resq 1
+ex_exe:          resb 256       ; percorso del programma, per /proc/<pid>/exe
 
 section .scratch nobits alloc noexec write align=16
 sb_script:  resb 1024           ; execve di uno script: il suo percorso,
@@ -814,6 +815,45 @@ build_kstack:
     mov qword [rax + 144], USER_DS
     ret
 
+; exe_path: rdi = percorso (kernel) del programma -> ex_exe = percorso
+; assoluto: la cartella risolta (link compresi) piu' l'ultimo nome. "" se non
+; si ricava (niente /proc/<pid>/exe). L'ultimo nome non si segue se e' un link.
+exe_path:
+    push rbx
+    push r12
+    mov byte [ex_exe], 0
+    mov rsi, [cwd_inode]
+    mov edx, NF_PARENT
+    call namei
+    IFERR .out
+    mov rbx, rdx                ; ultimo nome
+    mov r12, rcx
+    test r12, r12
+    jz .out
+    mov rdi, rax
+    call build_path             ; la cartella, in cwd_buf
+    IFERR .out
+    lea rdx, [rax + r12 + 2]
+    cmp rdx, 256
+    ja .out
+    mov rcx, rax
+    mov rsi, cwd_buf
+    mov rdi, ex_exe
+    rep movsb
+    cmp rax, 1                  ; la radice "/": niente seconda barra
+    je .name
+    mov byte [rdi], '/'
+    inc rdi
+.name:
+    mov rsi, rbx
+    mov rcx, r12
+    rep movsb
+    mov byte [rdi], 0
+.out:
+    pop r12
+    pop rbx
+    ret
+
 ; spawn: rdi = immagine, rsi = dimensione, rdx = argv, rcx = argc
 ; La shell del kernel crea un processo (gruppo nuovo, in primo piano).
 ; -> rax = pid oppure -errno
@@ -879,6 +919,7 @@ spawn:
     mov [rbx + T_FDS], rax
     mov [rbx + T_FDS + 8], rax
     mov [rbx + T_FDS + 16], rax
+    mov qword [rbx + T_FDHI], 3
 .fds_done:
     mov rdi, rbx
     mov rsi, [ex_entry]
@@ -1110,6 +1151,12 @@ sys_execve:
     mov [rbp + 16], rax
     mov [rbp + 24], rdx
 .args:
+    mov rdi, sb_script                  ; per /proc/<pid>/exe (di uno script:
+    cmp qword [rbp + 32], 0             ; il suo interprete, come Linux)
+    je .exe
+    mov rdi, sb_line
+.exe:
+    call exe_path
     mov rax, exec_strings
     mov [ex_cur], rax
     mov rdi, exec_argv
@@ -1246,6 +1293,12 @@ sys_execve:
     mov eax, [ex_egid]
     mov [rdi + T_EGID], eax
     mov [rdi + T_SGID], eax
+    mov rdi, [cur_task]
+    mov rdi, [rdi + T_LEADER]
+    add rdi, T_EXE
+    mov rsi, ex_exe
+    mov ecx, 256 / 8
+    rep movsq
     mov rdi, [cur_task]
     mov rax, [ex_cmdlen]
     mov [rdi + T_CMDLEN], rax

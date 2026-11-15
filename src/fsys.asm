@@ -14,13 +14,13 @@ extern copy_to_user, copy_from_user, tty_read, tty_write, tty_ioctl, sys_getrand
 extern pipe_read, pipe_write, proc_generate, blkdev_read, blkdev_write
 extern namei, now_sec, strlen, is_dot, inode_new, inode_put, dir_lookup, dir_add
 extern dir_remove, file_new, file_put, fd_get, fd_alloc, at_start, get_user_path
-extern lookup_parent, resolve_path, file_reserve, set_cwd, build_path
+extern lookup_parent, resolve_path, file_reserve, set_cwd, build_path, proc_self_target
 extern sock_read, sock_write, sock_ioctl, shm_resize, shm_read, shm_write
 extern kmalloc, kfree, dir_ready, inode_perm, inode_owner, sticky_check, cur_task
 %include "task.inc"
 extern ext2_read, ext2_write, ext2_truncate, ext2_dirty, ext2_check_rm, ext2_check_link
 extern ext2_check_write
-extern cwd_inode, root_inode, fd_table, fd_cloexec, umask_val
+extern cwd_inode, root_inode, fd_table, fd_cloexec, umask_val, fd_hi
 extern upath, upath2, statbuf, zero_buf, cwd_buf
 
 section .bss
@@ -1027,6 +1027,15 @@ sys_readlinkat:
     jne .inval
     test r12d, r12d
     jle .inval
+    cmp qword [rax + I_DEV], DEV_PROC   ; /proc/self, /proc/<pid>/exe: si generano ora
+    jne .gen
+    push rax
+    mov rdi, rax
+    call proc_self_target
+    pop rax
+    cmp qword [rax + I_SIZE], 0         ; processo sparito
+    je .noent
+.gen:
     movsxd rdx, r12d
     cmp rdx, [rax + I_SIZE]
     jbe .n
@@ -1040,6 +1049,9 @@ sys_readlinkat:
     test rax, rax
     jnz .out
     mov rax, rdx
+    jmp .out
+.noent:
+    mov rax, -ENOENT
     jmp .out
 .inval:
     mov rax, -EINVAL
@@ -1748,6 +1760,11 @@ dup_to:
     mov r12, rsi
     mov r13d, edx
     inc qword [rbx + F_REFS]
+    lea rax, [r12 + 1]
+    cmp rax, [fd_hi]
+    jbe .hi
+    mov [fd_hi], rax
+.hi:
     mov rdi, [fd_table + r12*8]
     mov [fd_table + r12*8], rbx
     test rdi, rdi

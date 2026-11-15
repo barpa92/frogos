@@ -2682,6 +2682,9 @@ sys_select:
 sel_forever:
     mov r8, -1
 ; sel_go: edi = nfds, rsi/rdx/rcx = insiemi (o 0), r8 = attesa in tick (-1 = infinita)
+; Insiemi di FD_MAX (1024) bit: richiesti in [rsp+24+k*128], risultati in [rsp+SEL_OUT+k*128]
+SEL_OUT equ 24 + 3 * 128
+SEL_FRAME equ SEL_OUT + 3 * 128 + 8
 sel_go:
     push rbx
     push rbp
@@ -2689,24 +2692,21 @@ sel_go:
     push r13
     push r14
     push r15
-    sub rsp, 72
+    sub rsp, SEL_FRAME
     mov [rsp], rsi              ; puntatori dell'utente
     mov [rsp + 8], rdx
     mov [rsp + 16], rcx
     mov r12d, edi
     mov r14, r8
-    cmp r12d, 1024
+    cmp r12d, FD_MAX
     ja .inval
+    lea rdi, [rsp + 24]         ; insiemi chiesti a zero
     xor eax, eax
-    mov [rsp + 24], rax         ; insiemi chiesti (solo i primi 64 fd)
-    mov [rsp + 32], rax
-    mov [rsp + 40], rax
-    lea r13d, [r12 + 7]
-    shr r13d, 3                 ; byte da leggere e scrivere
-    cmp r13d, 8
-    jbe .nb
-    mov r13d, 8
-.nb:
+    mov ecx, 3 * 128 / 8
+    rep stosq
+    lea r13d, [r12 + 63]
+    shr r13d, 6
+    shl r13d, 3                 ; byte da leggere e scrivere (a unsigned long)
     xor ebx, ebx
 .rd:
     mov rsi, [rsp + rbx*8]
@@ -2714,7 +2714,9 @@ sel_go:
     jz .rdn
     test r13d, r13d
     jz .rdn
-    lea rdi, [rsp + 24 + rbx*8]
+    mov rdi, rbx
+    shl rdi, 7
+    lea rdi, [rsp + 24 + rdi]
     mov edx, r13d
     call copy_from_user
     test rax, rax
@@ -2723,50 +2725,46 @@ sel_go:
     inc ebx
     cmp ebx, 3
     jne .rd
-    cmp r12d, 64
-    jbe .dl
-    mov r12d, 64
-.dl:
     mov r15, -1                 ; scadenza
     cmp r14, -1
     je .scan
     mov r15, r14
     add r15, [ticks]
 .scan:
+    lea rdi, [rsp + SEL_OUT]    ; risultati
     xor eax, eax
-    mov [rsp + 48], rax         ; risultati
-    mov [rsp + 56], rax
-    mov [rsp + 64], rax
+    mov ecx, 3 * 128 / 8
+    rep stosq
     xor ebp, ebp                ; quanti pronti
     xor ebx, ebx
 .fd:
     cmp ebx, r12d
     jae .scanned
-    mov rax, [rsp + 24]
-    or rax, [rsp + 32]
-    or rax, [rsp + 40]
-    bt rax, rbx
+    bt [rsp + 24], rbx
+    jc .ask
+    bt [rsp + 24 + 128], rbx
+    jc .ask
+    bt [rsp + 24 + 256], rbx
     jnc .next
+.ask:
     mov rdi, rbx
     call fd_get
     test rax, rax
     jz .badf
     mov rdi, rax
     call file_poll
-    mov rcx, [rsp + 24]
-    bt rcx, rbx
+    bt [rsp + 24], rbx
     jnc .w
     test eax, POLLIN | POLLHUP | POLLERR
     jz .w
-    bts qword [rsp + 48], rbx
+    bts [rsp + SEL_OUT], rbx
     inc ebp
 .w:
-    mov rcx, [rsp + 32]
-    bt rcx, rbx
+    bt [rsp + 24 + 128], rbx
     jnc .next
     test eax, POLLOUT | POLLERR
     jz .next
-    bts qword [rsp + 56], rbx
+    bts [rsp + SEL_OUT + 128], rbx
     inc ebp
 .next:
     inc ebx
@@ -2797,7 +2795,9 @@ sel_go:
     jz .wrn
     test r13d, r13d
     jz .wrn
-    lea rsi, [rsp + 48 + rbx*8]
+    mov rsi, rbx
+    shl rsi, 7
+    lea rsi, [rsp + SEL_OUT + rsi]
     mov edx, r13d
     call copy_to_user
     test rax, rax
@@ -2818,7 +2818,7 @@ sel_go:
 .inval:
     mov rax, -EINVAL
 .out:
-    add rsp, 72
+    add rsp, SEL_FRAME
     pop r15
     pop r14
     pop r13

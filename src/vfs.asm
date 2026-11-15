@@ -20,7 +20,7 @@ extern cpio_entry, skip_root, initrd_phys, pipe_release, proc_init, proc_self_ta
 
 ; ----------------------------------------------------------------------------
 section .bss
-global root_inode, cwd_inode, fd_table, fd_cloexec, umask_val
+global root_inode, cwd_inode, fd_table, fd_cloexec, umask_val, fd_hi
 global upath, upath2, statbuf, zero_buf, cwd_buf
 root_inode:     resq 1
 cwd_inode:      resq 1
@@ -29,6 +29,7 @@ next_ino:       resq 1
 umask_val:      resq 1
 saved_umask:    resq 1
 fd_table:       resq FD_MAX
+fd_hi:          resq 1              ; fd_table[fd_hi..] e' tutta a zero
 ; buffer di lavoro di una chiamata di sistema: salvati da chi dorme sul disco
 section .scratch nobits alloc noexec write align=16
 upath:          resb PATH_MAX       ; percorsi copiati dallo spazio utente
@@ -600,6 +601,11 @@ fd_alloc:
 .take:
     mov [fd_table + rax*8], rdi
     mov byte [fd_cloexec + rax], 0
+    cmp rax, [fd_hi]
+    jb .ret
+    lea rsi, [rax + 1]
+    mov [fd_hi], rsi
+.ret:
     ret
 .full:
     mov rax, -EMFILE

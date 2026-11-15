@@ -26,8 +26,7 @@ T_MMAP_NEXT equ 136
 T_CWD       equ 144
 T_UMASK     equ 152
 T_NAME      equ 160         ; 32 byte
-T_FDS       equ 192         ; 64 puntatori a file
-T_CLOEXEC   equ 704         ; 64 byte
+; 192-767: liberi (erano i 64 file descriptor, ora in fondo)
 T_SIGACT    equ 768         ; 64 x struct k_sigaction (handler, flags, restorer, mask)
 T_FX        equ 2816        ; 512 byte per fxsave (allineati a 16)
 T_SIGPEND   equ 3328        ; segnali in attesa (bit n-1 = segnale n)
@@ -61,7 +60,13 @@ T_EGID      equ 3616
 T_SGID      equ 3620
 T_ITIVAL    equ 3624        ; setitimer: intervallo di ripetizione (tick)
 T_CTTY      equ 3632        ; terminale di controllo: indice del pty + 1 (0 = la console)
-T_SIZEOF    equ 3648
+T_EXE       equ 3648        ; (capogruppo) percorso assoluto del programma, per /proc/<pid>/exe (256 byte)
+; --- (capogruppo) file descriptor: copiati da/verso fd_table e fd_cloexec al
+; cambio di processo, solo fino a T_FDHI (il piu' alto mai usato, +1) ---
+T_FDS       equ 3904        ; FD_MAX (1024) puntatori a file
+T_CLOEXEC   equ 12096       ; FD_MAX byte
+T_FDHI      equ 13120
+T_SIZEOF    equ 13128
 
 TS_READY    equ 1
 TS_BLOCKED  equ 2

@@ -51,7 +51,7 @@ F_DATA      equ 32          ; /proc: contenuto generato all'open
 F_LEN       equ 40
 F_SIZEOF    equ 48
 
-FD_MAX      equ 64
+FD_MAX      equ 1024        ; come RLIMIT_NOFILE di Linux
 PATH_MAX    equ 1024
 FILE_MAX    equ 256 << 20
 
