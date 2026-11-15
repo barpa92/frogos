@@ -2679,3 +2679,1342 @@ silk_stereo_MS_to_LR:
     pop r9
     pop r8
     ret
+
+; =============================================================================
+;  Ricampionamento (resampler*.c): da 8/12/16 kHz verso l'alto
+; =============================================================================
+RS_SIIR     equ silk_resampler_state_struct_sIIR
+RS_SFIR     equ silk_resampler_state_struct_sFIR
+RS_DELAY    equ silk_resampler_state_struct_delayBuf
+RS_FUNC     equ silk_resampler_state_struct_resampler_function
+RS_BATCH    equ silk_resampler_state_struct_batchSize
+RS_INVR     equ silk_resampler_state_struct_invRatio_Q16
+RS_ORDER    equ silk_resampler_state_struct_FIR_Order
+RS_FRACS    equ silk_resampler_state_struct_FIR_Fracs
+RS_FSIN     equ silk_resampler_state_struct_Fs_in_kHz
+RS_FSOUT    equ silk_resampler_state_struct_Fs_out_kHz
+RS_IDELAY   equ silk_resampler_state_struct_inputDelay
+RS_COEFS    equ silk_resampler_state_struct_Coefs
+RS_SIZE     equ 304
+
+global silk_resampler_init, silk_resampler, silk_resampler_private_up2_HQ
+global silk_resampler_private_up2_HQ_wrapper, silk_resampler_private_IIR_FIR
+%ifdef IBRIDO
+extern silk_resampler_private_down_FIR
+%endif
+
+section .rodata
+delay_dec:  db 4, 0, 2, 0, 0,  0, 9, 4, 7, 4,  0, 3, 12, 7, 7
+section .text
+
+; rateID: eax = frequenza in Hz -> eax
+rate_id:
+    mov ecx, eax
+    sar eax, 12
+    cmp ecx, 16000
+    jle .a
+    dec eax
+.a:
+    cmp ecx, 24000
+    jle .b
+    sar eax, 1
+.b:
+    dec eax
+    ret
+
+; silk_resampler_init(S, Fs_in, Fs_out, forEnc) -> 0 / -1 (solo decodifica)
+silk_resampler_init:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov r12d, esi
+    mov r13d, edx
+    push rdi
+    mov ecx, RS_SIZE
+    xor eax, eax
+    rep stosb
+    pop rdi
+    cmp r12d, 8000
+    je .i1
+    cmp r12d, 12000
+    je .i1
+    cmp r12d, 16000
+    jne .bad
+.i1:
+    cmp r13d, 8000
+    je .i2
+    cmp r13d, 12000
+    je .i2
+    cmp r13d, 16000
+    je .i2
+    cmp r13d, 24000
+    je .i2
+    cmp r13d, 48000
+    jne .bad
+.i2:
+    mov eax, r12d
+    call rate_id
+    imul ecx, eax, 5
+    mov eax, r13d
+    push rcx
+    call rate_id
+    pop rcx
+    add ecx, eax
+    lea rax, [delay_dec]
+    movsx eax, byte [rax + rcx]
+    mov [rbx + RS_IDELAY], eax
+    mov eax, r12d
+    xor edx, edx
+    mov ecx, 1000
+    div ecx
+    mov [rbx + RS_FSIN], eax
+    imul eax, eax, 10
+    mov [rbx + RS_BATCH], eax
+    mov eax, r13d
+    xor edx, edx
+    div ecx
+    mov [rbx + RS_FSOUT], eax
+    xor r8d, r8d                        ; up2x
+    cmp r13d, r12d
+    jle .dn
+    lea eax, [r12 + r12]
+    cmp r13d, eax
+    jne .iir
+    mov dword [rbx + RS_FUNC], 1
+    jmp .inv
+.iir:
+    mov dword [rbx + RS_FUNC], 2
+    mov r8d, 1
+    jmp .inv
+.dn:
+    je .inv                             ; uguali: copia (funzione 0)
+    mov dword [rbx + RS_FUNC], 3        ; verso il basso
+    lea rcx, [silk_Resampler_3_4_COEFS]
+    mov eax, r13d
+    shl eax, 2
+    imul edx, r12d, 3
+    cmp eax, edx
+    jne .d2
+    mov dword [rbx + RS_FRACS], 3
+    mov dword [rbx + RS_ORDER], 18
+    jmp .dset
+.d2:
+    lea rcx, [silk_Resampler_2_3_COEFS]
+    imul eax, r13d, 3
+    lea edx, [r12 + r12]
+    cmp eax, edx
+    jne .d3
+    mov dword [rbx + RS_FRACS], 2
+    mov dword [rbx + RS_ORDER], 18
+    jmp .dset
+.d3:
+    mov dword [rbx + RS_FRACS], 1
+    lea rcx, [silk_Resampler_1_2_COEFS]
+    mov dword [rbx + RS_ORDER], 24
+    lea eax, [r13 + r13]
+    cmp eax, r12d
+    je .dset
+    mov dword [rbx + RS_ORDER], 36
+    lea rcx, [silk_Resampler_1_3_COEFS]
+    imul eax, r13d, 3
+    cmp eax, r12d
+    je .dset
+    lea rcx, [silk_Resampler_1_4_COEFS]
+    lea eax, [r13 * 4]
+    cmp eax, r12d
+    je .dset
+    lea rcx, [silk_Resampler_1_6_COEFS]
+    imul eax, r13d, 6
+    cmp eax, r12d
+    jne .bad
+.dset:
+    mov [rbx + RS_COEFS], rcx
+.inv:
+    mov eax, r12d
+    lea ecx, [r8 + 14]
+    shl eax, cl
+    cdq
+    idiv r13d
+    shl eax, 2
+    mov [rbx + RS_INVR], eax
+.iv:
+    mov eax, [rbx + RS_INVR]
+    mov ecx, r13d
+    call smulww
+    mov edx, r12d
+    mov ecx, r8d
+    shl edx, cl
+    cmp eax, edx
+    jge .ok
+    inc dword [rbx + RS_INVR]
+    jmp .iv
+.ok:
+    xor eax, eax
+    jmp .r
+.bad:
+    mov eax, -1
+.r:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; RRSAT: %1 = SAT16(RSHIFT_ROUND(%1, %2))
+%macro RRSAT 2
+    sar %1, %2 - 1
+    inc %1
+    sar %1, 1
+    SAT16R %1
+%endmacro
+
+; silk_resampler_private_up2_HQ(int32 *S, int16 *out, const int16 *in, len)
+silk_resampler_private_up2_HQ:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rdi
+    xor r13d, r13d                      ; k
+.k:
+    cmp r13d, ecx
+    jge .r
+    movsx r8d, word [rdx + r13 * 2]
+    shl r8d, 10                         ; in32
+%macro UPSTAGE 5                        ; ingresso, S[i], coefficiente (memoria), uscita, sma (1 = SMLAWB)
+    mov r9d, %1
+    sub r9d, [r12 + 4 * %2]             ; Y
+    movsxd rax, r9d
+    movsx r10, word [%3]
+    imul rax, r10
+    sar rax, 16
+%if %5
+    add eax, r9d                        ; SMLAWB(Y, Y, c)
+%endif
+    mov %4, [r12 + 4 * %2]
+    add %4, eax                         ; uscita = S + X
+    mov r10d, %1
+    add r10d, eax
+    mov [r12 + 4 * %2], r10d            ; S = ingresso + X
+%endmacro
+    UPSTAGE r8d, 0, silk_resampler_up2_hq_0, r11d, 0
+    UPSTAGE r11d, 1, silk_resampler_up2_hq_0 + 2, r14d, 0
+    UPSTAGE r14d, 2, silk_resampler_up2_hq_0 + 4, r11d, 1
+    RRSAT r11d, 10
+    mov [rsi + r13 * 4], r11w
+    UPSTAGE r8d, 3, silk_resampler_up2_hq_1, r11d, 0
+    UPSTAGE r11d, 4, silk_resampler_up2_hq_1 + 2, r14d, 0
+    UPSTAGE r14d, 5, silk_resampler_up2_hq_1 + 4, r11d, 1
+    RRSAT r11d, 10
+    mov [rsi + r13 * 4 + 2], r11w
+    inc r13d
+    jmp .k
+.r:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; silk_resampler_private_up2_HQ_wrapper(S, out, in, len)
+silk_resampler_private_up2_HQ_wrapper:
+    add rdi, RS_SIIR
+    jmp silk_resampler_private_up2_HQ
+
+; silk_resampler_private_IIR_FIR(S, int16 out[], const int16 in[], inLen)
+silk_resampler_private_IIR_FIR:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 1000                       ; buf[480 + 8] (int16)
+    mov r12, rdi
+    mov r13, rsi                        ; out
+    mov r14, rdx                        ; in
+    mov r15d, ecx                       ; inLen
+    mov rax, [r12 + RS_SFIR]            ; 32 byte di sFIR in buf
+    mov [rsp], rax
+    mov rax, [r12 + RS_SFIR + 8]
+    mov [rsp + 8], rax
+    mov rax, [r12 + RS_SFIR + 16]
+    mov [rsp + 16], rax
+    mov rax, [r12 + RS_SFIR + 24]
+    mov [rsp + 24], rax
+.loop:
+    mov ebx, r15d
+    cmp ebx, [r12 + RS_BATCH]
+    jle .n
+    mov ebx, [r12 + RS_BATCH]           ; nSamplesIn
+.n:
+    lea rdi, [r12 + RS_SIIR]
+    lea rsi, [rsp + 16]
+    mov rdx, r14
+    mov ecx, ebx
+    call silk_resampler_private_up2_HQ
+    mov ebp, ebx
+    shl ebp, 17                         ; max_index_Q16
+    xor ecx, ecx                        ; index_Q16
+.ip:
+    cmp ecx, ebp
+    jge .ipd
+    mov eax, ecx
+    and eax, 0xFFFF
+    imul eax, eax, 12
+    shr eax, 16                         ; table_index
+    mov edx, ecx
+    sar edx, 16
+    lea r8, [rsp + rdx * 2]             ; buf_ptr
+    lea r9, [silk_resampler_frac_FIR_12]
+    lea r10, [r9 + rax * 8]             ; riga table_index
+    mov r11d, 11
+    sub r11d, eax
+    lea r11, [r9 + r11 * 8]             ; riga 11 - table_index
+    xor eax, eax
+%assign t 0
+%rep 4
+    movsx edx, word [r8 + 2 * t]
+    movsx r9d, word [r10 + 2 * t]
+    imul edx, r9d
+    add eax, edx
+%assign t t + 1
+%endrep
+%assign t 0
+%rep 4
+    movsx edx, word [r8 + 2 * (4 + t)]
+    movsx r9d, word [r11 + 2 * (3 - t)]
+    imul edx, r9d
+    add eax, edx
+%assign t t + 1
+%endrep
+    RRSAT eax, 15
+    mov [r13], ax
+    add r13, 2
+    add ecx, [r12 + RS_INVR]
+    jmp .ip
+.ipd:
+    lea r14, [r14 + rbx * 2]
+    sub r15d, ebx
+    lea rax, [rsp + rbx * 4]            ; &buf[nSamplesIn << 1]
+    mov rdx, [rax]
+    mov r8, [rax + 8]
+    mov r9, [rax + 16]
+    mov r10, [rax + 24]
+    test r15d, r15d
+    jle .end
+    mov [rsp], rdx
+    mov [rsp + 8], r8
+    mov [rsp + 16], r9
+    mov [rsp + 24], r10
+    jmp .loop
+.end:
+    mov [r12 + RS_SFIR], rdx
+    mov [r12 + RS_SFIR + 8], r8
+    mov [r12 + RS_SFIR + 16], r9
+    mov [r12 + RS_SFIR + 24], r10
+    add rsp, 1000
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; silk_resampler(S, int16 out[], const int16 in[], inLen) -> 0
+silk_resampler:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+    mov r14d, ecx
+    mov r15d, [rbx + RS_FSIN]
+    sub r15d, [rbx + RS_IDELAY]         ; nSamples
+    mov eax, [rbx + RS_IDELAY]
+    lea rdi, [rbx + RS_DELAY + rax * 2]
+    mov rsi, r13
+    mov ecx, r15d
+    rep movsw
+    mov eax, [rbx + RS_FUNC]
+    cmp eax, 1
+    je .up2
+    cmp eax, 2
+    je .iir
+    cmp eax, 3
+    je .down
+.copy:
+    lea rsi, [rbx + RS_DELAY]
+    mov rdi, r12
+    mov ecx, [rbx + RS_FSIN]
+    rep movsw
+    mov eax, [rbx + RS_FSOUT]
+    lea rdi, [r12 + rax * 2]
+    lea rsi, [r13 + r15 * 2]
+    mov ecx, r14d
+    sub ecx, [rbx + RS_FSIN]
+    rep movsw
+    jmp .tail
+.up2:
+    lea rax, [silk_resampler_private_up2_HQ_wrapper]
+    jmp .two
+.iir:
+    lea rax, [silk_resampler_private_IIR_FIR]
+    jmp .two
+.down:
+%ifdef IBRIDO
+    lea rax, [silk_resampler_private_down_FIR]
+%else
+    jmp .copy                           ; girino suona sempre a 48 kHz: verso il basso non serve
+%endif
+.two:
+    push rax
+    push rax
+    mov rdi, rbx
+    mov rsi, r12
+    lea rdx, [rbx + RS_DELAY]
+    mov ecx, [rbx + RS_FSIN]
+    call rax
+    mov rax, [rsp]
+    mov rdi, rbx
+    mov ecx, [rbx + RS_FSOUT]
+    lea rsi, [r12 + rcx * 2]
+    lea rdx, [r13 + r15 * 2]
+    mov ecx, r14d
+    sub ecx, [rbx + RS_FSIN]
+    call rax
+    pop rax
+    pop rax
+.tail:
+    mov eax, r14d
+    sub eax, [rbx + RS_IDELAY]
+    lea rsi, [r13 + rax * 2]
+    lea rdi, [rbx + RS_DELAY]
+    mov ecx, [rbx + RS_IDELAY]
+    rep movsw
+    xor eax, eax
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; =============================================================================
+;  Rumore di comfort (CNG.c) e occultamento delle perdite (PLC.c)
+; =============================================================================
+CNG         equ silk_decoder_state_sCNG
+CNG_EXC     equ CNG + silk_CNG_struct_CNG_exc_buf_Q14
+CNG_NLSF    equ CNG + silk_CNG_struct_CNG_smth_NLSF_Q15
+CNG_SYNTH   equ CNG + silk_CNG_struct_CNG_synth_state
+CNG_GAIN    equ CNG + silk_CNG_struct_CNG_smth_Gain_Q16
+CNG_SEED    equ CNG + silk_CNG_struct_rand_seed
+CNG_FS      equ CNG + silk_CNG_struct_fs_kHz
+PLC         equ silk_decoder_state_sPLC
+PLC_PITCH   equ PLC + silk_PLC_struct_pitchL_Q8
+PLC_LTP     equ PLC + silk_PLC_struct_LTPCoef_Q14
+PLC_LPC     equ PLC + silk_PLC_struct_prevLPC_Q12
+PLC_LAST    equ PLC + silk_PLC_struct_last_frame_lost
+PLC_SEED    equ PLC + silk_PLC_struct_rand_seed
+PLC_RSCALE  equ PLC + silk_PLC_struct_randScale_Q14
+PLC_CENERGY equ PLC + silk_PLC_struct_conc_energy
+PLC_CSHIFT  equ PLC + silk_PLC_struct_conc_energy_shift
+PLC_LTPSC   equ PLC + silk_PLC_struct_prevLTP_scale_Q14
+PLC_GAIN    equ PLC + silk_PLC_struct_prevGain_Q16
+PLC_FS      equ PLC + silk_PLC_struct_fs_kHz
+PLC_NBSUB   equ PLC + silk_PLC_struct_nb_subfr
+PLC_SUBLEN  equ PLC + silk_PLC_struct_subfr_length
+
+global silk_CNG_Reset, silk_CNG, silk_PLC_Reset, silk_PLC, silk_PLC_glue_frames
+
+; silk_CNG_Reset(psDec)
+silk_CNG_Reset:
+    mov ecx, [rdi + DS_ORDER]
+    lea r8d, [rcx + 1]
+    mov eax, 32767
+    cdq
+    idiv r8d                            ; passo
+    xor edx, edx                        ; accumulo
+    xor r8d, r8d
+.l:
+    cmp r8d, ecx
+    jge .d
+    add edx, eax
+    mov [rdi + CNG_NLSF + r8 * 2], dx
+    inc r8d
+    jmp .l
+.d:
+    mov dword [rdi + CNG_GAIN], 0
+    mov dword [rdi + CNG_SEED], 3176576
+    ret
+
+; silk_CNG(psDec, psDecCtrl, int16 frame[], length)
+silk_CNG:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 1400                       ; A_Q12[16] @0, CNG_sig_Q10[336] @32
+    mov r12, rdi
+    mov r13, rsi
+    mov r14, rdx
+    mov r15d, ecx
+    mov eax, [r12 + DS_FSKHZ]
+    cmp eax, [r12 + CNG_FS]
+    je .a
+    call silk_CNG_Reset
+    mov eax, [r12 + DS_FSKHZ]
+    mov [r12 + CNG_FS], eax
+.a:
+    cmp dword [r12 + DS_LOSS], 0
+    jne .loss
+    cmp dword [r12 + DS_PREVSIG], 0
+    jne .loss
+    xor ecx, ecx                        ; NLSF lisciati
+.n:
+    cmp ecx, [r12 + DS_ORDER]
+    jge .nd
+    movsx eax, word [r12 + DS_PREVNLSF + rcx * 2]
+    movsx edx, word [r12 + CNG_NLSF + rcx * 2]
+    sub eax, edx
+    movsxd rax, eax
+    imul rax, rax, 16348
+    sar rax, 16
+    add [r12 + CNG_NLSF + rcx * 2], ax
+    inc ecx
+    jmp .n
+.nd:
+    xor eax, eax                        ; max_Gain
+    xor ebx, ebx                        ; subfr
+    xor ecx, ecx
+.g:
+    cmp ecx, [r12 + DS_NBSUBFR]
+    jge .gd
+    mov edx, [r13 + DC_GAINS + rcx * 4]
+    cmp edx, eax
+    jle .g1
+    mov eax, edx
+    mov ebx, ecx
+.g1:
+    inc ecx
+    jmp .g
+.gd:
+    mov ecx, [r12 + DS_NBSUBFR]         ; memmove in avanti (dal fondo)
+    dec ecx
+    imul ecx, [r12 + DS_SUBFR]
+    mov edx, [r12 + DS_SUBFR]
+.mv:
+    test ecx, ecx
+    jz .mvd
+    dec ecx
+    lea r8d, [rcx + rdx]
+    mov eax, [r12 + CNG_EXC + rcx * 4]
+    mov [r12 + CNG_EXC + r8 * 4], eax
+    jmp .mv
+.mvd:
+    mov eax, ebx
+    imul eax, edx
+    xor ecx, ecx
+.cp:
+    cmp ecx, edx
+    jge .cpd
+    lea r8d, [rax + rcx]
+    mov r8d, [r12 + DS_EXC + r8 * 4]
+    mov [r12 + CNG_EXC + rcx * 4], r8d
+    inc ecx
+    jmp .cp
+.cpd:
+    xor ecx, ecx
+.gs:
+    cmp ecx, [r12 + DS_NBSUBFR]
+    jge .loss
+    mov eax, [r13 + DC_GAINS + rcx * 4]
+    sub eax, [r12 + CNG_GAIN]
+    movsxd rax, eax
+    imul rax, rax, 4634
+    sar rax, 16
+    add [r12 + CNG_GAIN], eax
+    inc ecx
+    jmp .gs
+.loss:
+    cmp dword [r12 + DS_LOSS], 0
+    je .noloss
+    ; eccitazione casuale (CNG_exc)
+    mov ecx, 255
+.m:
+    cmp ecx, r15d
+    jle .md
+    sar ecx, 1
+    jmp .m
+.md:
+    mov r8d, [r12 + CNG_SEED]
+    mov eax, [r12 + CNG_GAIN]
+    sar eax, 4
+    mov ebp, eax                        ; Gain >> 4
+    xor ebx, ebx
+.ex:
+    cmp ebx, r15d
+    jge .exd
+    imul r8d, r8d, 196314165
+    add r8d, 907633515
+    mov eax, r8d
+    sar eax, 24
+    and eax, ecx
+    push rcx
+    push r8
+    mov eax, [r12 + CNG_EXC + rax * 4]
+    mov ecx, ebp
+    call smulww
+    pop r8
+    pop rcx
+    SAT16R eax
+    movsx eax, ax
+    mov [rsp + 32 + 64 + rbx * 4], eax
+    inc ebx
+    jmp .ex
+.exd:
+    mov [r12 + CNG_SEED], r8d
+    lea rdi, [rsp]
+    lea rsi, [r12 + CNG_NLSF]
+    mov edx, [r12 + DS_ORDER]
+    call silk_NLSF2A
+    xor ecx, ecx
+.st:
+    mov eax, [r12 + CNG_SYNTH + rcx * 4]
+    mov [rsp + 32 + rcx * 4], eax
+    inc ecx
+    cmp ecx, 16
+    jl .st
+    xor ebx, ebx
+.f:
+    cmp ebx, r15d
+    jge .fd
+    mov r9d, [r12 + DS_ORDER]
+    mov r10d, r9d
+    sar r10d, 1                         ; sum_Q6
+    lea r8, [rsp + 32 + 60]
+    lea r8, [r8 + rbx * 4]              ; &sig[16 + i - 1]
+    xor ecx, ecx
+.fj:
+    cmp ecx, r9d
+    jge .fjd
+    mov rax, rcx
+    shl rax, 2
+    mov r11, r8
+    sub r11, rax
+    movsxd rax, dword [r11]
+    movsx rdx, word [rsp + rcx * 2]
+    imul rax, rdx
+    sar rax, 16
+    add r10d, eax
+    inc ecx
+    jmp .fj
+.fjd:
+    mov eax, r10d
+    shl eax, 4
+    add [rsp + 32 + 64 + rbx * 4], eax
+    mov eax, r10d
+    sar eax, 5
+    inc eax
+    sar eax, 1                          ; RSHIFT_ROUND(sum, 6)
+    movsx edx, word [r14 + rbx * 2]
+    add eax, edx
+    SAT16R eax
+    mov [r14 + rbx * 2], ax
+    inc ebx
+    jmp .f
+.fd:
+    xor ecx, ecx
+.sb:
+    lea eax, [r15 + rcx]
+    mov eax, [rsp + 32 + rax * 4]
+    mov [r12 + CNG_SYNTH + rcx * 4], eax
+    inc ecx
+    cmp ecx, 16
+    jl .sb
+    jmp .r
+.noloss:
+    xor ecx, ecx
+.z:
+    cmp ecx, [r12 + DS_ORDER]
+    jge .r
+    mov dword [r12 + CNG_SYNTH + rcx * 4], 0
+    inc ecx
+    jmp .z
+.r:
+    add rsp, 1400
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; silk_PLC_Reset(psDec)
+silk_PLC_Reset:
+    mov eax, [rdi + DS_FLEN]
+    shl eax, 7
+    mov [rdi + PLC_PITCH], eax
+    mov dword [rdi + PLC_GAIN], 65536
+    mov dword [rdi + PLC_GAIN + 4], 65536
+    mov dword [rdi + PLC_SUBLEN], 20
+    mov dword [rdi + PLC_NBSUB], 2
+    ret
+
+; silk_PLC(psDec, psDecCtrl, int16 frame[], lost)
+silk_PLC:
+    push rbx
+    push r12
+    push r13
+    push r14
+    sub rsp, 8
+    mov r12, rdi
+    mov r13, rsi
+    mov r14, rdx
+    mov ebx, ecx
+    mov eax, [r12 + DS_FSKHZ]
+    cmp eax, [r12 + PLC_FS]
+    je .a
+    call silk_PLC_Reset
+    mov eax, [r12 + DS_FSKHZ]
+    mov [r12 + PLC_FS], eax
+.a:
+    mov rdi, r12
+    mov rsi, r13
+    test ebx, ebx
+    jz .upd
+    mov rdx, r14
+    call plc_conceal
+    inc dword [r12 + DS_LOSS]
+    jmp .r
+.upd:
+    call plc_update
+.r:
+    add rsp, 8
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; plc_update: rdi = psDec, rsi = psDecCtrl
+plc_update:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rdi
+    mov r13, rsi
+    movsx eax, byte [r12 + I_TYPE]
+    mov [r12 + DS_PREVSIG], eax
+    xor ebp, ebp                        ; LTP_Gain_Q14
+    cmp eax, 2
+    jne .uv
+    mov r14d, [r12 + DS_NBSUBFR]
+    lea eax, [r14 - 1]
+    mov r15d, [r13 + DC_PITCHL + rax * 4]   ; pitchL[nb_subfr - 1]
+    xor ebx, ebx                        ; j
+.j:
+    mov eax, ebx
+    imul eax, [r12 + DS_SUBFR]
+    cmp eax, r15d
+    jge .jd
+    cmp ebx, r14d
+    je .jd
+    mov eax, r14d
+    dec eax
+    sub eax, ebx                        ; nb_subfr - 1 - j
+    imul ecx, eax, 5
+    xor edx, edx                        ; temp
+    xor r8d, r8d
+.ji:
+    lea r9d, [rcx + r8]
+    movsx r9d, word [r13 + DC_LTP + r9 * 2]
+    add edx, r9d
+    inc r8d
+    cmp r8d, 5
+    jl .ji
+    cmp edx, ebp
+    jle .jn
+    mov ebp, edx
+    xor r8d, r8d
+.jc:
+    lea r9d, [rcx + r8]
+    mov r9w, [r13 + DC_LTP + r9 * 2]
+    mov [r12 + PLC_LTP + r8 * 2], r9w
+    inc r8d
+    cmp r8d, 5
+    jl .jc
+    mov ecx, [r13 + DC_PITCHL + rax * 4]
+    shl ecx, 8
+    mov [r12 + PLC_PITCH], ecx
+.jn:
+    inc ebx
+    jmp .j
+.jd:
+    mov dword [r12 + PLC_LTP], 0
+    mov dword [r12 + PLC_LTP + 4], 0
+    mov word [r12 + PLC_LTP + 8], 0
+    mov [r12 + PLC_LTP + 4], bp
+    cmp ebp, 11469
+    jge .hi
+    mov eax, 11469 << 10
+    mov ecx, ebp
+    cmp ecx, 1
+    jge .lo1
+    mov ecx, 1
+.lo1:
+    cdq
+    idiv ecx                            ; scale_Q10
+    mov r8d, 10
+    jmp .sc
+.hi:
+    cmp ebp, 15565
+    jle .common
+    mov eax, 15565 << 14
+    cdq
+    idiv ebp
+    mov r8d, 14
+.sc:
+    movsx eax, ax                       ; SMULBB: entrambi a 16 bit
+    xor edx, edx
+.sc1:
+    movsx r9d, word [r12 + PLC_LTP + rdx * 2]
+    imul r9d, eax
+    mov ecx, r8d
+    sar r9d, cl
+    mov [r12 + PLC_LTP + rdx * 2], r9w
+    inc edx
+    cmp edx, 5
+    jl .sc1
+    jmp .common
+.uv:
+    mov eax, [r12 + DS_FSKHZ]
+    imul eax, eax, 18
+    shl eax, 8
+    mov [r12 + PLC_PITCH], eax
+    mov dword [r12 + PLC_LTP], 0
+    mov dword [r12 + PLC_LTP + 4], 0
+    mov word [r12 + PLC_LTP + 8], 0
+.common:
+    xor ecx, ecx
+.cl:
+    cmp ecx, [r12 + DS_ORDER]
+    jge .cld
+    mov ax, [r13 + DC_PRED + 32 + rcx * 2]
+    mov [r12 + PLC_LPC + rcx * 2], ax
+    inc ecx
+    jmp .cl
+.cld:
+    mov eax, [r13 + DC_LTPSCALE]
+    mov [r12 + PLC_LTPSC], ax
+    mov eax, [r12 + DS_NBSUBFR]
+    mov rcx, [r13 + DC_GAINS + rax * 4 - 8]
+    mov [r12 + PLC_GAIN], rcx
+    mov eax, [r12 + DS_SUBFR]
+    mov [r12 + PLC_SUBLEN], eax
+    mov eax, [r12 + DS_NBSUBFR]
+    mov [r12 + PLC_NBSUB], eax
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+section .rodata
+harm_att:   dw 32440, 31130
+rand_att_v: dw 31130, 26214
+rand_att_uv: dw 32440, 29491
+section .text
+
+; plc_conceal: rdi = psDec, rsi = psDecCtrl, rdx = frame
+%define P_DEC       [rbp - 48]
+%define P_CTRL      [rbp - 56]
+%define P_FRAME     [rbp - 64]
+%define P_GAIN0     [rbp - 68]
+%define P_GAIN1     [rbp - 72]
+%define P_E1        [rbp - 76]
+%define P_S1        [rbp - 80]
+%define P_E2        [rbp - 84]
+%define P_S2        [rbp - 88]
+%define P_RAND      [rbp - 96]
+%define P_RSCALE    [rbp - 100]
+%define P_HARM      [rbp - 104]
+%define P_RGAIN     [rbp - 108]
+%define P_SEED      [rbp - 112]
+%define P_LAG       [rbp - 116]
+%define P_BUFIDX    [rbp - 120]
+%define P_INVG      [rbp - 124]
+%define P_K         [rbp - 128]
+PC_EXC      equ 512                     ; exc_buf[160] int16 (320 byte) da rbp-512
+PC_A        equ 560                     ; A_Q12[16]
+PC_SLTP     equ 1216                    ; sLTP[320] int16
+PC_SLTPQ    equ 3776                    ; sLTP_Q14[640]
+plc_conceal:
+    push rbp
+    mov rbp, rsp
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 3736
+    mov P_DEC, rdi
+    mov P_CTRL, rsi
+    mov P_FRAME, rdx
+    mov r12, rdi
+    mov eax, [r12 + PLC_GAIN]
+    sar eax, 6
+    mov P_GAIN0, eax
+    mov eax, [r12 + PLC_GAIN + 4]
+    sar eax, 6
+    mov P_GAIN1, eax
+    cmp dword [r12 + DS_FIRST], 0
+    je .f
+    lea rdi, [r12 + PLC_LPC]
+    xor eax, eax
+    mov ecx, 32
+    rep stosb
+.f:
+    ; eccitazione delle ultime due sottotrame, scalata
+    xor r13d, r13d                      ; k
+    lea r14, [rbp - PC_EXC]
+.e:
+    xor ebx, ebx
+.e1:
+    cmp ebx, [r12 + PLC_SUBLEN]
+    jge .e2
+    mov eax, [r12 + PLC_NBSUB]
+    add eax, r13d
+    sub eax, 2
+    imul eax, [r12 + PLC_SUBLEN]
+    add eax, ebx
+    mov eax, [r12 + DS_EXC + rax * 4]
+    mov ecx, P_GAIN0
+    test r13d, r13d
+    jz .e1a
+    mov ecx, P_GAIN1
+.e1a:
+    call smulww
+    sar eax, 8
+    SAT16R eax
+    mov [r14 + rbx * 2], ax
+    inc ebx
+    jmp .e1
+.e2:
+    mov eax, [r12 + PLC_SUBLEN]
+    lea r14, [r14 + rax * 2]
+    inc r13d
+    cmp r13d, 2
+    jl .e
+    lea rdi, P_E1
+    lea rsi, P_S1
+    lea rdx, [rbp - PC_EXC]
+    mov ecx, [r12 + PLC_SUBLEN]
+    call silk_sum_sqr_shift
+    lea rdi, P_E2
+    lea rsi, P_S2
+    mov eax, [r12 + PLC_SUBLEN]
+    lea rdx, [rbp - PC_EXC]
+    lea rdx, [rdx + rax * 2]
+    mov ecx, eax
+    call silk_sum_sqr_shift
+    mov eax, P_E1
+    mov ecx, P_S2
+    sar eax, cl
+    mov edx, P_E2
+    mov ecx, P_S1
+    sar edx, cl
+    mov ecx, [r12 + PLC_NBSUB]
+    cmp eax, edx
+    jge .r1
+    dec ecx
+.r1:
+    imul ecx, [r12 + PLC_SUBLEN]
+    sub ecx, 128
+    jns .r2
+    xor ecx, ecx
+.r2:
+    lea rax, [r12 + DS_EXC + rcx * 4]
+    mov P_RAND, rax
+    movsx eax, word [r12 + PLC_RSCALE]
+    mov P_RSCALE, eax
+    mov ecx, [r12 + DS_LOSS]
+    cmp ecx, 1
+    jle .r3
+    mov ecx, 1
+.r3:
+    lea rax, [harm_att]
+    movsx eax, word [rax + rcx * 2]
+    mov P_HARM, eax
+    lea rax, [rand_att_uv]
+    cmp dword [r12 + DS_PREVSIG], 2
+    jne .r4
+    lea rax, [rand_att_v]
+.r4:
+    movsx eax, word [rax + rcx * 2]
+    mov P_RGAIN, eax
+    lea rdi, [r12 + PLC_LPC]
+    mov esi, [r12 + DS_ORDER]
+    mov edx, 64881
+    call silk_bwexpander
+    xor ecx, ecx
+.ca:
+    cmp ecx, [r12 + DS_ORDER]
+    jge .cad
+    mov ax, [r12 + PLC_LPC + rcx * 2]
+    mov [rbp - PC_A + rcx * 2], ax
+    inc ecx
+    jmp .ca
+.cad:
+    cmp dword [r12 + DS_LOSS], 0
+    jne .seed
+    mov eax, 1 << 14
+    cmp dword [r12 + DS_PREVSIG], 2
+    jne .uvs
+    xor ecx, ecx
+.vs:
+    movsx edx, word [r12 + PLC_LTP + rcx * 2]
+    sub eax, edx
+    movsx eax, ax
+    inc ecx
+    cmp ecx, 5
+    jl .vs
+    cmp eax, 3277
+    jge .vs1
+    mov eax, 3277
+.vs1:
+    movsx edx, word [r12 + PLC_LTPSC]
+    imul eax, edx
+    sar eax, 14
+    movsx eax, ax
+    mov P_RSCALE, eax
+    jmp .seed
+.uvs:
+    mov P_RSCALE, eax
+    lea rdi, [r12 + PLC_LPC]
+    mov esi, [r12 + DS_ORDER]
+    call silk_LPC_inverse_pred_gain
+    cmp eax, 1 << 27
+    jle .u1
+    mov eax, 1 << 27
+.u1:
+    cmp eax, 1 << 22
+    jge .u2
+    mov eax, 1 << 22
+.u2:
+    shl eax, 3
+    movsxd rax, eax
+    movsx rcx, word P_RGAIN
+    imul rax, rcx
+    sar rax, 16
+    sar eax, 14
+    mov P_RGAIN, eax
+.seed:
+    mov eax, [r12 + PLC_SEED]
+    mov P_SEED, eax
+    mov eax, [r12 + PLC_PITCH]
+    sar eax, 7
+    inc eax
+    sar eax, 1
+    mov P_LAG, eax
+    mov ecx, [r12 + DS_LTPMEM]
+    mov P_BUFIDX, ecx
+    sub ecx, eax
+    sub ecx, [r12 + DS_ORDER]
+    sub ecx, 2                          ; idx
+    mov ebx, ecx
+    lea rdi, [rbp - PC_SLTP]
+    lea rdi, [rdi + rcx * 2]
+    lea rsi, [r12 + DS_OUTBUF + rcx * 2]
+    lea rdx, [rbp - PC_A]
+    mov ecx, [r12 + DS_LTPMEM]
+    sub ecx, ebx
+    mov r8d, [r12 + DS_ORDER]
+    call silk_LPC_analysis_filter
+    mov edi, [r12 + PLC_GAIN + 4]
+    mov esi, 46
+    call inverse32_varQ
+    cmp eax, 0x3FFFFFFF
+    jle .ig
+    mov eax, 0x3FFFFFFF
+.ig:
+    mov P_INVG, eax
+    movsxd r8, eax
+    add ebx, [r12 + DS_ORDER]
+.ig1:
+    cmp ebx, [r12 + DS_LTPMEM]
+    jge .ig2
+    movsx rax, word [rbp - PC_SLTP + rbx * 2]
+    imul rax, r8
+    sar rax, 16
+    mov [rbp - PC_SLTPQ + rbx * 4], eax
+    inc ebx
+    jmp .ig1
+.ig2:
+    mov dword P_K, 0
+.k:
+    mov eax, P_K
+    cmp eax, [r12 + DS_NBSUBFR]
+    jge .kd
+    mov eax, P_BUFIDX
+    sub eax, P_LAG
+    add eax, 2
+    lea r14, [rbp - PC_SLTPQ]
+    lea r14, [r14 + rax * 4]            ; pred_lag_ptr
+    mov r15, P_RAND
+    xor ebx, ebx
+.ki:
+    cmp ebx, [r12 + DS_SUBFR]
+    jge .kid
+    mov r10d, 2
+%assign t 0
+%rep 5
+    movsxd rax, dword [r14 - 4 * t]
+    movsx rdx, word [r12 + PLC_LTP + 2 * t]
+    imul rax, rdx
+    sar rax, 16
+    add r10d, eax
+%assign t t + 1
+%endrep
+    add r14, 4
+    mov eax, P_SEED
+    imul eax, eax, 196314165
+    add eax, 907633515
+    mov P_SEED, eax
+    sar eax, 25
+    and eax, 127
+    movsxd rax, dword [r15 + rax * 4]
+    movsx rdx, word P_RSCALE
+    imul rax, rdx
+    sar rax, 16
+    add r10d, eax
+    shl r10d, 2
+    mov eax, P_BUFIDX
+    mov [rbp - PC_SLTPQ + rax * 4], r10d
+    inc dword P_BUFIDX
+    inc ebx
+    jmp .ki
+.kid:
+    movsx edx, word P_HARM
+    xor ecx, ecx
+.kb:
+    movsx eax, word [r12 + PLC_LTP + rcx * 2]
+    imul eax, edx
+    sar eax, 15
+    mov [r12 + PLC_LTP + rcx * 2], ax
+    inc ecx
+    cmp ecx, 5
+    jl .kb
+    movsx eax, word P_RSCALE
+    movsx edx, word P_RGAIN
+    imul eax, edx
+    sar eax, 15
+    movsx eax, ax
+    mov P_RSCALE, eax
+    mov eax, [r12 + PLC_PITCH]
+    movsxd rcx, eax
+    imul rcx, rcx, 655
+    sar rcx, 16
+    add eax, ecx
+    mov ecx, [r12 + DS_FSKHZ]
+    imul ecx, ecx, 18
+    shl ecx, 8
+    cmp eax, ecx
+    jle .kp
+    mov eax, ecx
+.kp:
+    mov [r12 + PLC_PITCH], eax
+    sar eax, 7
+    inc eax
+    sar eax, 1
+    mov P_LAG, eax
+    inc dword P_K
+    jmp .k
+.kd:
+    ; sintesi LPC
+    mov eax, [r12 + DS_LTPMEM]
+    sub eax, 16
+    lea r14, [rbp - PC_SLTPQ]
+    lea r14, [r14 + rax * 4]            ; sLPC_Q14_ptr
+    xor ecx, ecx
+.lc:
+    mov eax, [r12 + DS_SLPC + rcx * 4]
+    mov [r14 + rcx * 4], eax
+    inc ecx
+    cmp ecx, 16
+    jl .lc
+    mov r13, P_FRAME
+    xor ebx, ebx
+.li:
+    cmp ebx, [r12 + DS_FLEN]
+    jge .lid
+    mov r10d, [r12 + DS_ORDER]
+    sar r10d, 1
+    lea r8, [r14 + 60]
+    lea r8, [r8 + rbx * 4]
+    xor ecx, ecx
+.lj:
+    cmp ecx, [r12 + DS_ORDER]
+    jge .ljd
+    mov rax, rcx
+    shl rax, 2
+    mov r11, r8
+    sub r11, rax
+    movsxd rax, dword [r11]
+    movsx rdx, word [rbp - PC_A + rcx * 2]
+    imul rax, rdx
+    sar rax, 16
+    add r10d, eax
+    inc ecx
+    jmp .lj
+.ljd:
+    shl r10d, 4
+    add r10d, [r14 + 64 + rbx * 4]
+    mov [r14 + 64 + rbx * 4], r10d
+    mov eax, r10d
+    mov ecx, P_GAIN1
+    call smulww
+    sar eax, 7
+    inc eax
+    sar eax, 1
+    SAT16R eax
+    mov [r13 + rbx * 2], ax
+    inc ebx
+    jmp .li
+.lid:
+    mov eax, [r12 + DS_FLEN]
+    xor ecx, ecx
+.ls:
+    lea edx, [rax + rcx]
+    mov edx, [r14 + rdx * 4]
+    mov [r12 + DS_SLPC + rcx * 4], edx
+    inc ecx
+    cmp ecx, 16
+    jl .ls
+    mov eax, P_SEED
+    mov [r12 + PLC_SEED], eax
+    mov eax, P_RSCALE
+    mov [r12 + PLC_RSCALE], ax
+    mov rdx, P_CTRL
+    mov eax, P_LAG
+    mov [rdx + DC_PITCHL], eax
+    mov [rdx + DC_PITCHL + 4], eax
+    mov [rdx + DC_PITCHL + 8], eax
+    mov [rdx + DC_PITCHL + 12], eax
+    add rsp, 3736
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    pop rbp
+    ret
+
+; silk_PLC_glue_frames(psDec, int16 frame[], length)
+silk_PLC_glue_frames:
+    push rbx
+    push r12
+    push r13
+    push r14
+    sub rsp, 24
+    mov r12, rdi
+    mov r13, rsi
+    mov r14d, edx
+    cmp dword [r12 + DS_LOSS], 0
+    je .nl
+    lea rdi, [r12 + PLC_CENERGY]
+    lea rsi, [r12 + PLC_CSHIFT]
+    mov rdx, r13
+    mov ecx, r14d
+    call silk_sum_sqr_shift
+    mov dword [r12 + PLC_LAST], 1
+    jmp .r
+.nl:
+    cmp dword [r12 + PLC_LAST], 0
+    je .z
+    lea rdi, [rsp]                      ; energy
+    lea rsi, [rsp + 4]                  ; energy_shift
+    mov rdx, r13
+    mov ecx, r14d
+    call silk_sum_sqr_shift
+    mov eax, [rsp + 4]
+    mov edx, [r12 + PLC_CSHIFT]
+    cmp eax, edx
+    jle .g1
+    mov ecx, eax
+    sub ecx, edx
+    sar dword [r12 + PLC_CENERGY], cl
+    jmp .g2
+.g1:
+    jge .g2
+    mov ecx, edx
+    sub ecx, eax
+    sar dword [rsp], cl
+.g2:
+    mov eax, [rsp]
+    cmp eax, [r12 + PLC_CENERGY]
+    jle .z
+    mov edi, [r12 + PLC_CENERGY]
+    call clz32
+    lea ecx, [rax - 1]                  ; LZ
+    shl dword [r12 + PLC_CENERGY], cl
+    mov edx, 24
+    sub edx, ecx
+    jns .g3
+    xor edx, edx
+.g3:
+    mov ecx, edx
+    mov eax, [rsp]
+    sar eax, cl
+    cmp eax, 1
+    jge .g4
+    mov eax, 1
+.g4:
+    mov ecx, eax
+    mov eax, [r12 + PLC_CENERGY]
+    cdq
+    idiv ecx                            ; frac_Q24
+    mov edi, eax
+    call sqrt_approx
+    shl eax, 4                          ; gain_Q16
+    mov ebx, eax
+    mov eax, 65536
+    sub eax, ebx
+    cdq
+    idiv r14d
+    shl eax, 2                          ; slope_Q16
+    xor ecx, ecx
+.gl:
+    cmp ecx, r14d
+    jge .z
+    movsx rdx, word [r13 + rcx * 2]
+    movsxd r8, ebx
+    imul rdx, r8
+    sar rdx, 16
+    mov [r13 + rcx * 2], dx
+    add ebx, eax
+    cmp ebx, 65536
+    jg .z
+    inc ecx
+    jmp .gl
+.z:
+    mov dword [r12 + PLC_LAST], 0
+.r:
+    add rsp, 24
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
