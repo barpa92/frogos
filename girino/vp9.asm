@@ -6956,3 +6956,197 @@ vp9_decode_chunk:
     add rsp, 8
 .s1:
     ret
+
+; =============================================================================
+;  Prove: girino --vp8 FILE con un IVF "VP90" o un WebM V_VP9
+; =============================================================================
+section .bss
+vp_out:     resq 1                      ; memoria per un fotogramma in I420
+vp_outsz:   resq 1
+section .text
+
+; vp9_dump: scrive V.bufs[V.shown] in I420 (parte visibile) sull'uscita standard
+global vp9_dump
+vp9_dump:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov eax, [V + V_SHOWN]
+    test eax, eax
+    js .r
+    imul eax, eax, BF_SIZE
+    lea rbx, [V + V_BUFS + rax]
+    mov r12d, [rbx + BF_W]
+    mov r13d, [rbx + BF_H]
+    mov eax, r12d
+    imul eax, r13d
+    lea rax, [rax * 2 + rax]            ; abbondante: 3 * w * h
+    cmp rax, [vp_outsz]
+    jbe .have
+    push rax
+    mov rdi, [vp_out]
+    mov rsi, [vp_outsz]
+    call vp_munmap
+    pop rsi
+    mov [vp_outsz], rsi
+    call vp_mmap
+    mov [vp_out], rax
+    test rax, rax
+    jz .r
+.have:
+    mov rdi, [vp_out]
+    mov rsi, [rbx + BF_P]
+    movsxd r8, dword [rbx + BF_STRIDE]
+    mov ecx, r12d
+    mov edx, r13d
+    call .plane
+    lea r14d, [r12 + 1]
+    shr r14d, 1
+    lea r15d, [r13 + 1]
+    shr r15d, 1
+    mov rsi, [rbx + BF_P + 8]
+    movsxd r8, dword [rbx + BF_CSTRIDE]
+    mov ecx, r14d
+    mov edx, r15d
+    call .plane
+    mov rsi, [rbx + BF_P + 16]
+    movsxd r8, dword [rbx + BF_CSTRIDE]
+    mov ecx, r14d
+    mov edx, r15d
+    call .plane
+    mov rsi, [vp_out]
+    mov rdx, rdi
+    sub rdx, rsi
+.w:
+    test rdx, rdx
+    jle .r
+    push rsi
+    push rdx
+    mov edi, 1
+    mov eax, 1
+    syscall
+    pop rdx
+    pop rsi
+    test rax, rax
+    jle .r
+    add rsi, rax
+    sub rdx, rax
+    jmp .w
+.r:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.plane:                                 ; rdi avanza, rsi = piano, ecx = larghezza, edx = righe, r8 = passo
+    test edx, edx
+    jz .pr
+    push rsi
+    push rcx
+    rep movsb
+    pop rcx
+    pop rsi
+    add rsi, r8
+    dec edx
+    jmp .plane
+.pr:
+    ret
+
+; vp9_ivf: rdi = file IVF, rsi = byte -> eax = 0 se tutto decodificato
+global vp9_ivf
+vp9_ivf:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    lea r13, [rdi + rsi]
+    call vp9_reset
+    movzx eax, word [r12 + 6]
+    add r12, rax
+.fr:
+    lea rax, [r12 + 12]
+    cmp rax, r13
+    ja .done
+    mov ebx, [r12]
+    add r12, 12
+    lea rax, [r12 + rbx]
+    cmp rax, r13
+    ja .done
+    mov rdi, r12
+    mov rsi, rbx
+    lea rdx, [vp9_dump]
+    call vp9_decode_chunk
+    test eax, eax
+    jnz .bad
+    add r12, rbx
+    jmp .fr
+.done:
+    xor eax, eax
+    jmp .r
+.bad:
+    mov eax, 1
+.r:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; =============================================================================
+;  Servizi per media.asm
+; =============================================================================
+; vp9_is_key: rdi = pacchetto, rsi = byte -> eax = 1 se inizia con un fotogramma chiave
+global vp9_is_key
+vp9_is_key:
+    xor eax, eax
+    test rsi, rsi
+    jz .r
+    movzx ecx, byte [rdi]
+    mov edx, ecx
+    and edx, 0xc0
+    cmp edx, 0x80                       ; frame_marker = 2
+    jne .r
+    mov edx, ecx
+    shr edx, 4
+    and edx, 3                          ; profilo = (alto << 1) | basso: bit 5 basso, bit 4 alto
+    cmp edx, 3
+    jne .p
+    shl ecx, 1                          ; profilo 3: un bit riservato in piu'
+.p:
+    test ecx, 0x08                      ; show_existing_frame
+    jnz .r
+    test ecx, 0x04                      ; frame_type: 0 = chiave
+    jnz .r
+    mov eax, 1
+.r:
+    ret
+
+; vp9_planes: rdi = 7 qword (y, u, v, passo y, passo uv, larghezza, altezza)
+;   del fotogramma mostrato -> eax = 1, o 0 se non ce n'e'
+global vp9_planes
+vp9_planes:
+    xor eax, eax
+    mov ecx, [V + V_SHOWN]
+    test ecx, ecx
+    js .r
+    imul ecx, ecx, BF_SIZE
+    lea rsi, [V + V_BUFS + rcx]
+    mov rax, [rsi + BF_P]
+    mov [rdi], rax
+    mov rax, [rsi + BF_P + 8]
+    mov [rdi + 8], rax
+    mov rax, [rsi + BF_P + 16]
+    mov [rdi + 16], rax
+    movsxd rax, dword [rsi + BF_STRIDE]
+    mov [rdi + 24], rax
+    movsxd rax, dword [rsi + BF_CSTRIDE]
+    mov [rdi + 32], rax
+    movsxd rax, dword [rsi + BF_W]
+    mov [rdi + 40], rax
+    movsxd rax, dword [rsi + BF_H]
+    mov [rdi + 48], rax
+    mov eax, 1
+.r:
+    ret

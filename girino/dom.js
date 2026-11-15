@@ -1002,7 +1002,7 @@ document.implementation = {
     }
     m.id = __mediaOpen(src, this);
     if (m.id < 0) {
-      m.err = { code: 4, message: 'Formato non supportato: Girino legge file WAV (PCM) e WebM (video VP8, audio Opus)' };
+      m.err = { code: 4, message: 'Formato non supportato: Girino legge file WAV (PCM) e WebM (video VP8/VP9, audio Opus)' };
       fire(this, 'error'); return;
     }
     m.dur = __mediaInfo(m.id, 3); m.ready = 4;
@@ -1069,12 +1069,15 @@ document.implementation = {
   P.canPlayType = function (t) {
     t = String(t);
     if (/^audio\/(x-)?(wav|wave)\b/i.test(t)) return 'probably';
-    if (/^(video|audio)\/webm\b/i.test(t)) {        // WebM: video VP8, audio Opus
-      var c = /codecs\s*=\s*"?([^"]*)"?/i.exec(t), l, i;
+    if (/^(video|audio)\/webm\b/i.test(t)) {        // WebM: video VP8/VP9 (profilo 0), audio Opus
+      var c = /codecs\s*=\s*"?([^";]*)"?/i.exec(t), l, i, v;
       if (!c) return 'maybe';
       l = c[1].split(',');
-      for (i = 0; i < l.length; i++)
-        if (!/^\s*(vp8(\.0)?|opus)\s*$/i.test(l[i]) || (/^audio/i.test(t) && /vp8/i.test(l[i]))) return '';
+      for (i = 0; i < l.length; i++) {
+        v = l[i].trim().toLowerCase();
+        if (v === 'opus') continue;
+        if (/^audio/i.test(t) || !/^(vp8(\.0)?|vp9(\.0)?|vp09\.00\.\d\d\.08(\.0[01](\..*)?)?)$/.test(v)) return '';
+      }
       return 'probably';
     }
     return '';
@@ -1148,15 +1151,29 @@ document.implementation = {
   TimeRanges.prototype.end = function (i) { if (!(i < this._a.length)) throw new RangeError('IndexSizeError'); return this._a[i][1]; };
   window.TimeRanges = TimeRanges;
   function supported(t) {
-    t = String(t);
-    var m = /^\s*(video|audio)\/webm\s*(;\s*codecs\s*=\s*"?([^"]*)"?)?\s*$/i.exec(t), l, i;
+    // "video/webm; codecs=\"vp09.00.21.08\"; width=1280; height=720; framerate=30" e simili
+    var parts = String(t).split(';'), m = /^\s*(video|audio)\/webm\s*$/i.exec(parts[0]), i, kv, codecs = null;
     if (!m) return false;
-    if (!m[3]) return true;
-    l = m[3].split(',');
+    var video = m[1].toLowerCase() === 'video';
+    for (i = 1; i < parts.length; i++) {
+      kv = /^\s*([a-z-]+)\s*=\s*"?([^"]*)"?\s*$/i.exec(parts[i]);
+      if (!kv) return false;
+      var k = kv[1].toLowerCase(), v = kv[2];
+      if (k === 'codecs') codecs = v;
+      else if (k === 'width' && +v > 1920) return false;
+      else if (k === 'height' && +v > 1080) return false;
+      else if (k === 'framerate' && +v > 60) return false;
+      else if (k === 'bitrate' && +v > 20000000) return false;
+      else if (k === 'eotf' && !/^bt709$/i.test(v)) return false;
+      else if (k === 'channels' && +v > 2) return false;
+      else if (k === 'features' || k === 'experimental' || k === 'decode-to-texture') return false;
+    }
+    if (codecs === null) return true;
+    var l = codecs.split(',');
     for (i = 0; i < l.length; i++) {
       var c = l[i].trim().toLowerCase();
       if (c === 'opus') continue;
-      if ((c === 'vp8' || c === 'vp8.0') && m[1].toLowerCase() === 'video') continue;
+      if (video && /^(vp8(\.0)?|vp9(\.0)?|vp09\.00\.\d\d\.08(\.0[01](\..*)?)?)$/.test(c)) continue;
       return false;
     }
     return true;

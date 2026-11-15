@@ -1,4 +1,4 @@
-dom: tipi true true false false
+dom: tipi true true true false true false false
 dom: url blob: closed
 dom: aperto open
 dom: scaricati true true

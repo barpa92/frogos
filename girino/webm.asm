@@ -16,11 +16,12 @@ bits 64
 default rel
 %include "g.inc"
 
-extern vp8_decode, vp8_dump, opus_decoder_init, opus_decode
+extern vp8_decode, vp8_dump, opus_decoder_init, opus_decode, vp9_reset, vp9_decode_chunk, vp9_dump
 
 section .bss
-global webm_w, webm_h, webm_dur, webm_na, webm_ach, webm_preskip
+global webm_w, webm_h, webm_dur, webm_na, webm_ach, webm_preskip, webm_vcodec
 w_state:
+webm_vcodec: resd 1             ; codifica della traccia video: 8 (VP8) o 9 (VP9)
 webm_na:    resd 1
 webm_ach:   resd 1
 webm_preskip: resd 1
@@ -142,6 +143,8 @@ w_commit:
     jne .a
     mov eax, [w_cnum]
     mov [w_vtrack], eax
+    mov eax, [w_cvp8]
+    mov [webm_vcodec], eax
     mov eax, [w_cw]
     mov [webm_w], eax
     mov eax, [w_ch]
@@ -189,6 +192,7 @@ webm_parse:
     mov [webm_w], eax
     mov [webm_h], eax
     mov [webm_dur], eax
+    mov [webm_vcodec], eax
     mov [w_vtrack], eax
     mov [w_atrack], eax
     mov [webm_na], eax
@@ -321,11 +325,16 @@ webm_parse:
     cmp rbx, 5
     jne .skip
     mov eax, [rsi]
-    cmp eax, [s_vp8]
+    cmp eax, [s_vp8]                ; "V_VP"
     jne .skip
-    cmp byte [rsi + 4], '8'
+    movzx eax, byte [rsi + 4]
+    sub eax, '0'
+    cmp eax, 8                      ; V_VP8 o V_VP9
+    je .n5c
+    cmp eax, 9
     jne .skip
-    mov dword [w_cvp8], 1
+.n5c:
+    mov [w_cvp8], eax               ; codifica: 8 o 9
     jmp .skip
 .n6:
     cmp ebp, 0xB0               ; PixelWidth
@@ -508,6 +517,10 @@ vp8_webm:
     mov rdx, r15
     xor ecx, ecx
     call webm_parse
+    cmp dword [webm_vcodec], 9
+    jne .v8
+    call vp9_reset
+.v8:
     xor ebx, ebx
 .l:
     cmp ebx, r14d
@@ -516,10 +529,19 @@ vp8_webm:
     shl rax, 4
     mov rdi, [r15 + rax]
     mov esi, [r15 + rax + 8]
+    cmp dword [webm_vcodec], 9
+    je .l9
     call vp8_decode
     test eax, eax
     jnz .bad
     call vp8_dump
+    inc ebx
+    jmp .l
+.l9:
+    lea rdx, [vp9_dump]
+    call vp9_decode_chunk
+    test eax, eax
+    jnz .bad
     inc ebx
     jmp .l
 .ok:
@@ -713,7 +735,11 @@ webm_stream_info:
     mov eax, [rdi + (w_vtrack - w_state)]
     ret
 .6: cmp esi, 6
-    jne .r
+    jne .7
     mov eax, [rdi + (w_atrack - w_state)]
+    ret
+.7: cmp esi, 7
+    jne .r
+    mov eax, [rdi + (webm_vcodec - w_state)]
 .r:
     ret

@@ -5,7 +5,10 @@
 var v = document.getElementById('v'), ev = [];
 ['loadstart', 'loadedmetadata', 'resize', 'loadeddata', 'canplay', 'durationchange'].forEach(function (t) { v.addEventListener(t, function () { if (ev.indexOf(t) < 0) ev.push(t); }); });
 console.log('dom: tipi', MediaSource.isTypeSupported('video/webm; codecs="vp8"'), MediaSource.isTypeSupported('audio/webm; codecs="opus"'),
-  MediaSource.isTypeSupported('video/webm; codecs="vp9"'), MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"'));
+  MediaSource.isTypeSupported('video/webm; codecs="vp9"'), MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"'),
+  MediaSource.isTypeSupported('video/webm; codecs="vp09.00.21.08"; width=1280; height=720; framerate=30'),
+  MediaSource.isTypeSupported('video/webm; codecs="vp09.00.51.08"; width=3840; height=2160'),
+  MediaSource.isTypeSupported('video/webm; codecs="vp09.02.10.10"'));
 var ms = new MediaSource(), u = URL.createObjectURL(ms);
 console.log('dom: url', u.slice(0, 5), ms.readyState);
 v.src = u;

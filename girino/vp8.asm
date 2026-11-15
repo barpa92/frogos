@@ -19,6 +19,7 @@ bits 64
 default rel
 %include "g.inc"
 %include "vp8tab.inc"
+extern vp9_ivf
 
 ; --- decodificatore booleano ---------------------------------------------------
 BD_PTR      equ 0
@@ -3601,6 +3602,8 @@ vp8_ivf:
     jb .bad
     cmp dword [r12], 'DKIF'
     jne .bad
+    cmp dword [r12 + 8], 'VP90'     ; VP9: altro decodificatore
+    je .vp9
     movzx eax, word [r12 + 6]
     add r12, rax
 .fr:
@@ -3632,6 +3635,13 @@ vp8_ivf:
     pop r12
     pop rbx
     ret
+.vp9:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    jmp vp9_ivf
 
 ; vp8_dump: il fotogramma in I420 (solo la parte visibile) sull'uscita standard
 vp8_dump:

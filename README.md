@@ -295,6 +295,20 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   videoWidth/videoHeight, `canPlayType('video/webm; codecs="vp8"')`. Un 480x270 a 25 fotogrammi al secondo
   usa il 10% della CPU con KVM. Prova senza finestra: `girino --vp8 FILE.webm` (o `.ivf`) scrive i
   fotogrammi in I420. I file oltre gli 8 MB della risposta HTTP si fermano li'.
+- **Video VP9** (`vp9.asm`, profilo 0: 8 bit, 4:2:0): decodificatore completo (intra e inter, compound,
+  fotogrammi nascosti e superframe, tile, segmentazione, lossless, filtro di blocco, adattamento delle
+  probabilita', riferimenti di dimensioni diverse), identico a ffmpeg bit per bit. Fatto in tre passi
+  (`tools/vp9/`): `vp9ref.c` trascrive alla lettera la specifica "VP9 Bitstream & Decoding Process
+  Specification v0.6"; `vp9c.c` e' il modello dell'assembly (stato in una struttura sola, decodificatore
+  booleano a finestra di 64 bit, scorciatoie esatte); `vp9.asm` lo traduce funzione per funzione,
+  verificata dentro il modello (`ibrido.sh`: l'assembly si collega prima del C e sostituisce le funzioni
+  gia' tradotte). Scostamenti e tabelle sono generati dal modello (`vp9inc.py`), le trasformate inverse
+  da `vp9gen.py` (esegue simbolicamente i passi della specifica: codice senza cicli), il filtro a 8 tap
+  della predizione usa SSE2. Sul PC: 133 fotogrammi al secondo a 640x360, 90 a 854x480; nella VM un
+  480x270 a 30 fotogrammi al secondo con audio Opus usa il 10% della CPU. Funziona da file (`<video>`,
+  traccia `V_VP9` del WebM) e con MSE (`isTypeSupported` accetta `vp9` e `vp09.00.LL.08`, con
+  width/height fino a 1920x1080). Prove: `girino --vp8 FILE` riconosce un IVF `VP90` o un WebM VP9;
+  `tests/vp9*.ivf` contro l'impronta dell'uscita di ffmpeg. Mancano i profili 1-3 (4:4:4, 10/12 bit).
 - **Media Source Extensions**: `MediaSource`, `SourceBuffer` (`appendBuffer`, `buffered`, `remove`, eventi
   `updatestart`/`update`/`updateend`), `MediaSource.isTypeSupported`, `URL.createObjectURL` per i
   MediaSource, collegati a `<video>`/`<audio>`. Ogni SourceBuffer e' un flusso WebM: i byte vanno in una

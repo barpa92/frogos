@@ -20,6 +20,7 @@ default rel
 
 extern fetch, url_resolve, cur_url, cs_of, unwrap, palloc, dom_dirty
 extern webm_stream_init, webm_stream_feed, webm_stream_info
+extern vp9_decode_chunk, vp9_is_key, vp9_planes, vp9_reset, webm_vcodec
 extern webm_parse, webm_w, webm_h, webm_dur, webm_na, webm_preskip, opus_state, opus_decoder_init, opus_decode, vp8_decode, vp8_w, vp8_h, vp8_y, vp8_u, vp8_v, vp8_ys, vp8_uvs, vp8_shown
 
 MEDIA_MAX   equ 16
@@ -50,6 +51,7 @@ M_APOS      equ 124             ; prossimo pacchetto audio da decodificare
 M_DISC      equ 128             ; campioni da scartare
 M_PEND      equ 132             ; campioni decodificati ancora da scrivere
 M_POFF      equ 136             ; da dove (campioni) in m_mpcm
+M_VCODEC    equ 140             ; video: 8 (VP8) o 9 (VP9)
 M_SIZE      equ 144
 
 SB_MAX      equ 8
@@ -71,6 +73,8 @@ sb_tab:     resb SB_MAX * SB_STRUCT
 sb_n:       resd 1
 m_mpcm:     resw 5760 * 2
 m_pcm:      resw 5760 * 2
+vs_planes:  resq 7              ; fotogramma da convertire: y, u, v, passi, larghezza, altezza
+vs_have9:   resd 1
 v_owner:    resq 1              ; elemento che ha lo stato del decodificatore VP8
 global media_redraw
 media_redraw: resb 1
@@ -298,6 +302,8 @@ nat_media_open:
     xor ecx, ecx
     call webm_parse
     mov [rbx + M_NF], eax
+    mov ecx, [webm_vcodec]
+    mov [rbx + M_VCODEC], ecx
     mov ecx, [webm_na]
     mov [rbx + M_ANF], ecx
     or eax, ecx
@@ -404,9 +410,19 @@ video_show:
     jz .kd
     mov eax, ebp
     shl eax, 4
+    cmp dword [rbx + M_VCODEC], 9
+    je .k9
     mov rax, [r12 + rax]
     test byte [rax], 1
     jz .kd
+    dec ebp
+    jmp .kl
+.k9:
+    mov rdi, [r12 + rax]
+    mov esi, [r12 + rax + 8]
+    call vp9_is_key
+    test eax, eax
+    jnz .kd
     dec ebp
     jmp .kl
 .kd:
@@ -418,6 +434,12 @@ video_show:
     mov r15d, ebp
 .go:
     mov [v_owner], rbx
+    cmp dword [rbx + M_VCODEC], 9
+    jne .go1
+    cmp r15d, ebp               ; VP9: si riparte da un fotogramma chiave
+    jne .go1
+    call vp9_reset
+.go1:
     xor ebp, ebp                ; mostrato almeno uno?
 .dl:
     cmp r15d, r14d
@@ -426,6 +448,8 @@ video_show:
     shl eax, 4
     mov rdi, [r12 + rax]
     mov esi, [r12 + rax + 8]
+    cmp dword [rbx + M_VCODEC], 9
+    je .d9
     call vp8_decode
     test eax, eax
     jnz .derr
@@ -433,11 +457,44 @@ video_show:
     or ebp, [vp8_shown]
     inc r15d
     jmp .dl
+.d9:
+    xor edx, edx
+    call vp9_decode_chunk
+    test eax, eax
+    jnz .derr
+    mov [rbx + M_CUR], r15d
+    lea rdi, [vs_planes]
+    call vp9_planes
+    mov [vs_have9], eax
+    or ebp, eax
+    inc r15d
+    jmp .dl
 .derr:
     mov qword [v_owner], 0      ; stato incerto: la prossima volta si riparte da un chiave
 .dd:
     test ebp, ebp
     jz .none
+    cmp dword [rbx + M_VCODEC], 9
+    je .y9
+    mov rax, [vp8_y]                ; piani di VP8
+    mov [vs_planes], rax
+    mov rax, [vp8_u]
+    mov [vs_planes + 8], rax
+    mov rax, [vp8_v]
+    mov [vs_planes + 16], rax
+    mov rax, [vp8_ys]
+    mov [vs_planes + 24], rax
+    mov rax, [vp8_uvs]
+    mov [vs_planes + 32], rax
+    mov eax, [vp8_w]
+    mov [vs_planes + 40], rax
+    mov eax, [vp8_h]
+    mov [vs_planes + 48], rax
+    jmp .y8
+.y9:
+    cmp dword [vs_have9], 0         ; l'ultimo pacchetto puo' non mostrare nulla
+    je .none
+.y8:
     call yuv2rgb
     mov byte [media_redraw], 1
     mov eax, 1
@@ -460,14 +517,14 @@ yuv2rgb:
     push r15
     push rbp
     mov r12d, [rbx + M_VW]
-    cmp r12d, [vp8_w]
+    cmp r12d, [vs_planes + 40]
     jbe .w
-    mov r12d, [vp8_w]
+    mov r12d, [vs_planes + 40]
 .w:
     mov r13d, [rbx + M_VH]
-    cmp r13d, [vp8_h]
+    cmp r13d, [vs_planes + 48]
     jbe .h
-    mov r13d, [vp8_h]
+    mov r13d, [vs_planes + 48]
 .h:
     xor r14d, r14d              ; riga
 .row:
@@ -478,15 +535,15 @@ yuv2rgb:
     mov rdi, [rbx + M_PIX]
     lea rdi, [rdi + rax * 4]
     mov eax, r14d
-    imul rax, [vp8_ys]
-    mov rsi, [vp8_y]
+    imul rax, [vs_planes + 24]
+    mov rsi, [vs_planes]
     add rsi, rax
     mov eax, r14d
     shr eax, 1
-    imul rax, [vp8_uvs]
-    mov r8, [vp8_u]
+    imul rax, [vs_planes + 32]
+    mov r8, [vs_planes + 8]
     add r8, rax
-    mov r9, [vp8_v]
+    mov r9, [vs_planes + 16]
     add r9, rax
     xor ecx, ecx
 .px:
@@ -1262,6 +1319,10 @@ mse_sync:
     xor esi, esi
     call webm_stream_info
     mov [rbx + M_NF], eax
+    mov rdi, r12
+    mov esi, 7
+    call webm_stream_info
+    mov [rbx + M_VCODEC], eax
     cmp qword [rbx + M_PIX], 0
     jne .r
     mov rdi, r12
