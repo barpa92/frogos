@@ -442,7 +442,7 @@ report_prefixed:
     lea rdi, [msgbuf]
     mov dword [rdi], ' ['
     add rdi, 2
-    mov ecx, 200
+    mov ecx, 370
 .cu:
     mov al, [rsi]
     test al, al
@@ -2292,6 +2292,19 @@ has_property:
     push r12
     mov rbx, rdi
     mov r12, rsi
+    mov eax, [rbx + O_CLASS]    ; elementi del DOM: anche le proprieta' calcolate (nodeType...)
+    cmp eax, C_ELEMENT
+    jb .l
+    cmp eax, C_ABUF
+    jae .l
+    mov rax, [hook_get]
+    test rax, rax
+    jz .l
+    mov rdi, rbx
+    mov rsi, r12
+    call rax
+    test rax, rax
+    jnz .yes
 .l:
     test rbx, rbx
     jz .no

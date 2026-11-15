@@ -1,5 +1,5 @@
 dom: inline eseguito
 dom: text eseguito
-dom: dopo append true true false
+dom: dopo append true true false true false
 dom: esterno eseguito
 dom: onload 1
