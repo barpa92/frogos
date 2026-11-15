@@ -17,7 +17,7 @@ TIMEOUT     equ 10000           ; ms senza dati
 CONN_MS     equ 10000           ; ms per stabilire la connessione
 
 section .bss
-global net_msg, final_url
+global net_msg, final_url, req_method, req_headers, req_body, req_blen, resp_status, resp_hdr, resp_hlen
 net_msg:    resq 1
 final_url:  resq 1
 http_url:   resb 2048
@@ -26,6 +26,13 @@ tmp_url2:   resb 2048
 host_buf:   resb 256
 path_buf:   resb 2048
 req_buf:    resb 4096
+req_method: resq 1              ; metodo (stringa C) o 0 = GET
+req_headers: resq 1             ; intestazioni in piu' ("Nome: valore\r\n"...) o 0
+req_body:   resq 1              ; corpo da mandare o 0
+req_blen:   resq 1
+resp_status: resd 2             ; dopo http_fetch: codice di stato
+resp_hdr:   resq 1              ; e intestazioni della risposta (dalla riga di stato alla riga vuota)
+resp_hlen:  resq 1
 dns_buf:    resb 512
 sockaddr:   resb 16
 dns_ip:     resd 1
@@ -55,7 +62,9 @@ r_mid:      db " HTTP/1.1", 13, 10, "Host: ", 0
 r_tail:     db 13, 10, "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0 Girino/0.1", 13, 10
             db "Accept: text/html,text/plain;q=0.9,*/*;q=0.5", 13, 10
             db "Accept-Encoding: gzip, deflate", 13, 10
-            db "Connection: close", 13, 10, 13, 10, 0
+            db "Connection: close", 13, 10, 0
+r_clen:     db "Content-Length: ", 0
+r_crlf:     db 13, 10, 0
 s_resolv:   db "/etc/resolv.conf", 0
 k_nameserver: db "nameserver", 0
 h_location: db "location:", 0
@@ -868,6 +877,9 @@ http_fetch:
     push r15
     mov qword [net_msg], 0
     mov qword [final_url], 0
+    mov dword [resp_status], 0
+    mov qword [resp_hdr], 0
+    mov qword [resp_hlen], 0
     mov rsi, rdi
     lea rdi, [http_url]
     call copy_cstr
@@ -1034,7 +1046,17 @@ http_fetch:
     ; richiesta
     lea rdi, [req_buf]
     mov rsi, r_get
+    mov rax, [req_method]
+    test rax, rax
+    jz .meth
+    mov rsi, rax
     call copy_cstr
+    mov byte [rdi], ' '
+    inc rdi
+    jmp .meth2
+.meth:
+    call copy_cstr
+.meth2:
     lea rsi, [path_buf]
     call copy_cstr
     mov rsi, r_mid
@@ -1055,25 +1077,44 @@ http_fetch:
 .nop:
     mov rsi, r_tail
     call copy_cstr
+    mov rsi, [req_headers]      ; intestazioni della pagina (fetch/XHR), se ci stanno
+    test rsi, rsi
+    jz .xh
+    push rdi
+    mov rdi, rsi
+    call cstr_len
+    pop rdi
+    lea rcx, [req_buf + 3900]
+    sub rcx, rdi
+    cmp rax, rcx
+    jae .xh
+    mov rsi, [req_headers]
+    call copy_cstr
+.xh:
+    cmp qword [req_body], 0
+    je .nob
+    mov rsi, r_clen
+    call copy_cstr
+    mov rax, [req_blen]
+    call .put_num
+    mov rsi, r_crlf
+    call copy_cstr
+.nob:
+    mov rsi, r_crlf
+    call copy_cstr
     lea rsi, [req_buf]
     mov rdx, rdi
     sub rdx, rsi
-    cmp dword [use_tls], 0
-    je .plainsend
-    mov rdi, rsi
-    mov rsi, rdx
-    call tls_send
-    test eax, eax
-    jns .sent
-    mov qword [net_msg], m_conn
-    jmp .closefail
-.plainsend:
-    mov edi, ebx
-    SYS 1
-    test rax, rax
-    jns .sent
-    mov qword [net_msg], m_conn
-    jmp .closefail
+    call .send
+    jc .closefail
+    mov rsi, [req_body]         ; il corpo
+    test rsi, rsi
+    jz .sent
+    mov rdx, [req_blen]
+    test rdx, rdx
+    jz .sent
+    call .send
+    jc .closefail
 .sent:
     mov edi, RMAX
     call palloc
@@ -1159,6 +1200,7 @@ http_fetch:
     sub ecx, '0'
     add eax, ecx
     mov ebp, eax                ; codice di stato
+    mov [resp_status], eax
     ; fine delle intestazioni
     mov rsi, r12
     lea rdx, [r12 + r13]
@@ -1172,6 +1214,10 @@ http_fetch:
     jmp .hdr
 .hdrend:
     lea r14, [rsi + 4]          ; corpo
+    mov [resp_hdr], r12
+    lea rax, [rsi + 2]
+    sub rax, r12
+    mov [resp_hlen], rax
     mov rdx, rsi                ; fine intestazioni
     mov rsi, r12
     ; reindirizzamento?
@@ -1195,6 +1241,11 @@ http_fetch:
     jz .body
     dec r15d
     jz .loop
+    cmp ebp, 307
+    jae .keep
+    mov qword [req_method], 0   ; 301/302/303: si continua con GET, senza corpo
+    mov qword [req_body], 0
+.keep:
     mov rdx, rax
     mov rcx, rcx
     lea rdi, [tmp_url2]
@@ -1271,6 +1322,39 @@ http_fetch:
     pop r12
     pop rbp
     pop rbx
+    ret
+; .send: rsi = dati, rdx = byte (ebx = socket) -> CF se non riesce
+.send:
+    cmp dword [use_tls], 0
+    je .sp
+    mov rdi, rsi
+    mov rsi, rdx
+    call tls_send
+    test eax, eax
+    js .serr
+    clc
+    ret
+.sp:
+    test rdx, rdx
+    jz .sok
+    push rsi
+    push rdx
+    mov edi, ebx
+    mov eax, 1
+    syscall
+    pop rdx
+    pop rsi
+    test rax, rax
+    jle .serr
+    add rsi, rax
+    sub rdx, rax
+    jmp .sp
+.sok:
+    clc
+    ret
+.serr:
+    mov qword [net_msg], m_conn
+    stc
     ret
 ; .prefix: rdi (stringa C) comincia con rsi (ecx byte)? -> eax
 .prefix:

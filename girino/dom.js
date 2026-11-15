@@ -498,67 +498,235 @@ var sessionStorage = __makeStorage();
 })();
 
 // ---- fetch / XMLHttpRequest (sincroni sotto: la rete blocca finche' la risposta e' arrivata) ----
-function Headers(init) { this._h = {}; if (init) { var k = Object.keys(init); for (var i = 0; i < k.length; i++) this._h[k[i].toLowerCase()] = String(init[k[i]]); } }
+if (typeof DOMException === 'undefined') {
+  var DOMException = function (message, name) {
+    this.message = message === undefined ? '' : String(message); this.name = name === undefined ? 'Error' : String(name);
+    var codes = { IndexSizeError: 1, HierarchyRequestError: 3, NotFoundError: 8, NotSupportedError: 9, InvalidStateError: 11,
+      SyntaxError: 12, InvalidAccessError: 15, SecurityError: 18, NetworkError: 19, AbortError: 20, TimeoutError: 23, DataCloneError: 25 };
+    this.code = codes[this.name] || 0;
+  };
+  DOMException.prototype = Object.create(Error.prototype);
+  DOMException.prototype.constructor = DOMException;
+  window.DOMException = DOMException;
+}
+function Headers(init) {
+  this._h = {};
+  if (!init) return;
+  var i, k;
+  if (init instanceof Headers) { for (k in init._h) this._h[k] = init._h[k]; }
+  else if (Array.isArray(init)) { for (i = 0; i < init.length; i++) this.append(init[i][0], init[i][1]); }
+  else if (typeof init[Symbol.iterator] === 'function' && typeof init !== 'string') { for (var e of init) this.append(e[0], e[1]); }
+  else { k = Object.keys(init); for (i = 0; i < k.length; i++) this.append(k[i], init[k[i]]); }
+}
 Headers.prototype.get = function (k) { var v = this._h[String(k).toLowerCase()]; return v === undefined ? null : v; };
-Headers.prototype.has = function (k) { return String(k).toLowerCase() in this._h; };
+Headers.prototype.has = function (k) { return Object.prototype.hasOwnProperty.call(this._h, String(k).toLowerCase()); };
 Headers.prototype.set = function (k, v) { this._h[String(k).toLowerCase()] = String(v); };
-Headers.prototype.forEach = function (f) { for (var k in this._h) f(this._h[k], k, this); };
-function Response(body, init) {
+Headers.prototype.append = function (k, v) { k = String(k).toLowerCase(); this._h[k] = this._h[k] === undefined ? String(v) : this._h[k] + ', ' + v; };
+Headers.prototype['delete'] = function (k) { delete this._h[String(k).toLowerCase()]; };
+Headers.prototype.forEach = function (f, t) { var k = Object.keys(this._h).sort(); for (var i = 0; i < k.length; i++) f.call(t, this._h[k[i]], k[i], this); };
+Headers.prototype.entries = function () { var self = this; return Object.keys(this._h).sort().map(function (k) { return [k, self._h[k]]; })[Symbol.iterator](); };
+Headers.prototype.keys = function () { return Object.keys(this._h).sort()[Symbol.iterator](); };
+Headers.prototype.values = function () { var self = this; return Object.keys(this._h).sort().map(function (k) { return self._h[k]; })[Symbol.iterator](); };
+Headers.prototype[Symbol.iterator] = Headers.prototype.entries;
+Headers.prototype.getSetCookie = function () { var v = this.get('set-cookie'); return v === null ? [] : [v]; };
+// intestazioni che decide il browser
+var __noHdr = { 'host': 1, 'connection': 1, 'content-length': 1, 'user-agent': 1, 'accept-encoding': 1, 'cookie': 1,
+  'transfer-encoding': 1, 'keep-alive': 1, 'te': 1, 'trailer': 1, 'upgrade': 1, 'origin': 1, 'referer': 1 };
+function __hdrText(h) {
+  var t = '', k;
+  for (k in h._h) if (!__noHdr[k] && k.indexOf('proxy-') !== 0 && k.indexOf('sec-') !== 0 && !/[\r\n]/.test(h._h[k])) t += k + ': ' + h._h[k] + '\r\n';
+  return t;
+}
+// testo delle intestazioni della risposta -> Headers, testo dello stato
+function __parseResp(txt) {
+  var h = new Headers(), lines = txt.split('\r\n'), st = '', i, c;
+  if (lines.length) { var m = /^HTTP\/[\d.]+ \d+ ?(.*)$/.exec(lines[0]); if (m) st = m[1]; }
+  for (i = 1; i < lines.length; i++) { c = lines[i].indexOf(':'); if (c > 0) h.append(lines[i].slice(0, c).trim(), lines[i].slice(c + 1).trim()); }
+  return { headers: h, statusText: st };
+}
+// corpo di una richiesta: stringa o ArrayBuffer (e intestazione Content-Type se manca)
+function __bodyOf(b, h) {
+  if (b === undefined || b === null) return null;
+  if (typeof b === 'string') { if (!h.has('content-type')) h.set('content-type', 'text/plain;charset=UTF-8'); return b; }
+  if (b instanceof ArrayBuffer) return b;
+  if (ArrayBuffer.isView(b)) return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
+  if (typeof URLSearchParams !== 'undefined' && b instanceof URLSearchParams) { if (!h.has('content-type')) h.set('content-type', 'application/x-www-form-urlencoded;charset=UTF-8'); return b.toString(); }
+  if (b && b.__parts) return b.__bytes();               // Blob
+  return String(b);
+}
+function __absUrl(u) { u = String(u); try { return new URL(u, location.href).href; } catch (e) { return u; } }
+function Request(input, init) {
   init = init || {};
-  this._b = body === undefined || body === null ? "" : String(body);
-  this.status = init.status === undefined ? 200 : init.status;
-  this.ok = this.status >= 200 && this.status < 300;
-  this.statusText = init.statusText || (this.ok ? "OK" : "");
-  this.headers = new Headers(init.headers);
-  this.url = init.url || "";
+  if (input instanceof Request) {
+    this.url = input.url; this.method = input.method; this.headers = new Headers(input.headers); this._body = input._body;
+    this.signal = input.signal;
+  } else { this.url = __absUrl(input); this.method = 'GET'; this.headers = new Headers(); this._body = null; this.signal = null; }
+  if (init.method) this.method = String(init.method).toUpperCase();
+  if (init.headers) this.headers = new Headers(init.headers);
+  if (init.body !== undefined) this._body = init.body;
+  if (init.signal) this.signal = init.signal;
+  this.credentials = init.credentials || 'same-origin'; this.mode = init.mode || 'cors'; this.cache = init.cache || 'default';
+  this.redirect = init.redirect || 'follow'; this.referrer = 'about:client'; this.keepalive = !!init.keepalive;
   this.bodyUsed = false;
 }
-// il corpo di una risposta di fetch() si scarica quando serve: come testo o come byte (arrayBuffer)
+Request.prototype.clone = function () { return new Request(this); };
+Request.prototype.text = function () { var b = this._body; return Promise.resolve(b == null ? '' : typeof b === 'string' ? b : new TextDecoder().decode(b)); };
+Request.prototype.arrayBuffer = function () { var b = this._body; return Promise.resolve(b == null ? new ArrayBuffer(0) : typeof b === 'string' ? new TextEncoder().encode(b).buffer : (ArrayBuffer.isView(b) ? b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength) : b)); };
+Request.prototype.json = function () { return this.text().then(JSON.parse); };
+function Response(body, init) {
+  init = init || {};
+  this._ab = null; this._b = '';
+  if (body instanceof ArrayBuffer) this._ab = body;
+  else if (body && ArrayBuffer.isView(body)) this._ab = body.buffer.slice(body.byteOffset, body.byteOffset + body.byteLength);
+  else if (body && body.__parts) this._ab = body.__bytes();
+  else if (body !== undefined && body !== null) this._b = String(body);
+  this.status = init.status === undefined ? 200 : init.status;
+  this.ok = this.status >= 200 && this.status < 300;
+  this.statusText = init.statusText !== undefined ? init.statusText : '';
+  this.headers = new Headers(init.headers);
+  this.url = init.url || '';
+  this.type = 'default'; this.redirected = false;
+  this.bodyUsed = false;
+}
 Response.prototype._text = function () {
-  if (this._lazy) { var t = __fetch(this._lazy); if (t === null) throw new TypeError("Failed to fetch " + this._lazy); this._b = t; this._lazy = null; }
+  if (this._ab) return new TextDecoder().decode(new Uint8Array(this._ab));
   return this._b;
 };
-Response.prototype.text = function () { var r = this; this.bodyUsed = true; return new Promise(function (ok) { ok(r._text()); }); };
-Response.prototype.json = function () { var r = this; this.bodyUsed = true; return new Promise(function (ok) { ok(JSON.parse(r._text())); }); };
-Response.prototype.arrayBuffer = function () {
-  var r = this; this.bodyUsed = true;
-  return new Promise(function (ok) {
-    if (r._lazy) { var b = __fetchBin(r._lazy, ArrayBuffer.prototype); if (b === null) throw new TypeError("Failed to fetch " + r._lazy); ok(b); }
-    else ok(new TextEncoder().encode(r._b).buffer);
-  });
+Response.prototype._bytes = function () { return this._ab || new TextEncoder().encode(this._b).buffer; };
+Response.prototype._use = function () { if (this.bodyUsed) throw new TypeError('Body has already been consumed.'); this.bodyUsed = true; };
+Response.prototype.text = function () { var r = this; return new Promise(function (ok) { r._use(); ok(r._text()); }); };
+Response.prototype.json = function () { var r = this; return new Promise(function (ok) { r._use(); ok(JSON.parse(r._text())); }); };
+Response.prototype.arrayBuffer = function () { var r = this; return new Promise(function (ok) { r._use(); ok(r._bytes()); }); };
+Response.prototype.bytes = function () { var r = this; return new Promise(function (ok) { r._use(); ok(new Uint8Array(r._bytes())); }); };
+Response.prototype.blob = function () { var r = this; return this.arrayBuffer().then(function (b) { return new Blob([b], { type: r.headers.get('content-type') || '' }); }); };
+Response.prototype.clone = function () {
+  var c = new Response(this._ab ? this._ab.slice(0) : this._b, { status: this.status, statusText: this.statusText, headers: this.headers, url: this.url });
+  return c;
 };
-Response.prototype.blob = function () { return this.arrayBuffer().then(function (b) { return new Blob([b]); }); };
-Response.prototype.clone = function () { var c = new Response(this._b, { status: this.status, url: this.url }); c._lazy = this._lazy; return c; };
-function fetch(url, opts) {
-  return new Promise(function (resolve) {
-    var u = typeof url === "string" ? url : (url && url.url) || String(url);
-    var r = new Response("", { status: 200, url: u });
-    r._lazy = u;
-    resolve(r);
+// corpo come flusso: un solo pezzo con tutti i byte
+Object.defineProperty(Response.prototype, 'body', { get: function () {
+  var r = this, done = false;
+  if (this._ab === null && this._b === '') return null;
+  return { locked: false, getReader: function () {
+    return { read: function () {
+      if (done) return Promise.resolve({ value: undefined, done: true });
+      done = true; r.bodyUsed = true;
+      return Promise.resolve({ value: new Uint8Array(r._bytes()), done: false });
+    }, releaseLock: function () {}, cancel: function () { done = true; return Promise.resolve(); }, closed: Promise.resolve() };
+  }, cancel: function () { return Promise.resolve(); } };
+}, configurable: true });
+Response.error = function () { var r = new Response(null, { status: 0 }); r.type = 'error'; return r; };
+Response.json = function (d, init) { init = init || {}; var h = new Headers(init.headers); if (!h.has('content-type')) h.set('content-type', 'application/json'); return new Response(JSON.stringify(d), { status: init.status, statusText: init.statusText, headers: h }); };
+Response.redirect = function (u, st) { return new Response(null, { status: st || 302, headers: { location: String(u) } }); };
+// una richiesta HTTP vera (sincrona sotto): -> { ab, status, statusText, headers, url } o null
+function __http(url, method, headers, body) {
+  var b = __bodyOf(body, headers);
+  if (method === 'GET' || method === 'HEAD') b = null;
+  var ab = __fetchX(url, method, __hdrText(headers), b, true, ArrayBuffer.prototype);
+  if (ab === null) return null;
+  var m = __fetchMeta(), p = __parseResp(m[1]);
+  return { ab: method === 'HEAD' ? new ArrayBuffer(0) : ab, status: m[0], statusText: p.statusText, headers: p.headers, url: m[2] || url };
+}
+function fetch(input, init) {
+  return new Promise(function (resolve, reject) {
+    var req;
+    try { req = new Request(input, init); } catch (e) { reject(e); return; }
+    if (req.signal && req.signal.aborted) { reject(req.signal.reason || new DOMException('The operation was aborted.', 'AbortError')); return; }
+    setTimeout(function () {
+      if (req.signal && req.signal.aborted) { reject(req.signal.reason || new DOMException('The operation was aborted.', 'AbortError')); return; }
+      var r = __http(req.url, req.method, req.headers, req._body);
+      if (r === null) { reject(new TypeError('Failed to fetch')); return; }
+      var res = new Response(r.ab, { status: r.status, statusText: r.statusText, headers: r.headers, url: r.url });
+      res.redirected = r.url !== req.url;
+      resolve(res);
+    }, 0);
   });
 }
-function XMLHttpRequest() { this.readyState = 0; this.status = 0; this.responseText = ""; this.response = ""; this._h = {}; }
-XMLHttpRequest.prototype.open = function (m, u) { this._m = m; this._u = u; this.readyState = 1; };
-XMLHttpRequest.prototype.setRequestHeader = function (k, v) { this._h[k] = v; };
-XMLHttpRequest.prototype.getResponseHeader = function () { return null; };
-XMLHttpRequest.prototype.abort = function () { this._abort = true; };
-XMLHttpRequest.prototype.send = function () {
-  var x = this;
-  setTimeout(function () {
-    if (x._abort) return;
-    var body = x.responseType === "arraybuffer" ? __fetchBin(x._u, ArrayBuffer.prototype) : __fetch(x._u);
-    x.readyState = 4;
-    if (body === null) { x.status = 0; if (x.onerror) x.onerror({ type: "error" }); }
-    else {
-      x.status = 200; x.statusText = "OK";
-      if (x.responseType === "arraybuffer") { x.response = body; x.responseText = ""; }
-      else { x.responseText = body; x.response = x.responseType === "json" ? JSON.parse(body) : body; }
-      if (x.onreadystatechange) x.onreadystatechange({ type: "readystatechange" });
-      if (x.onload) x.onload({ type: "load" });
-    }
-    if (x.onloadend) x.onloadend({ type: "loadend" });
-  }, 0);
+function XMLHttpRequest() {
+  this.readyState = 0; this.status = 0; this.statusText = ''; this.responseText = ''; this.response = '';
+  this.responseType = ''; this.responseURL = ''; this.timeout = 0; this.withCredentials = false;
+  this._h = new Headers(); this._l = {}; this._rh = null;
+  var self = this;
+  this.upload = { addEventListener: function () {}, removeEventListener: function () {} };
+}
+XMLHttpRequest.UNSENT = 0; XMLHttpRequest.OPENED = 1; XMLHttpRequest.HEADERS_RECEIVED = 2; XMLHttpRequest.LOADING = 3; XMLHttpRequest.DONE = 4;
+XMLHttpRequest.prototype.addEventListener = function (t, f) { (this._l[t] = this._l[t] || []).push(f); };
+XMLHttpRequest.prototype.removeEventListener = function (t, f) { var a = this._l[t]; if (a) { var i = a.indexOf(f); if (i >= 0) a.splice(i, 1); } };
+XMLHttpRequest.prototype._fire = function (t, extra) {
+  var ev = { type: t, target: this, currentTarget: this, lengthComputable: false, loaded: 0, total: 0 }, k;
+  if (extra) for (k in extra) ev[k] = extra[k];
+  var h = this['on' + t];
+  if (typeof h === 'function') h.call(this, ev);
+  var a = (this._l[t] || []).slice();
+  for (var i = 0; i < a.length; i++) a[i].call(this, ev);
 };
+XMLHttpRequest.prototype.dispatchEvent = function (e) { this._fire(e.type); return true; };
+XMLHttpRequest.prototype.open = function (m, u, async) {
+  this._m = String(m).toUpperCase(); this._u = __absUrl(u); this._async = async !== false;
+  this._h = new Headers(); this._abort = false; this.readyState = 1; this.status = 0; this._rh = null;
+  this._fire('readystatechange');
+};
+XMLHttpRequest.prototype.setRequestHeader = function (k, v) { this._h.append(k, v); };
+XMLHttpRequest.prototype.getResponseHeader = function (k) { return this._rh ? this._rh.get(k) : null; };
+XMLHttpRequest.prototype.getAllResponseHeaders = function () { var t = ''; if (this._rh) this._rh.forEach(function (v, k) { t += k + ': ' + v + '\r\n'; }); return t; };
+XMLHttpRequest.prototype.overrideMimeType = function () {};
+XMLHttpRequest.prototype.abort = function () { this._abort = true; if (this.readyState > 0 && this.readyState < 4) { this.readyState = 4; this._fire('readystatechange'); this._fire('abort'); this._fire('loadend'); } this.readyState = 0; };
+XMLHttpRequest.prototype.send = function (body) {
+  var x = this;
+  function run() {
+    if (x._abort) return;
+    x._fire('loadstart');
+    var r = __http(x._u, x._m, x._h, body);
+    if (x._abort) return;
+    x.readyState = 4;
+    if (r === null) { x.status = 0; x._fire('readystatechange'); x._fire('error'); x._fire('loadend'); return; }
+    x.status = r.status; x.statusText = r.statusText; x.responseURL = r.url; x._rh = r.headers;
+    var t = x.responseType;
+    if (t === 'arraybuffer') { x.response = r.ab; }
+    else if (t === 'blob') { x.response = new Blob([r.ab], { type: r.headers.get('content-type') || '' }); }
+    else {
+      x.responseText = new TextDecoder().decode(new Uint8Array(r.ab));
+      if (t === 'json') { try { x.response = JSON.parse(x.responseText); } catch (e) { x.response = null; } }
+      else if (t === 'document') x.response = null;
+      else x.response = x.responseText;
+    }
+    var n = r.ab.byteLength;
+    x._fire('readystatechange');
+    x._fire('progress', { loaded: n, total: n, lengthComputable: true });
+    x._fire('load', { loaded: n, total: n, lengthComputable: true });
+    x._fire('loadend', { loaded: n, total: n, lengthComputable: true });
+  }
+  if (this._async) setTimeout(run, 0); else run();
+};
+// Blob (semplice: i byte stanno in memoria)
+if (typeof Blob === 'undefined') {
+  var Blob = function (parts, opts) {
+    this.__parts = parts || []; this.type = opts && opts.type ? String(opts.type).toLowerCase() : '';
+    this.size = this.__bytes().byteLength;
+  };
+  Blob.prototype.__bytes = function () {
+    if (this.__ab) return this.__ab;
+    var bufs = [], n = 0, i, p, u;
+    for (i = 0; i < this.__parts.length; i++) {
+      p = this.__parts[i];
+      if (p instanceof ArrayBuffer) u = new Uint8Array(p);
+      else if (ArrayBuffer.isView(p)) u = new Uint8Array(p.buffer, p.byteOffset, p.byteLength);
+      else if (p && p.__parts) u = new Uint8Array(p.__bytes());
+      else u = new TextEncoder().encode(String(p));
+      bufs.push(u); n += u.length;
+    }
+    var out = new Uint8Array(n), o = 0;
+    for (i = 0; i < bufs.length; i++) { out.set(bufs[i], o); o += bufs[i].length; }
+    return (this.__ab = out.buffer);
+  };
+  Blob.prototype.arrayBuffer = function () { return Promise.resolve(this.__bytes().slice(0)); };
+  Blob.prototype.text = function () { return Promise.resolve(new TextDecoder().decode(new Uint8Array(this.__bytes()))); };
+  Blob.prototype.slice = function (a, b, t) { return new Blob([this.__bytes().slice(a || 0, b === undefined ? this.size : b)], { type: t || '' }); };
+  Blob.prototype.bytes = function () { return Promise.resolve(new Uint8Array(this.__bytes().slice(0))); };
+  var File = function (parts, name, opts) { Blob.call(this, parts, opts); this.name = String(name); this.lastModified = Date.now(); };
+  File.prototype = Object.create(Blob.prototype);
+  window.Blob = Blob; window.File = File;
+}
 
 // ---- tastiera, fuoco e campi di modulo ---------------------------------------------------------------------------
 var __focus = null;

@@ -5,7 +5,7 @@
 bits 64
 %include "g.inc"
 
-extern palloc, read_file, cstr_len, memcpy_, http_fetch, net_msg, final_url, pf_take
+extern palloc, read_file, cstr_len, memcpy_, http_fetch, net_msg, final_url, pf_take, req_method
 
 section .rodata
 s_file:     db "file://", 0
@@ -401,9 +401,12 @@ fetch:
     call read_file
     jmp .out
 .web:
+    cmp qword [req_method], 0   ; POST e simili: niente precaricamento
+    jne .direct
     mov rdi, rbx                ; gia' scaricato in parallelo? (prefetch.asm)
     call pf_take
     jnc .out
+.direct:
     mov rdi, rbx
     call http_fetch
     jmp .out

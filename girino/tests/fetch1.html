@@ -1,0 +1,17 @@
+<!-- fetch/XHR con metodo, intestazioni, corpo, stato: serve python3 tools/eco.py (porta 8001).
+     Atteso: f1 200 true eco POST application/json 10 ... / f2 404 / f3 GET /eco / f4 PUT 3 / f5 768 255 0 255 / x1 200 POST xhr ciao eco / f6 768 true -->
+<script>
+(async function () {
+  var r = await fetch('http://127.0.0.1:8001/eco?a=1', { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Prova': 'sì' }, body: JSON.stringify({ k: 'è' }) });
+  var j = await r.json();
+  console.log('f1', r.status, r.ok, r.headers.get('x-server'), j.m, j.ct, j.n, j.b);
+  r = await fetch('http://127.0.0.1:8001/manca'); console.log('f2', r.status, r.ok, r.statusText);
+  r = await fetch('http://127.0.0.1:8001/r303', { method: 'POST', body: 'x' }); j = await r.json(); console.log('f3', j.m, j.p, r.url, r.redirected);
+  r = await fetch('http://127.0.0.1:8001/r307', { method: 'PUT', body: new Uint8Array([1, 2, 3]) }); j = await r.json(); console.log('f4', j.m, j.n);
+  r = await fetch('http://127.0.0.1:8001/bin'); var b = new Uint8Array(await r.arrayBuffer()); console.log('f5', b.length, b[255], b[256], b[767]);
+  var x = new XMLHttpRequest(); x.open('POST', 'http://127.0.0.1:8001/eco'); x.setRequestHeader('X-Prova', 'xhr'); x.responseType = 'json';
+  x.onload = function () { console.log('x1', x.status, x.response.m, x.response.x, x.response.b, x.getResponseHeader('X-Server')); };
+  x.send('ciao');
+  var rd = (await fetch('http://127.0.0.1:8001/bin')).body.getReader(), c = await rd.read(); console.log('f6', c.value.length, (await rd.read()).done);
+})();
+</script>

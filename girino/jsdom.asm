@@ -19,6 +19,7 @@ extern lower_buf, str_eq_c, mem_eq, cstr_len, def_native, global_def, console_wr
 extern js_parse_program, eval, global_scope, scope_find
 extern media_ok
 extern nat_media_open, nat_media_info, nat_media_play, nat_media_stop, nat_media_done, nat_video_frame, nat_sb_new, nat_sb_append, nat_sb_info, nat_ms_attach, nat_media_pump
+extern req_method, req_headers, req_body, req_blen, resp_status, resp_hdr, resp_hlen, final_url
 extern fetch, url_resolve, copy_cstr, cur_url, win_w, win_h, page_h, num_to_str, js_typeof
 
 %macro DEFN 3
@@ -1937,6 +1938,333 @@ nat_fetchbin:
     pop r12
     pop rbx
     ret
+; c_dup: rax = byte, rdx = quanti -> rax = copia con lo zero finale (arena della pagina)
+c_dup:
+    push rbx
+    push r12
+    mov rbx, rax
+    mov r12, rdx
+    lea rdi, [rdx + 1]
+    call palloc
+    mov rdi, rax
+    mov rsi, rbx
+    mov rcx, r12
+    rep movsb
+    mov byte [rdi], 0
+    pop r12
+    pop rbx
+    ret
+
+; __fetchX(url, metodo, intestazioni, corpo, binario, prototipo) -> corpo della risposta (stringa,
+;   o ArrayBuffer se binario), oppure null. Le intestazioni sono righe "Nome: valore\r\n"; il corpo
+;   e' una stringa (in UTF-8) o un ArrayBuffer. Stato e intestazioni della risposta: __fetchMeta()
+nat_fetchx:
+    push rbx
+    push r12
+    push r13
+    push r14
+    sub rsp, 2056
+    mov r13, rsi                ; argomenti
+    mov r14, rdx                ; quanti
+    mov rdi, [r13]
+    call cs_of
+    mov rcx, rdx
+    mov rdx, rax
+    mov rdi, rsp
+    lea rsi, [cur_url]
+    call url_resolve
+    xor eax, eax
+    mov [req_method], rax
+    mov [req_headers], rax
+    mov [req_body], rax
+    mov [req_blen], rax
+    cmp r14, 2
+    jb .go
+    mov rdi, [r13 + 8]          ; metodo (GET = nessuno)
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFA
+    jne .h
+    call cs_of
+    cmp edx, 3
+    jne .m1
+    cmp word [rax], 'GE'
+    jne .m1
+    cmp byte [rax + 2], 'T'
+    je .h
+.m1:
+    call c_dup
+    mov [req_method], rax
+.h:
+    cmp r14, 3
+    jb .go
+    mov rdi, [r13 + 16]         ; intestazioni
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFA
+    jne .b
+    call cs_of
+    test edx, edx
+    jz .b
+    call c_dup
+    mov [req_headers], rax
+.b:
+    cmp r14, 4
+    jb .go
+    mov rdi, [r13 + 24]         ; corpo
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFA
+    jne .b2
+    call cs_of
+    call c_dup
+    mov [req_body], rax
+    mov [req_blen], rdx
+    jmp .go
+.b2:
+    cmp eax, 0xFFFB
+    jne .go
+    mov rax, PTR_MASK
+    and rax, rdi
+    cmp dword [rax + O_CLASS], C_ABUF
+    jne .go
+    mov edx, [rax + O_LENGTH]
+    mov rax, [rax + O_X]
+    call c_dup
+    mov [req_body], rax
+    mov [req_blen], rdx
+.go:
+    mov rdi, rsp
+    call fetch
+    xor ecx, ecx
+    mov [req_method], rcx
+    mov [req_headers], rcx
+    mov [req_body], rcx
+    test rax, rax
+    jz .fail
+    mov rbx, rax
+    mov r12, rdx
+    cmp r14, 5
+    jb .txt
+    mov rdi, [r13 + 32]
+    call to_bool
+    test eax, eax
+    jz .txt
+    lea rdi, [r12 + 8]          ; ArrayBuffer
+    call galloc_str
+    push rax
+    push rax
+    mov rdi, rax
+    mov rsi, rbx
+    mov rcx, r12
+    rep movsb
+    mov rdi, V_UNDEF
+    cmp r14, 6
+    jb .p
+    mov rdi, [r13 + 40]
+.p:
+    call fb_proto
+    mov rdi, rax
+    call obj_new
+    pop rcx
+    pop rcx
+    mov dword [rax + O_CLASS], C_ABUF
+    mov [rax + O_X], rcx
+    mov [rax + O_LENGTH], r12d
+    mov rcx, OBJ_TAG
+    or rax, rcx
+    jmp .out
+.txt:
+    mov rdi, rbx
+    mov rsi, r12
+    call str_new
+    mov rcx, STR_TAG
+    or rax, rcx
+    jmp .out
+.fail:
+    mov rax, V_NULL
+.out:
+    add rsp, 2056
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; __utf8dec(ArrayBuffer, inizio, byte) -> stringa, oppure null se i byte non sono UTF-8 valido
+nat_utf8dec:
+    push rbx
+    push r12
+    push r13
+    mov r13, rsi
+    mov rdi, [r13]
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .bad
+    mov rbx, PTR_MASK
+    and rbx, rdi
+    cmp dword [rbx + O_CLASS], C_ABUF
+    jne .bad
+    mov rdi, [r13 + 8]
+    call to_number
+    cvttsd2si r12, xmm0         ; inizio
+    mov rdi, [r13 + 16]
+    call to_number
+    cvttsd2si rcx, xmm0         ; byte
+    mov eax, [rbx + O_LENGTH]
+    test r12, r12
+    js .bad
+    test rcx, rcx
+    js .bad
+    lea rdx, [r12 + rcx]
+    cmp rdx, rax
+    ja .bad
+    mov rsi, [rbx + O_X]
+    add rsi, r12
+    mov r12, rcx
+    ; controllo: sequenze UTF-8 ben formate (niente surrogati, niente forme lunghe)
+    xor ecx, ecx
+.v:
+    cmp rcx, r12
+    jae .ok
+    movzx eax, byte [rsi + rcx]
+    inc rcx
+    cmp eax, 0x80
+    jb .v
+    cmp eax, 0xC2
+    jb .bad
+    mov edx, 1
+    cmp eax, 0xE0
+    jb .cont
+    mov edx, 2
+    cmp eax, 0xF0
+    jb .e3
+    cmp eax, 0xF4
+    ja .bad
+    mov edx, 3
+    jmp .cont
+.e3:
+    ; E0: secondo byte >= A0; ED: secondo byte < A0 (surrogati)
+    cmp rcx, r12
+    jae .bad
+    movzx r8d, byte [rsi + rcx]
+    cmp eax, 0xE0
+    jne .e3b
+    cmp r8d, 0xA0
+    jb .bad
+.e3b:
+    cmp eax, 0xED
+    jne .cont
+    cmp r8d, 0xA0
+    jae .bad
+.cont:
+    cmp rcx, r12
+    jae .bad
+    movzx eax, byte [rsi + rcx]
+    and eax, 0xC0
+    cmp eax, 0x80
+    jne .bad
+    inc rcx
+    dec edx
+    jnz .cont
+    jmp .v
+.ok:
+    mov rdi, rsi
+    mov rsi, r12
+    call str_new
+    mov rcx, STR_TAG
+    or rax, rcx
+    jmp .out
+.bad:
+    mov rax, V_NULL
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; __utf8enc(stringa, prototipo) -> ArrayBuffer con i byte UTF-8
+nat_utf8enc:
+    push rbx
+    push r12
+    push r13
+    mov r13, rsi
+    mov rdi, [r13]
+    call cs_of
+    mov rbx, rax
+    mov r12, rdx
+    lea rdi, [r12 + 8]
+    call galloc_str
+    push rax
+    push rax
+    mov rdi, rax
+    mov rsi, rbx
+    mov rcx, r12
+    rep movsb
+    mov rdi, [r13 + 8]
+    call fb_proto
+    mov rdi, rax
+    call obj_new
+    pop rcx
+    pop rcx
+    mov dword [rax + O_CLASS], C_ABUF
+    mov [rax + O_X], rcx
+    mov [rax + O_LENGTH], r12d
+    mov rcx, OBJ_TAG
+    or rax, rcx
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; __fetchMeta() -> [stato, intestazioni (testo), URL finale] dell'ultima richiesta
+nat_fetchmeta:
+    push rbx
+    push r12
+    sub rsp, 8
+    mov edi, 3
+    call arr_new
+    mov rbx, rax
+    mov eax, [resp_status]
+    test eax, eax
+    jnz .s
+    mov eax, 200                ; risposte precaricate o file: 200
+.s:
+    cvtsi2sd xmm0, eax
+    movq rsi, xmm0
+    mov rdi, rbx
+    call arr_push
+    mov rdi, [resp_hdr]
+    mov rsi, [resp_hlen]
+    test rdi, rdi
+    jnz .h
+    lea rdi, [c_nohdr]
+    xor esi, esi
+.h:
+    call str_new
+    mov rsi, STR_TAG
+    or rsi, rax
+    mov rdi, rbx
+    call arr_push
+    mov rdi, [final_url]
+    test rdi, rdi
+    jnz .u
+    lea rdi, [c_nohdr]
+.u:
+    call str_from_c
+    mov rsi, STR_TAG
+    or rsi, rax
+    mov rdi, rbx
+    call arr_push
+    mov rax, OBJ_TAG
+    or rax, rbx
+    add rsp, 8
+    pop r12
+    pop rbx
+    ret
+c_nohdr: db 0
+
 fb_proto:                       ; rdi = valore -> rax = oggetto (o Object.prototype)
     mov rax, rdi
     shr rax, 48
@@ -2605,6 +2933,10 @@ js_dom_init:
     DEFN [global_obj], "__msAttach", nat_ms_attach
     DEFN [global_obj], "__mediaPump", nat_media_pump
     DEFN [global_obj], "__fetchBin", nat_fetchbin
+    DEFN [global_obj], "__fetchX", nat_fetchx
+    DEFN [global_obj], "__fetchMeta", nat_fetchmeta
+    DEFN [global_obj], "__utf8dec", nat_utf8dec
+    DEFN [global_obj], "__utf8enc", nat_utf8enc
     ; document
     mov rdi, [dom_root]
     test rdi, rdi

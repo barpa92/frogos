@@ -2618,6 +2618,7 @@ Object.isExtensible = function (o) { return (typeof o === "object" && o !== null
   TextEncoder.prototype.encoding = "utf-8";
   TextEncoder.prototype.encode = function (s) {
     s = s === undefined ? "" : String(s);
+    if (typeof __utf8enc === "function" && !/[\uD800-\uDFFF]/.test(s)) return new Uint8Array(__utf8enc(s, ArrayBuffer.prototype));
     var out = [], i, c, d;
     for (i = 0; i < s.length; i++) {
       c = s.charCodeAt(i);
@@ -2634,6 +2635,12 @@ Object.isExtensible = function (o) { return (typeof o === "object" && o !== null
   TextDecoder.prototype.decode = function (b) {
     if (b === undefined) return "";
     var u = isAB(b) ? new Uint8Array(b) : (isTA(b) ? new Uint8Array(__taInfo(b, 0), __taInfo(b, 1), b.byteLength) : (b instanceof DataView ? new Uint8Array(b.buffer, b.byteOffset, b.byteLength) : b));
+    if (typeof __utf8dec === "function" && (u instanceof Uint8Array)) {          // veloce: nativo, se UTF-8 valido
+      var off = u.byteOffset, len = u.length;
+      if (len >= 3 && u[0] === 0xEF && u[1] === 0xBB && u[2] === 0xBF) { off += 3; len -= 3; }
+      var fast = __utf8dec(u.buffer, off, len);
+      if (fast !== null) return fast;
+    }
     var s = [], i = 0, n = u.length, c, k, cp;
     if (n >= 3 && u[0] === 0xEF && u[1] === 0xBB && u[2] === 0xBF) i = 3;
     while (i < n) {
