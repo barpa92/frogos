@@ -47,3 +47,7 @@ emit('o_pred_coef', [num(v.split('/')[0]) / 32768. for v in arr('celt/quant_band
 emit('o_beta_coef', [num(v.split('/')[0]) / 32768. for v in arr('celt/quant_bands.c', 'beta_coef')], 'dd')
 print('o_beta_intra: dd 0x%08x' % struct.unpack('<I', struct.pack('<f', 4915 / 32768.))[0])
 emit('o_log2_frac', [num(v) for v in arr('celt/rate.c', 'LOG2_FRAC_TABLE')], 'db')
+emit('o_trim_icdf', [num(v) for v in arr('celt/celt.c', 'trim_icdf')], 'db')
+emit('o_spread_icdf', [num(v) for v in arr('celt/celt.c', 'spread_icdf')], 'db')
+emit('o_tapset_icdf', [num(v) for v in arr('celt/celt.c', 'tapset_icdf')], 'db')
+emit('o_tf_select', [num(v) & 0xff for v in arr('celt/celt.c', 'tf_select_table')], 'db')
