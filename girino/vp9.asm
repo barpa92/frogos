@@ -2921,3 +2921,4038 @@ tokens:
     pop rbp
     pop rbx
     ret
+
+; =============================================================================
+;  Residuo di un blocco (specifica 6.4.21)
+; =============================================================================
+RS_PL    equ 0
+RS_TX    equ 4
+RS_STEP  equ 8
+RS_W4    equ 12
+RS_H4    equ 16
+RS_BX    equ 20
+RS_BY    equ 24
+RS_MAXX  equ 28
+RS_MAXY  equ 32
+RS_X     equ 36
+RS_Y     equ 40
+RS_BLK   equ 44
+RS_SX    equ 48
+RS_SY    equ 52
+RS_NZ    equ 56
+RS_AN    equ 64
+RS_LN    equ 72
+RS_FR    equ 104                        ; 16 byte di argomenti in pila + variabili
+global residual
+residual:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, RS_FR + 8
+    lea rbp, [rsp + 16]
+    mov dword [rbp + RS_PL], 0
+.plane:
+    mov r12d, [rbp + RS_PL]
+    ; txSz del piano
+    mov eax, [V + V_TX_SIZE]
+    mov r13d, [V + V_MI_SIZE]
+    test r12d, r12d
+    jz .t1
+    xor eax, eax
+    cmp r13d, BLOCK_8X8
+    jb .t1
+    lea rcx, [vt_uv_bsize]
+    movzx ecx, byte [rcx + r13]
+    lea rdx, [vt_max_tx]
+    movzx ecx, byte [rdx + rcx]
+    mov eax, [V + V_TX_SIZE]
+    cmp eax, ecx
+    cmova eax, ecx
+.t1:
+    mov [rbp + RS_TX], eax
+    mov ecx, eax
+    mov eax, 1
+    shl eax, cl
+    mov [rbp + RS_STEP], eax
+    ; dimensione del blocco nel piano
+    cmp r13d, BLOCK_8X8
+    jae .b1
+    mov r13d, BLOCK_8X8
+.b1:
+    test r12d, r12d
+    jz .b2
+    lea rcx, [vt_uv_bsize]
+    movzx r13d, byte [rcx + r13]
+.b2:
+    lea rcx, [vt_n4w]
+    movzx eax, byte [rcx + r13]
+    mov [rbp + RS_W4], eax
+    lea rcx, [vt_n4h]
+    movzx eax, byte [rcx + r13]
+    mov [rbp + RS_H4], eax
+    xor eax, eax
+    xor edx, edx
+    test r12d, r12d
+    jz .b3
+    mov eax, [V + V_SUBX]
+    mov edx, [V + V_SUBY]
+.b3:
+    mov [rbp + RS_SX], eax
+    mov [rbp + RS_SY], edx
+    mov ecx, eax
+    mov eax, [V + V_MI_COL]
+    shl eax, 3
+    shr eax, cl
+    mov [rbp + RS_BX], eax
+    mov eax, [V + V_MI_COLS]
+    shl eax, 3
+    shr eax, cl
+    mov [rbp + RS_MAXX], eax
+    mov ecx, edx
+    mov eax, [V + V_MI_ROW]
+    shl eax, 3
+    shr eax, cl
+    mov [rbp + RS_BY], eax
+    mov eax, [V + V_MI_ROWS]
+    shl eax, 3
+    shr eax, cl
+    mov [rbp + RS_MAXY], eax
+    mov eax, r12d
+    imul eax, VP9_MAXMIC * 2
+    lea rax, [V + V_ABOVE_NZ + rax]
+    mov [rbp + RS_AN], rax
+    imul eax, r12d, 48
+    lea rax, [V + V_LEFT_NZ + rax]
+    mov [rbp + RS_LN], rax
+    ; predizione inter di tutto il blocco
+    cmp dword [V + V_IS_INTER], 0
+    je .tx
+    cmp dword [V + V_MI_SIZE], BLOCK_8X8
+    jae .pi8
+    xor r14d, r14d                      ; y
+.pi1:
+    xor r15d, r15d                      ; x
+.pi2:
+    mov edi, r12d
+    mov esi, [rbp + RS_BX]
+    lea esi, [rsi + r15 * 4]
+    mov edx, [rbp + RS_BY]
+    lea edx, [rdx + r14 * 4]
+    mov ecx, 4
+    mov r8d, 4
+    mov r9d, r14d
+    imul r9d, [rbp + RS_W4]
+    add r9d, r15d
+    call predict_inter
+    inc r15d
+    cmp r15d, [rbp + RS_W4]
+    jb .pi2
+    inc r14d
+    cmp r14d, [rbp + RS_H4]
+    jb .pi1
+    jmp .tx
+.pi8:
+    mov edi, r12d
+    mov esi, [rbp + RS_BX]
+    mov edx, [rbp + RS_BY]
+    mov ecx, [rbp + RS_W4]
+    shl ecx, 2
+    mov r8d, [rbp + RS_H4]
+    shl r8d, 2
+    xor r9d, r9d
+    call predict_inter
+.tx:
+    mov dword [rbp + RS_BLK], 0
+    mov dword [rbp + RS_Y], 0
+.ty:
+    mov dword [rbp + RS_X], 0
+.tx1:
+    mov r14d, [rbp + RS_X]
+    shl r14d, 2
+    add r14d, [rbp + RS_BX]             ; sX
+    mov r15d, [rbp + RS_Y]
+    shl r15d, 2
+    add r15d, [rbp + RS_BY]             ; sY
+    mov dword [rbp + RS_NZ], 0
+    cmp r14d, [rbp + RS_MAXX]
+    jae .ctx
+    cmp r15d, [rbp + RS_MAXY]
+    jae .ctx
+    cmp dword [V + V_IS_INTER], 0
+    jne .coef
+    ; predizione intra
+    mov eax, [V + V_UV_MODE]
+    test r12d, r12d
+    jnz .m1
+    mov eax, [V + V_Y_MODE]
+    cmp dword [V + V_MI_SIZE], BLOCK_8X8
+    jae .m1
+    mov ecx, [rbp + RS_BLK]
+    movzx eax, byte [V + V_SUB_MODES + rcx]
+.m1:
+    mov [rsp + 8], eax                  ; modo
+    mov eax, [rbp + RS_TX]
+    mov [rsp], eax                      ; txSz
+    mov edi, r12d
+    mov esi, r14d
+    mov edx, r15d
+    xor ecx, ecx
+    cmp dword [V + V_AVAIL_L], 0
+    setne cl
+    cmp dword [rbp + RS_X], 0
+    je .m2
+    mov ecx, 1
+.m2:
+    xor r8d, r8d
+    cmp dword [V + V_AVAIL_U], 0
+    setne r8b
+    cmp dword [rbp + RS_Y], 0
+    je .m3
+    mov r8d, 1
+.m3:
+    mov eax, [rbp + RS_X]
+    add eax, [rbp + RS_STEP]
+    xor r9d, r9d
+    cmp eax, [rbp + RS_W4]
+    setb r9b
+    call predict_intra
+.coef:
+    cmp dword [V + V_SKIP], 0
+    jne .ctx
+    mov edi, r12d
+    mov esi, r14d
+    mov edx, r15d
+    mov ecx, [rbp + RS_TX]
+    mov r8d, [rbp + RS_BLK]
+    call tokens
+    test eax, eax
+    jz .ctx
+    mov dword [rbp + RS_NZ], 1
+    inc dword [V + V_EOB_TOTAL]
+    mov r8d, eax
+    mov edi, r12d
+    mov esi, r14d
+    mov edx, r15d
+    mov ecx, [rbp + RS_TX]
+    call reconstruct
+.ctx:
+    ; contesti dei coefficienti sopra e a sinistra
+    mov eax, [rbp + RS_NZ]
+    mov ecx, [rbp + RS_STEP]
+    mov rdi, [rbp + RS_AN]
+    mov edx, r14d
+    shr edx, 2
+    add rdi, rdx
+    rep stosb
+    mov ecx, [rbp + RS_STEP]
+    mov rdi, [rbp + RS_LN]
+    mov edx, r15d
+    shr edx, 2
+    and edx, 15
+    add rdi, rdx
+    rep stosb
+    inc dword [rbp + RS_BLK]
+    mov eax, [rbp + RS_STEP]
+    add [rbp + RS_X], eax
+    mov eax, [rbp + RS_X]
+    cmp eax, [rbp + RS_W4]
+    jb .tx1
+    mov eax, [rbp + RS_STEP]
+    add [rbp + RS_Y], eax
+    mov eax, [rbp + RS_Y]
+    cmp eax, [rbp + RS_H4]
+    jb .ty
+    inc dword [rbp + RS_PL]
+    cmp dword [rbp + RS_PL], 3
+    jb .plane
+    add rsp, RS_FR + 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; =============================================================================
+;  Informazioni di modo (specifica 6.4.5 - 6.4.20)
+; =============================================================================
+; mi_ptr: eax = riga, ecx = colonna -> rax = &V.mi[riga][colonna]
+mi_ptr:
+    imul eax, [V + V_MI_STRIDE]
+    add eax, ecx
+    cdqe
+    shl rax, 6
+    add rax, [V + V_MI]
+    ret
+; mi_above / mi_left -> rax = blocco sopra / a sinistra, o 0
+mi_above:
+    xor eax, eax
+    cmp dword [V + V_AVAIL_U], 0
+    je .r
+    mov eax, [V + V_MI_ROW]
+    dec eax
+    mov ecx, [V + V_MI_COL]
+    jmp mi_ptr
+.r:
+    ret
+mi_left:
+    xor eax, eax
+    cmp dword [V + V_AVAIL_L], 0
+    je .r
+    mov eax, [V + V_MI_ROW]
+    mov ecx, [V + V_MI_COL]
+    dec ecx
+    jmp mi_ptr
+.r:
+    ret
+; seg_active: ecx = caratteristica -> ZF = 0 se attiva (cambia eax)
+seg_active:
+    cmp dword [V + V_SEG_EN], 0
+    je .r
+    mov eax, [V + V_SEGMENT_ID]
+    shl eax, 2
+    add eax, ecx
+    cmp dword [V + V_SEG_FEAT_EN + rax * 4], 0
+.r:
+    ret
+
+; read_skip
+read_skip:
+    push rbx
+    mov ecx, 3                          ; SEG_LVL_SKIP
+    call seg_active
+    jz .read
+    mov dword [V + V_SKIP], 1
+    pop rbx
+    ret
+.read:
+    xor ebx, ebx
+    call mi_above
+    test rax, rax
+    jz .r1
+    movzx ebx, byte [rax + MI_SKIP]
+.r1:
+    call mi_left
+    test rax, rax
+    jz .r2
+    movzx eax, byte [rax + MI_SKIP]
+    add ebx, eax
+.r2:
+    movzx esi, byte [V + V_FC2 + FC2_SKIP + rbx]
+    lea rdi, [V + V_BD]
+    call bd_read
+    mov [V + V_SKIP], eax
+    lea eax, [rbx * 2 + rax]
+    inc dword [V + V_CNT + CN_SKIP + rax * 4]
+    pop rbx
+    ret
+
+; read_tx_size: edi = permesso di scegliere
+read_tx_size:
+    push rbx
+    push r12
+    push r13
+    mov r12d, edi
+    mov eax, [V + V_MI_SIZE]
+    lea rcx, [vt_max_tx]
+    movzx ebx, byte [rcx + rax]         ; maxTx
+    test r12d, r12d
+    jz .fixed
+    cmp dword [V + V_TX_MODE], TX_MODE_SELECT
+    jne .fixed
+    cmp dword [V + V_MI_SIZE], BLOCK_8X8
+    jb .fixed
+    mov r12d, ebx                       ; above
+    mov r13d, ebx                       ; left
+    call mi_above
+    mov r8, rax
+    test rax, rax
+    jz .a1
+    cmp byte [rax + MI_SKIP], 0
+    jne .a1
+    movzx r12d, byte [rax + MI_TX_SIZE]
+.a1:
+    push r8
+    call mi_left
+    pop r8
+    test rax, rax
+    jz .l1
+    cmp byte [rax + MI_SKIP], 0
+    jne .l2
+    movzx r13d, byte [rax + MI_TX_SIZE]
+    jmp .l2
+.l1:
+    mov r13d, r12d                      ; !l: left = above
+.l2:
+    test r8, r8
+    jnz .l3
+    mov r12d, r13d                      ; !a: above = left
+.l3:
+    add r12d, r13d
+    xor r13d, r13d
+    cmp r12d, ebx
+    seta r13b                           ; ctx
+    lea rsi, [vt_t_tx8]
+    lea rax, [vt_t_tx16]
+    cmp ebx, TX_16X16
+    cmove rsi, rax
+    lea rax, [vt_t_tx32]
+    cmp ebx, TX_32X32
+    cmove rsi, rax
+    lea eax, [rbx * 2 + r13]
+    lea eax, [rax * 2 + rax]
+    lea rdx, [V + V_FC2 + FC2_TX + rax]
+    lea rdi, [V + V_BD]
+    call bd_tree
+    mov [V + V_TX_SIZE], eax
+    lea ecx, [rbx * 2 + r13]
+    lea ecx, [rax + rcx * 4]
+    inc dword [V + V_CNT + CN_TX_SIZE + rcx * 4]
+    jmp .ret
+.fixed:
+    mov eax, [V + V_TX_MODE]
+    lea rcx, [vt_txmode_max]
+    movzx eax, byte [rcx + rax]
+    cmp eax, ebx
+    cmova eax, ebx
+    mov [V + V_TX_SIZE], eax
+.ret:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; legge segment_id con l'albero
+read_seg_tree:
+    lea rdi, [V + V_BD]
+    lea rsi, [vt_t_segment]
+    lea rdx, [V + V_SEG_TREE]
+    call bd_tree
+    mov [V + V_SEGMENT_ID], eax
+    ret
+
+; intra_frame_mode_info: blocco di un fotogramma intra
+global intra_frame_mode_info
+intra_frame_mode_info:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8
+    mov dword [V + V_SEGMENT_ID], 0
+    cmp dword [V + V_SEG_EN], 0
+    je .s1
+    cmp dword [V + V_SEG_MAP], 0
+    je .s1
+    call read_seg_tree
+.s1:
+    call read_skip
+    mov edi, 1
+    call read_tx_size
+    mov dword [V + V_REF_FRAME], 0
+    mov dword [V + V_REF_FRAME + 4], -1
+    mov dword [V + V_IS_INTER], 0
+    call mi_above
+    mov r14, rax                        ; a
+    call mi_left
+    mov r15, rax                        ; l
+    cmp dword [V + V_MI_SIZE], BLOCK_8X8
+    jb .sub
+    xor eax, eax
+    test r14, r14
+    jz .y1
+    movzx eax, byte [r14 + MI_SUB_MODES + 2]
+.y1:
+    xor ecx, ecx
+    test r15, r15
+    jz .y2
+    movzx ecx, byte [r15 + MI_SUB_MODES + 1]
+.y2:
+    call .kfy
+    mov [V + V_Y_MODE], eax
+    imul eax, eax, 0x01010101
+    mov [V + V_SUB_MODES], eax
+    jmp .uv
+.sub:
+    mov eax, [V + V_MI_SIZE]
+    lea rcx, [vt_n4w]
+    movzx r12d, byte [rcx + rax]        ; w
+    lea rcx, [vt_n4h]
+    movzx r13d, byte [rcx + rax]        ; h
+    xor ebx, ebx                        ; idy
+.sy:
+    xor ebp, ebp                        ; idx
+.sx:
+    ; am = idy ? sub_modes[idx] : (a ? a->sub_modes[2 + idx] : DC)
+    test ebx, ebx
+    jz .am1
+    movzx eax, byte [V + V_SUB_MODES + rbp]
+    jmp .am3
+.am1:
+    xor eax, eax
+    test r14, r14
+    jz .am3
+    movzx eax, byte [r14 + MI_SUB_MODES + 2 + rbp]
+.am3:
+    ; lm = idx ? sub_modes[idy * 2] : (l ? l->sub_modes[1 + idy * 2] : DC)
+    test ebp, ebp
+    jz .lm1
+    movzx ecx, byte [V + V_SUB_MODES + rbx * 2]
+    jmp .lm3
+.lm1:
+    xor ecx, ecx
+    test r15, r15
+    jz .lm3
+    movzx ecx, byte [r15 + MI_SUB_MODES + 1 + rbx * 2]
+.lm3:
+    call .kfy
+    mov [V + V_Y_MODE], eax
+    ; riempie sub_modes[(idy + y2) * 2 + idx + x2]
+    xor r8d, r8d
+.f1:
+    xor r9d, r9d
+.f2:
+    lea ecx, [rbx + r8]
+    lea ecx, [rcx * 2 + rbp]
+    add ecx, r9d
+    mov [V + V_SUB_MODES + rcx], al
+    inc r9d
+    cmp r9d, r12d
+    jb .f2
+    inc r8d
+    cmp r8d, r13d
+    jb .f1
+    add ebp, r12d
+    cmp ebp, 2
+    jb .sx
+    add ebx, r13d
+    cmp ebx, 2
+    jb .sy
+.uv:
+    mov eax, [V + V_Y_MODE]
+    imul eax, eax, 9
+    lea rdx, [vt_kf_uv_mode]
+    add rdx, rax
+    lea rdi, [V + V_BD]
+    lea rsi, [vt_t_intra]
+    call bd_tree
+    mov [V + V_UV_MODE], eax
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+.kfy:                                   ; eax = sopra, ecx = sinistra -> eax = modo
+    imul eax, eax, 90
+    imul ecx, ecx, 9
+    add eax, ecx
+    lea rdx, [vt_kf_y_mode]
+    add rdx, rax
+    lea rdi, [V + V_BD]
+    lea rsi, [vt_t_intra]
+    jmp bd_tree
+
+; inter_segment_id
+inter_segment_id:
+    push rbx
+    push r12
+    push r13
+    cmp dword [V + V_SEG_EN], 0
+    jne .en
+    mov dword [V + V_SEGMENT_ID], 0
+    jmp .ret
+.en:
+    ; predetto: minimo di prev_seg sul blocco visibile
+    mov eax, [V + V_MI_SIZE]
+    lea rcx, [vt_n8w]
+    movzx r8d, byte [rcx + rax]
+    lea rcx, [vt_n8h]
+    movzx r9d, byte [rcx + rax]
+    mov eax, [V + V_MI_COLS]
+    sub eax, [V + V_MI_COL]
+    cmp r8d, eax
+    cmova r8d, eax                      ; xm
+    mov eax, [V + V_MI_ROWS]
+    sub eax, [V + V_MI_ROW]
+    cmp r9d, eax
+    cmova r9d, eax                      ; ym
+    mov ebx, 7
+    mov eax, [V + V_MI_ROW]
+    imul eax, [V + V_MI_STRIDE]
+    add eax, [V + V_MI_COL]
+    mov rsi, [V + V_PREV_SEG]
+    add rsi, rax
+    xor ecx, ecx
+.py:
+    xor edx, edx
+.px:
+    movzx eax, byte [rsi + rdx]
+    cmp eax, ebx
+    cmovb ebx, eax
+    inc edx
+    cmp edx, r8d
+    jb .px
+    movsxd rax, dword [V + V_MI_STRIDE]
+    add rsi, rax
+    inc ecx
+    cmp ecx, r9d
+    jb .py
+    cmp dword [V + V_SEG_MAP], 0
+    jne .map
+    mov [V + V_SEGMENT_ID], ebx
+    jmp .ret
+.map:
+    cmp dword [V + V_SEG_TEMPORAL], 0
+    jne .temp
+    call read_seg_tree
+    jmp .ret
+.temp:
+    mov eax, [V + V_MI_ROW]
+    and eax, 7
+    movzx ecx, byte [V + V_LEFT_SEG + rax]
+    mov eax, [V + V_MI_COL]
+    movzx eax, byte [V + V_ABOVE_SEG + rax]
+    add eax, ecx
+    movzx esi, byte [V + V_SEG_PRED + rax]
+    lea rdi, [V + V_BD]
+    call bd_read
+    mov r12d, eax                       ; seg_id_predicted
+    test eax, eax
+    jz .t1
+    mov [V + V_SEGMENT_ID], ebx
+    jmp .t2
+.t1:
+    call read_seg_tree
+.t2:
+    mov eax, [V + V_MI_SIZE]
+    lea rcx, [vt_n8w]
+    movzx ecx, byte [rcx + rax]
+    mov edx, [V + V_MI_COL]
+    lea rdi, [V + V_ABOVE_SEG + rdx]
+    mov eax, r12d
+    rep stosb
+    mov eax, [V + V_MI_SIZE]
+    lea rcx, [vt_n8h]
+    movzx ecx, byte [rcx + rax]
+    mov edx, [V + V_MI_ROW]
+.t3:
+    mov eax, edx
+    and eax, 7
+    mov [V + V_LEFT_SEG + rax], r12b
+    inc edx
+    dec ecx
+    jnz .t3
+.ret:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; intra_block_mode_info: blocco intra in un fotogramma inter
+intra_block_mode_info:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    sub rsp, 8
+    mov dword [V + V_REF_FRAME], 0
+    mov dword [V + V_REF_FRAME + 4], -1
+    mov eax, [V + V_MI_SIZE]
+    cmp eax, BLOCK_8X8
+    jb .sub
+    lea rcx, [vt_size_group]
+    movzx ebx, byte [rcx + rax]         ; ctx
+    call .ym
+    mov [V + V_Y_MODE], eax
+    imul eax, eax, 0x01010101
+    mov [V + V_SUB_MODES], eax
+    jmp .uv
+.sub:
+    lea rcx, [vt_n4w]
+    movzx r12d, byte [rcx + rax]
+    lea rcx, [vt_n4h]
+    movzx r13d, byte [rcx + rax]
+    xor ebp, ebp                        ; idy
+.sy:
+    xor r8d, r8d                        ; idx
+.sx:
+    push r8
+    push r8
+    xor ebx, ebx
+    call .ym
+    pop r8
+    pop r8
+    mov [V + V_Y_MODE], eax
+    xor r9d, r9d
+.f1:
+    xor r10d, r10d
+.f2:
+    lea ecx, [rbp + r9]
+    lea ecx, [rcx * 2 + r8]
+    add ecx, r10d
+    mov [V + V_SUB_MODES + rcx], al
+    inc r10d
+    cmp r10d, r12d
+    jb .f2
+    inc r9d
+    cmp r9d, r13d
+    jb .f1
+    add r8d, r12d
+    cmp r8d, 2
+    jb .sx
+    add ebp, r13d
+    cmp ebp, 2
+    jb .sy
+.uv:
+    mov ebx, [V + V_Y_MODE]
+    imul eax, ebx, 9
+    lea rdx, [V + V_FC + FC_UV_MODE + rax]
+    lea rdi, [V + V_BD]
+    lea rsi, [vt_t_intra]
+    call bd_tree
+    mov [V + V_UV_MODE], eax
+    imul ecx, ebx, 10
+    add ecx, eax
+    inc dword [V + V_CNT + CN_UV_MODE + rcx * 4]
+    add rsp, 8
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+.ym:                                    ; ebx = ctx -> eax = modo (e conteggio)
+    imul eax, ebx, 9
+    lea rdx, [V + V_FC + FC_Y_MODE + rax]
+    lea rdi, [V + V_BD]
+    lea rsi, [vt_t_intra]
+    call bd_tree
+    imul ecx, ebx, 10
+    add ecx, eax
+    inc dword [V + V_CNT + CN_INTRA_MODE + rcx * 4]
+    ret
+
+; stato di un vicino per le tabelle dei contesti: 0 assente, 1 + ref0 * 5 + ref1 + 1
+; -> eax = stato sopra * 21 + stato a sinistra
+ref_ctx_index:
+    xor eax, eax
+    cmp dword [V + V_AVAIL_U], 0
+    je .a
+    imul eax, [V + V_ABOVE_REF], 5
+    add eax, [V + V_ABOVE_REF + 4]
+    add eax, 2
+.a:
+    imul eax, eax, 21
+    cmp dword [V + V_AVAIL_L], 0
+    je .l
+    imul ecx, [V + V_LEFT_REF], 5
+    add ecx, [V + V_LEFT_REF + 4]
+    lea eax, [rax + rcx + 2]
+.l:
+    ret
+; indice della configurazione dei segni (sign_bias[1..3]) * 441
+sign_index:
+    mov ecx, [V + V_SIGN_BIAS + 4]
+    mov edx, [V + V_SIGN_BIAS + 8]
+    lea ecx, [rcx + rdx * 2]
+    mov edx, [V + V_SIGN_BIAS + 12]
+    lea ecx, [rcx + rdx * 4]
+    imul ecx, ecx, 441
+    ret
+
+; read_ref_frames
+read_ref_frames:
+    push rbx
+    push r12
+    push r13
+    mov ecx, 2                          ; SEG_LVL_REF_FRAME
+    call seg_active
+    jz .read
+    mov eax, [V + V_SEGMENT_ID]
+    shl eax, 4
+    mov eax, [V + V_SEG_FEAT + rax + 8]
+    mov [V + V_REF_FRAME], eax
+    mov dword [V + V_REF_FRAME + 4], -1
+    jmp .ret
+.read:
+    call ref_ctx_index
+    mov r12d, eax                       ; indice dei contesti
+    mov ebx, [V + V_REF_MODE]           ; comp_mode
+    cmp ebx, 2                          ; REFERENCE_MODE_SELECT
+    jne .c1
+    call sign_index
+    lea eax, [r12 + rcx]
+    lea rdx, [vt_ctx_cm]
+    movzx r13d, byte [rdx + rax]
+    movzx esi, byte [V + V_FC + FC_COMP_MODE + r13]
+    lea rdi, [V + V_BD]
+    call bd_read
+    mov ebx, eax
+    lea eax, [r13 * 2 + rax]
+    inc dword [V + V_CNT + CN_COMP_MODE + rax * 4]
+.c1:
+    cmp ebx, 1                          ; COMPOUND_REFERENCE
+    jne .single
+    call sign_index
+    lea eax, [r12 + rcx]
+    lea rdx, [vt_ctx_cr]
+    movzx r13d, byte [rdx + rax]
+    movzx esi, byte [V + V_FC + FC_COMP_REF + r13]
+    lea rdi, [V + V_BD]
+    call bd_read
+    lea ecx, [r13 * 2 + rax]
+    inc dword [V + V_CNT + CN_COMP_REF + rcx * 4]
+    mov ecx, [V + V_COMP_FIXED]
+    mov edx, [V + V_SIGN_BIAS + rcx * 4]   ; idx
+    mov [V + V_REF_FRAME + rdx * 4], ecx
+    xor edx, 1
+    mov eax, [V + V_COMP_VAR + rax * 4]
+    mov [V + V_REF_FRAME + rdx * 4], eax
+    jmp .ret
+.single:
+    lea rdx, [vt_ctx_p1]
+    movzx r13d, byte [rdx + r12]
+    movzx esi, byte [V + V_FC + FC_SINGLE_REF + r13 * 2]
+    lea rdi, [V + V_BD]
+    call bd_read
+    lea ecx, [r13 * 4 + rax]            ; [ctx][0][bit]
+    inc dword [V + V_CNT + CN_SINGLE_REF + rcx * 4]
+    mov ebx, 1                          ; LAST_FRAME
+    test eax, eax
+    jz .s1
+    lea rdx, [vt_ctx_p2]
+    movzx r13d, byte [rdx + r12]
+    movzx esi, byte [V + V_FC + FC_SINGLE_REF + r13 * 2 + 1]
+    lea rdi, [V + V_BD]
+    call bd_read
+    lea ecx, [r13 * 4 + rax + 2]        ; [ctx][1][bit]
+    inc dword [V + V_CNT + CN_SINGLE_REF + rcx * 4]
+    lea ebx, [rax + 2]                  ; GOLDEN o ALTREF
+.s1:
+    mov [V + V_REF_FRAME], ebx
+    mov dword [V + V_REF_FRAME + 4], -1
+.ret:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; --- predizione dei vettori (6.5) ---
+; clamp_row: eax = valore, ecx = bordo -> eax
+clamp_row:
+    push rbx
+    mov edx, [V + V_MI_SIZE]
+    lea rbx, [vt_n8h]
+    movzx edx, byte [rbx + rdx]
+    mov ebx, [V + V_MI_ROWS]
+    sub ebx, edx
+    sub ebx, [V + V_MI_ROW]
+    shl ebx, 6
+    add ebx, ecx                        ; massimo
+    mov edx, [V + V_MI_ROW]
+    shl edx, 6
+    neg edx
+    sub edx, ecx                        ; minimo
+    cmp eax, edx
+    cmovl eax, edx
+    cmp eax, ebx
+    cmovg eax, ebx
+    pop rbx
+    ret
+clamp_col:
+    push rbx
+    mov edx, [V + V_MI_SIZE]
+    lea rbx, [vt_n8w]
+    movzx edx, byte [rbx + rdx]
+    mov ebx, [V + V_MI_COLS]
+    sub ebx, edx
+    sub ebx, [V + V_MI_COL]
+    shl ebx, 6
+    add ebx, ecx
+    mov edx, [V + V_MI_COL]
+    shl edx, 6
+    neg edx
+    sub edx, ecx
+    cmp eax, edx
+    cmovl eax, edx
+    cmp eax, ebx
+    cmovg eax, ebx
+    pop rbx
+    ret
+; add_ref: eax = riga, edx = colonna (cambia ecx)
+add_ref:
+    mov ecx, [V + V_REF_COUNT]
+    cmp ecx, 2
+    jae .r
+    test ecx, ecx
+    jz .add
+    cmp eax, [V + V_REF_LIST]
+    jne .add
+    cmp edx, [V + V_REF_LIST + 4]
+    je .r
+.add:
+    mov [V + V_REF_LIST + rcx * 8], eax
+    mov [V + V_REF_LIST + rcx * 8 + 4], edx
+    inc dword [V + V_REF_COUNT]
+.r:
+    ret
+; add_same: rsi = blocco, edi = riferimento
+add_same:
+    movsx eax, byte [rsi + MI_REF]
+    cmp eax, edi
+    jne .j1
+    movsx eax, word [rsi + MI_MV + 12]
+    movsx edx, word [rsi + MI_MV + 14]
+    jmp add_ref
+.j1:
+    movsx eax, byte [rsi + MI_REF + 1]
+    cmp eax, edi
+    jne .r
+    movsx eax, word [rsi + MI_MV + 16 + 12]
+    movsx edx, word [rsi + MI_MV + 16 + 14]
+    jmp add_ref
+.r:
+    ret
+; add_diff: rsi = blocco, edi = riferimento (cambia rax, rcx, rdx, r8, r9, r10)
+add_diff:
+    movsx r8d, byte [rsi + MI_REF]
+    movsx r9d, byte [rsi + MI_REF + 1]
+    mov eax, [rsi + MI_MV + 12]
+    xor r10d, r10d
+    cmp eax, [rsi + MI_MV + 16 + 12]
+    sete r10b                           ; stessi vettori
+    test r8d, r8d
+    jle .s
+    cmp r8d, edi
+    je .s
+    movsx eax, word [rsi + MI_MV + 12]
+    movsx edx, word [rsi + MI_MV + 14]
+    mov ecx, [V + V_SIGN_BIAS + r8 * 4]
+    cmp ecx, [V + V_SIGN_BIAS + rdi * 4]
+    je .a1
+    neg eax
+    neg edx
+.a1:
+    call add_ref
+.s:
+    test r9d, r9d
+    jle .r
+    cmp r9d, edi
+    je .r
+    test r10d, r10d
+    jnz .r
+    movsx eax, word [rsi + MI_MV + 16 + 12]
+    movsx edx, word [rsi + MI_MV + 16 + 14]
+    mov ecx, [V + V_SIGN_BIAS + r9 * 4]
+    cmp ecx, [V + V_SIGN_BIAS + rdi * 4]
+    je .a2
+    neg eax
+    neg edx
+.a2:
+    jmp add_ref
+.r:
+    ret
+
+; find_mv_refs: edi = riferimento, esi = sottoblocco (-1 = tutto il blocco)
+FM_CAND  equ 0                          ; 8 puntatori
+FM_REF   equ 64
+FM_BLK   equ 68
+FM_DIFF  equ 72
+FM_CNT   equ 76
+FM_FR    equ 88
+global find_mv_refs
+find_mv_refs:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, FM_FR
+    mov [rsp + FM_REF], edi
+    mov [rsp + FM_BLK], esi
+    xor eax, eax
+    mov [V + V_REF_COUNT], eax
+    mov [rsp + FM_DIFF], eax
+    mov [rsp + FM_CNT], eax
+    mov [V + V_REF_LIST], rax
+    mov [V + V_REF_LIST + 8], rax
+    mov eax, [V + V_MI_SIZE]
+    shl eax, 4
+    lea r12, [vt_mv_ref_blocks]
+    add r12, rax                        ; r12 = posizioni (riga, colonna) con segno
+    xor ebx, ebx
+.cand:
+    movsx eax, byte [r12 + rbx * 2]
+    add eax, [V + V_MI_ROW]
+    movsx ecx, byte [r12 + rbx * 2 + 1]
+    add ecx, [V + V_MI_COL]
+    mov qword [rsp + FM_CAND + rbx * 8], 0
+    test eax, eax
+    js .cn
+    cmp eax, [V + V_MI_ROWS]
+    jge .cn
+    cmp ecx, [V + V_COL_START]
+    jl .cn
+    cmp ecx, [V + V_COL_END]
+    jge .cn
+    call mi_ptr
+    mov [rsp + FM_CAND + rbx * 8], rax
+.cn:
+    inc ebx
+    cmp ebx, 8
+    jb .cand
+    ; i primi due: vettore del sottoblocco e contatore dei modi
+    mov edi, [rsp + FM_REF]
+    xor ebx, ebx
+.f2:
+    mov rsi, [rsp + FM_CAND + rbx * 8]
+    test rsi, rsi
+    jz .f2n
+    mov dword [rsp + FM_DIFF], 1
+    movzx eax, byte [rsi + MI_Y_MODE]
+    lea rcx, [vt_mode_2_counter]
+    movzx eax, byte [rcx + rax]
+    add [rsp + FM_CNT], eax
+    xor r13d, r13d                      ; j
+.f2j:
+    movsx eax, byte [rsi + MI_REF + r13]
+    cmp eax, edi
+    jne .f2jn
+    mov eax, 3
+    mov ecx, [rsp + FM_BLK]
+    test ecx, ecx
+    js .f2i
+    xor edx, edx
+    cmp byte [r12 + rbx * 2 + 1], 0
+    sete dl
+    lea ecx, [rcx * 2 + rdx]
+    lea rdx, [vt_idx_n_col]
+    movzx eax, byte [rdx + rcx]
+.f2i:
+    mov ecx, r13d
+    shl ecx, 4
+    lea rcx, [rcx + rax * 4]
+    movsx eax, word [rsi + MI_MV + rcx]
+    movsx edx, word [rsi + MI_MV + rcx + 2]
+    call add_ref
+    jmp .f2n
+.f2jn:
+    inc r13d
+    cmp r13d, 2
+    jb .f2j
+.f2n:
+    inc ebx
+    cmp ebx, 2
+    jb .f2
+    ; gli altri vicini con lo stesso riferimento
+.f3:
+    mov rsi, [rsp + FM_CAND + rbx * 8]
+    test rsi, rsi
+    jz .f3n
+    mov dword [rsp + FM_DIFF], 1
+    call add_same
+.f3n:
+    inc ebx
+    cmp ebx, 8
+    jb .f3
+    ; il blocco nello stesso posto del fotogramma precedente
+    xor r14d, r14d
+    cmp dword [V + V_USE_PREV_MVS], 0
+    je .p1
+    mov eax, [V + V_MI_ROW]
+    imul eax, [V + V_MI_STRIDE]
+    add eax, [V + V_MI_COL]
+    cdqe
+    shl rax, 6
+    mov r14, [V + V_PREV_MI]
+    add r14, rax
+    mov rsi, r14
+    call add_same
+.p1:
+    cmp dword [rsp + FM_DIFF], 0
+    je .p2
+    xor ebx, ebx
+.f4:
+    mov rsi, [rsp + FM_CAND + rbx * 8]
+    test rsi, rsi
+    jz .f4n
+    call add_diff
+.f4n:
+    inc ebx
+    cmp ebx, 8
+    jb .f4
+.p2:
+    test r14, r14
+    jz .p3
+    mov rsi, r14
+    call add_diff
+.p3:
+    mov eax, [rsp + FM_CNT]
+    lea rcx, [vt_counter_to_ctx]
+    movzx eax, byte [rcx + rax]
+    mov [V + V_MODE_CTX + rdi * 4], eax
+    xor ebx, ebx
+.cl:
+    mov eax, [V + V_REF_LIST + rbx * 8]
+    mov ecx, 128                        ; MV_BORDER
+    call clamp_row
+    mov [V + V_REF_LIST + rbx * 8], eax
+    mov eax, [V + V_REF_LIST + rbx * 8 + 4]
+    mov ecx, 128
+    call clamp_col
+    mov [V + V_REF_LIST + rbx * 8 + 4], eax
+    inc ebx
+    cmp ebx, 2
+    jb .cl
+    add rsp, FM_FR
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; use_hp: eax = riga, edx = colonna -> eax = 1 se la precisione di 1/8 e' usabile (cambia ecx)
+use_hp:
+    mov ecx, eax
+    neg ecx
+    cmovs ecx, eax
+    shr ecx, 3
+    cmp ecx, 8
+    jae .no
+    mov ecx, edx
+    neg ecx
+    cmovs ecx, edx
+    shr ecx, 3
+    cmp ecx, 8
+    jae .no
+    mov eax, 1
+    ret
+.no:
+    xor eax, eax
+    ret
+
+; find_best_ref_mvs: edi = lista
+find_best_ref_mvs:
+    push rbx
+    push r12
+    push r13
+    mov r12d, edi
+    xor ebx, ebx
+.l:
+    mov r8d, [V + V_REF_LIST + rbx * 8]
+    mov r9d, [V + V_REF_LIST + rbx * 8 + 4]
+    cmp dword [V + V_ALLOW_HP], 0
+    je .round
+    mov eax, r8d
+    mov edx, r9d
+    call use_hp
+    test eax, eax
+    jnz .cl
+.round:
+    ; numeri dispari verso lo zero
+    test r8d, 1
+    jz .r1
+    mov eax, -1
+    mov ecx, 1
+    test r8d, r8d
+    cmovs eax, ecx
+    add r8d, eax
+.r1:
+    test r9d, 1
+    jz .cl
+    mov eax, -1
+    mov ecx, 1
+    test r9d, r9d
+    cmovs eax, ecx
+    add r9d, eax
+.cl:
+    mov eax, r8d
+    mov ecx, (160 - 4) << 3
+    push r9
+    call clamp_row
+    pop r9
+    mov [V + V_REF_LIST + rbx * 8], eax
+    mov eax, r9d
+    mov ecx, (160 - 4) << 3
+    call clamp_col
+    mov [V + V_REF_LIST + rbx * 8 + 4], eax
+    inc ebx
+    cmp ebx, 2
+    jb .l
+    mov rax, [V + V_REF_LIST]
+    mov [V + V_NEAREST + r12 * 8], rax
+    mov [V + V_BEST + r12 * 8], rax
+    mov rax, [V + V_REF_LIST + 8]
+    mov [V + V_NEAR + r12 * 8], rax
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; append_sub8x8_mvs: edi = sottoblocco, esi = lista
+append_sub8x8_mvs:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    sub rsp, 40                         ; sub[3] (qword) + appoggio
+    mov r12d, edi
+    mov r13d, esi
+    mov edi, [V + V_REF_FRAME + rsi * 4]
+    mov esi, r12d
+    call find_mv_refs
+    mov ebp, r13d
+    shl ebp, 5                          ; block_mvs[lista]
+    xor ebx, ebx                        ; dst
+    test r12d, r12d
+    jnz .b1
+    mov rax, [V + V_REF_LIST]
+    mov [rsp], rax
+    mov rax, [V + V_REF_LIST + 8]
+    mov [rsp + 8], rax
+    mov ebx, 2
+    jmp .tail
+.b1:
+    cmp r12d, 2
+    ja .b3
+    mov rax, [V + V_BLOCK_MVS + rbp]
+    mov [rsp], rax
+    mov ebx, 1
+    jmp .tail
+.b3:
+    mov rax, [V + V_BLOCK_MVS + rbp + 16]
+    mov [rsp], rax
+    mov ebx, 1
+    mov ecx, 1                          ; idx = 1, 0
+.b4:
+    cmp ebx, 2
+    jae .tail
+    mov rax, [V + V_BLOCK_MVS + rbp + rcx * 8]
+    cmp rax, [rsp]
+    je .b5
+    mov [rsp + rbx * 8], rax
+    inc ebx
+.b5:
+    dec ecx
+    jns .b4
+.tail:
+    xor ecx, ecx
+.t1:
+    cmp ebx, 2
+    jae .t3
+    cmp ecx, 2
+    jae .t2
+    mov rax, [V + V_REF_LIST + rcx * 8]
+    cmp rax, [rsp]
+    je .t1n
+    mov [rsp + rbx * 8], rax
+    inc ebx
+.t1n:
+    inc ecx
+    jmp .t1
+.t2:
+    mov qword [rsp + rbx * 8], 0
+.t3:
+    mov rax, [rsp]
+    mov [V + V_NEAREST + r13 * 8], rax
+    mov rax, [rsp + 8]
+    mov [V + V_NEAR + r13 * 8], rax
+    add rsp, 40
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; read_mv_component: edi = componente -> eax
+read_mv_component:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    sub rsp, 16
+    mov ebx, edi                        ; comp
+    movzx esi, byte [V + V_FC + FC_MV_SIGN + rbx]
+    lea rdi, [V + V_BD]
+    call bd_read
+    mov r14d, eax                       ; segno
+    lea ecx, [rbx * 2 + rax]
+    inc dword [V + V_CNT + CN_MV_SIGN + rcx * 4]
+    imul eax, ebx, 10
+    lea rdx, [V + V_FC + FC_MV_CLASS + rax]
+    lea rdi, [V + V_BD]
+    lea rsi, [vt_t_mv_class]
+    call bd_tree
+    mov ebp, eax                        ; classe
+    imul ecx, ebx, 11
+    add ecx, eax
+    inc dword [V + V_CNT + CN_MV_CLASS + rcx * 4]
+    test ebp, ebp
+    jnz .big
+    movzx esi, byte [V + V_FC + FC_MV_CLASS0_BIT + rbx]
+    lea rdi, [V + V_BD]
+    call bd_read
+    mov r12d, eax                       ; b0
+    lea ecx, [rbx * 2 + rax]
+    inc dword [V + V_CNT + CN_MV_CLASS0_BIT + rcx * 4]
+    lea eax, [rbx * 2 + r12]
+    imul eax, eax, 3
+    lea rdx, [V + V_FC + FC_MV_CLASS0_FR + rax]
+    lea rdi, [V + V_BD]
+    lea rsi, [vt_t_mv_fr]
+    call bd_tree
+    mov r13d, eax                       ; fr
+    lea ecx, [rbx * 2 + r12]
+    lea ecx, [rax + rcx * 4]
+    inc dword [V + V_CNT + CN_MV_CLASS0_FR + rcx * 4]
+    mov eax, 1
+    cmp dword [V + V_USE_HP], 0
+    je .h0
+    movzx esi, byte [V + V_FC + FC_MV_CLASS0_HP + rbx]
+    lea rdi, [V + V_BD]
+    call bd_read
+.h0:
+    lea ecx, [rbx * 2 + rax]
+    inc dword [V + V_CNT + CN_MV_CLASS0_HP + rcx * 4]
+    ; mag = ((b0 << 3) | (fr << 1) | hp) + 1
+    shl r12d, 3
+    lea r12d, [r12 + r13 * 2]
+    or r12d, eax
+    lea eax, [r12 + 1]
+    jmp .sign
+.big:
+    xor r12d, r12d                      ; d
+    xor r13d, r13d                      ; i
+.bits:
+    cmp r13d, ebp
+    jae .bd
+    imul eax, ebx, 10
+    add eax, r13d
+    movzx esi, byte [V + V_FC + FC_MV_BITS + rax]
+    lea rdi, [V + V_BD]
+    call bd_read
+    imul ecx, ebx, 10
+    add ecx, r13d
+    lea ecx, [rcx * 2 + rax]
+    inc dword [V + V_CNT + CN_MV_BITS + rcx * 4]
+    mov ecx, r13d
+    shl eax, cl
+    or r12d, eax
+    inc r13d
+    jmp .bits
+.bd:
+    imul eax, ebx, 3
+    lea rdx, [V + V_FC + FC_MV_FR + rax]
+    lea rdi, [V + V_BD]
+    lea rsi, [vt_t_mv_fr]
+    call bd_tree
+    mov r13d, eax                       ; fr
+    lea ecx, [rbx * 4 + rax]
+    inc dword [V + V_CNT + CN_MV_FR + rcx * 4]
+    mov eax, 1
+    cmp dword [V + V_USE_HP], 0
+    je .h1
+    movzx esi, byte [V + V_FC + FC_MV_HP + rbx]
+    lea rdi, [V + V_BD]
+    call bd_read
+.h1:
+    lea ecx, [rbx * 2 + rax]
+    inc dword [V + V_CNT + CN_MV_HP + rcx * 4]
+    ; mag = (2 << (cls + 2)) + ((d << 3) | (fr << 1) | hp) + 1
+    shl r12d, 3
+    lea r12d, [r12 + r13 * 2]
+    or r12d, eax
+    mov ecx, ebp
+    add ecx, 2
+    mov eax, 2
+    shl eax, cl
+    lea eax, [rax + r12 + 1]
+    jmp .sign
+.sign:
+    test r14d, r14d
+    jz .ret
+    neg eax
+.ret:
+    add rsp, 16
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; read_mv: edi = lista
+read_mv:
+    push rbx
+    push r12
+    push r13
+    mov ebx, edi
+    xor eax, eax
+    cmp dword [V + V_ALLOW_HP], 0
+    je .h
+    mov eax, [V + V_BEST + rbx * 8]
+    mov edx, [V + V_BEST + rbx * 8 + 4]
+    call use_hp
+.h:
+    mov [V + V_USE_HP], eax
+    lea rdi, [V + V_BD]
+    lea rsi, [vt_t_mv_joint]
+    lea rdx, [V + V_FC + FC_MV_JOINT]
+    call bd_tree
+    inc dword [V + V_CNT + CN_MV_JOINT + rax * 4]
+    mov r13d, eax                       ; joint
+    xor r12d, r12d                      ; d0
+    cmp r13d, 2
+    jb .c1
+    xor edi, edi
+    call read_mv_component
+    mov r12d, eax
+.c1:
+    xor eax, eax                        ; d1
+    test r13d, 1
+    jz .c2
+    mov edi, 1
+    call read_mv_component
+.c2:
+    add eax, [V + V_BEST + rbx * 8 + 4]
+    mov [V + V_MV + rbx * 8 + 4], eax
+    add r12d, [V + V_BEST + rbx * 8]
+    mov [V + V_MV + rbx * 8], r12d
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; assign_mv: edi = compound
+assign_mv:
+    push rbx
+    push r12
+    sub rsp, 8
+    mov r12d, edi
+    mov qword [V + V_MV + 8], 0
+    xor ebx, ebx
+.l:
+    mov eax, [V + V_Y_MODE]
+    cmp eax, NEWMV
+    jne .a1
+    mov edi, ebx
+    call read_mv
+    jmp .n
+.a1:
+    xor ecx, ecx
+    cmp eax, NEARESTMV
+    jne .a2
+    mov rcx, [V + V_NEAREST + rbx * 8]
+.a2:
+    cmp eax, NEARMV
+    jne .a3
+    mov rcx, [V + V_NEAR + rbx * 8]
+.a3:
+    mov [V + V_MV + rbx * 8], rcx
+.n:
+    inc ebx
+    cmp ebx, r12d
+    jbe .l
+    add rsp, 8
+    pop r12
+    pop rbx
+    ret
+
+; read_inter_mode -> eax = 0..3 (da sommare a NEARESTMV)
+read_inter_mode:
+    push rbx
+    mov eax, [V + V_REF_FRAME]
+    mov ebx, [V + V_MODE_CTX + rax * 4]
+    imul eax, ebx, 3
+    lea rdx, [V + V_FC + FC_INTER_MODE + rax]
+    lea rdi, [V + V_BD]
+    lea rsi, [vt_t_inter_mode]
+    call bd_tree
+    lea ecx, [rbx * 4 + rax]
+    inc dword [V + V_CNT + CN_INTER_MODE + rcx * 4]
+    pop rbx
+    ret
+
+; inter_block_mode_info
+inter_block_mode_info:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8
+    call read_ref_frames
+    xor ebx, ebx
+.r:
+    mov edi, [V + V_REF_FRAME + rbx * 4]
+    test edi, edi
+    jle .rn
+    mov esi, -1
+    call find_mv_refs
+    mov edi, ebx
+    call find_best_ref_mvs
+.rn:
+    inc ebx
+    cmp ebx, 2
+    jb .r
+    xor r15d, r15d
+    cmp dword [V + V_REF_FRAME + 4], 0
+    setg r15b                           ; compound
+    mov ecx, 3                          ; SEG_LVL_SKIP
+    call seg_active
+    jz .m1
+    mov dword [V + V_Y_MODE], ZEROMV
+    jmp .m2
+.m1:
+    cmp dword [V + V_MI_SIZE], BLOCK_8X8
+    jb .m2
+    call read_inter_mode
+    add eax, NEARESTMV
+    mov [V + V_Y_MODE], eax
+.m2:
+    ; filtro di interpolazione
+    mov eax, [V + V_INTERP_FILTER]
+    cmp eax, SWITCHABLE
+    jne .f9
+    mov r12d, 3                         ; li
+    cmp dword [V + V_LEFT_REF], 0
+    jle .f1
+    call mi_left
+    test rax, rax
+    jz .f1
+    movzx r12d, byte [rax + MI_INTERP]
+.f1:
+    mov r13d, 3                         ; ai
+    cmp dword [V + V_ABOVE_REF], 0
+    jle .f2
+    call mi_above
+    test rax, rax
+    jz .f2
+    movzx r13d, byte [rax + MI_INTERP]
+.f2:
+    mov ebx, r12d                       ; li == ai -> li
+    cmp r12d, r13d
+    je .f3
+    mov ebx, r13d
+    cmp r12d, 3                         ; li == 3 (ai != 3) -> ai
+    je .f3
+    mov ebx, r12d
+    cmp r13d, 3                         ; ai == 3 -> li
+    je .f3
+    mov ebx, 3
+.f3:
+    lea eax, [rbx * 2]
+    lea rdx, [V + V_FC + FC_INTERP_FILTER + rax]
+    lea rdi, [V + V_BD]
+    lea rsi, [vt_t_interp]
+    call bd_tree
+    imul ecx, ebx, 3
+    add ecx, eax
+    inc dword [V + V_CNT + CN_INTERP_FILTER + rcx * 4]
+.f9:
+    mov [V + V_INTERP], eax
+    ; vettori dei sottoblocchi
+    xor eax, eax
+    lea rdi, [V + V_BLOCK_MVS]
+    mov ecx, 8
+    rep stosq
+    mov eax, [V + V_MI_SIZE]
+    cmp eax, BLOCK_8X8
+    jae .big
+    lea rcx, [vt_n4w]
+    movzx r12d, byte [rcx + rax]        ; w
+    lea rcx, [vt_n4h]
+    movzx r13d, byte [rcx + rax]        ; h
+    xor ebp, ebp                        ; idy
+.sy:
+    xor r14d, r14d                      ; idx
+.sx:
+    call read_inter_mode
+    add eax, NEARESTMV
+    mov [V + V_Y_MODE], eax
+    cmp eax, NEARMV
+    ja .s1
+    xor ebx, ebx
+.s0:
+    lea edi, [rbp * 2 + r14]
+    mov esi, ebx
+    call append_sub8x8_mvs
+    inc ebx
+    cmp ebx, r15d
+    jbe .s0
+.s1:
+    mov edi, r15d
+    call assign_mv
+    ; block_mvs[rl][(idy + y2) * 2 + idx + x2] = mv[rl]
+    xor r8d, r8d
+.s2:
+    xor r9d, r9d
+.s3:
+    lea ecx, [rbp + r8]
+    lea ecx, [rcx * 2 + r14]
+    add ecx, r9d
+    mov rax, [V + V_MV]
+    mov [V + V_BLOCK_MVS + rcx * 8], rax
+    test r15d, r15d
+    jz .s4
+    mov rax, [V + V_MV + 8]
+    mov [V + V_BLOCK_MVS + 32 + rcx * 8], rax
+.s4:
+    inc r9d
+    cmp r9d, r12d
+    jb .s3
+    inc r8d
+    cmp r8d, r13d
+    jb .s2
+    add r14d, r12d
+    cmp r14d, 2
+    jb .sx
+    add ebp, r13d
+    cmp ebp, 2
+    jb .sy
+    jmp .ret
+.big:
+    mov edi, r15d
+    call assign_mv
+    mov rax, [V + V_MV]
+    xor ecx, ecx
+.b1:
+    mov [V + V_BLOCK_MVS + rcx * 8], rax
+    inc ecx
+    cmp ecx, 4
+    jb .b1
+    test r15d, r15d
+    jz .ret
+    mov rax, [V + V_MV + 8]
+.b2:
+    mov [V + V_BLOCK_MVS + rcx * 8], rax
+    inc ecx
+    cmp ecx, 8
+    jb .b2
+.ret:
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; inter_frame_mode_info: blocco di un fotogramma inter
+global inter_frame_mode_info
+inter_frame_mode_info:
+    push rbx
+    push r12
+    push r13
+    call mi_above
+    mov r12, rax
+    call mi_left
+    mov r13, rax
+    ; riferimenti dei vicini
+    xor eax, eax
+    mov ecx, -1
+    test r13, r13
+    jz .l1
+    movsx eax, byte [r13 + MI_REF]
+    movsx ecx, byte [r13 + MI_REF + 1]
+.l1:
+    mov [V + V_LEFT_REF], eax
+    mov [V + V_LEFT_REF + 4], ecx
+    xor edx, edx
+    test eax, eax
+    setle dl
+    mov [V + V_LEFT_INTRA], edx
+    xor edx, edx
+    cmp ecx, -1
+    setle dl
+    mov [V + V_LEFT_SINGLE], edx
+    xor eax, eax
+    mov ecx, -1
+    test r12, r12
+    jz .a1
+    movsx eax, byte [r12 + MI_REF]
+    movsx ecx, byte [r12 + MI_REF + 1]
+.a1:
+    mov [V + V_ABOVE_REF], eax
+    mov [V + V_ABOVE_REF + 4], ecx
+    xor edx, edx
+    test eax, eax
+    setle dl
+    mov [V + V_ABOVE_INTRA], edx
+    xor edx, edx
+    cmp ecx, -1
+    setle dl
+    mov [V + V_ABOVE_SINGLE], edx
+    call inter_segment_id
+    call read_skip
+    ; is_inter
+    mov ecx, 2                          ; SEG_LVL_REF_FRAME
+    call seg_active
+    jz .i1
+    mov eax, [V + V_SEGMENT_ID]
+    shl eax, 4
+    xor ecx, ecx
+    cmp dword [V + V_SEG_FEAT + rax + 8], 0
+    setne cl
+    mov [V + V_IS_INTER], ecx
+    jmp .i9
+.i1:
+    xor ebx, ebx                        ; ctx
+    test r12, r12
+    jz .i3
+    test r13, r13
+    jz .i2
+    ; entrambi: (L && A) ? 3 : (L || A)
+    mov eax, [V + V_LEFT_INTRA]
+    mov ecx, [V + V_ABOVE_INTRA]
+    mov ebx, eax
+    or ebx, ecx
+    and eax, ecx
+    jz .i5
+    mov ebx, 3
+    jmp .i5
+.i2:
+    mov ebx, [V + V_ABOVE_INTRA]
+    add ebx, ebx
+    jmp .i5
+.i3:
+    test r13, r13
+    jz .i5
+    mov ebx, [V + V_LEFT_INTRA]
+    add ebx, ebx
+.i5:
+    movzx esi, byte [V + V_FC + FC_IS_INTER + rbx]
+    lea rdi, [V + V_BD]
+    call bd_read
+    mov [V + V_IS_INTER], eax
+    lea ecx, [rbx * 2 + rax]
+    inc dword [V + V_CNT + CN_IS_INTER + rcx * 4]
+.i9:
+    ; read_tx_size(!skip || !is_inter)
+    xor edi, edi
+    cmp dword [V + V_SKIP], 0
+    sete dil
+    cmp dword [V + V_IS_INTER], 0
+    jne .t1
+    mov edi, 1
+.t1:
+    call read_tx_size
+    cmp dword [V + V_IS_INTER], 0
+    je .intra
+    call inter_block_mode_info
+    jmp .ret
+.intra:
+    call intra_block_mode_info
+.ret:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; =============================================================================
+;  Blocchi, partizioni, tile (specifica 6.4)
+; =============================================================================
+; decode_block: edi = riga, esi = colonna, edx = dimensione
+global decode_block
+decode_block:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 72                         ; MI temporaneo (64) + allineamento
+    mov r12d, edi
+    mov r13d, esi
+    mov r14d, edx
+    mov [V + V_MI_ROW], edi
+    mov [V + V_MI_COL], esi
+    mov [V + V_MI_SIZE], edx
+    xor eax, eax
+    test edi, edi
+    setg al
+    mov [V + V_AVAIL_U], eax
+    xor eax, eax
+    cmp esi, [V + V_COL_START]
+    setg al
+    mov [V + V_AVAIL_L], eax
+    cmp dword [V + V_INTRA], 0
+    je .inter
+    call intra_frame_mode_info
+    jmp .res
+.inter:
+    call inter_frame_mode_info
+.res:
+    mov dword [V + V_EOB_TOTAL], 0
+    call residual
+    cmp dword [V + V_IS_INTER], 0
+    je .mi
+    cmp r14d, BLOCK_8X8
+    jb .mi
+    cmp dword [V + V_EOB_TOTAL], 0
+    jne .mi
+    mov dword [V + V_SKIP], 1
+.mi:
+    ; MI del blocco
+    mov rdi, rsp
+    xor eax, eax
+    mov ecx, 8
+    rep stosq
+    mov eax, [V + V_SKIP]
+    mov [rsp + MI_SKIP], al
+    mov eax, [V + V_TX_SIZE]
+    mov [rsp + MI_TX_SIZE], al
+    mov [rsp + MI_MI_SIZE], r14b
+    mov eax, [V + V_Y_MODE]
+    mov [rsp + MI_Y_MODE], al
+    mov eax, [V + V_SEGMENT_ID]
+    mov [rsp + MI_SEG_ID], al
+    mov eax, [V + V_UV_MODE]
+    mov [rsp + MI_UV_MODE], al
+    mov eax, [V + V_REF_FRAME]
+    mov [rsp + MI_REF], al
+    mov eax, [V + V_REF_FRAME + 4]
+    mov [rsp + MI_REF + 1], al
+    cmp dword [V + V_IS_INTER], 0
+    je .intra
+    mov eax, [V + V_INTERP]
+    mov [rsp + MI_INTERP], al
+    xor ecx, ecx
+.mv:
+    mov eax, [V + V_BLOCK_MVS + rcx * 4]
+    mov [rsp + MI_MV + rcx * 2], ax
+    inc ecx
+    cmp ecx, 16
+    jb .mv
+    jmp .store
+.intra:
+    mov eax, [V + V_SUB_MODES]
+    mov [rsp + MI_SUB_MODES], eax
+.store:
+    lea rcx, [vt_n8w]
+    movzx ebx, byte [rcx + r14]         ; bw
+    lea rcx, [vt_n8h]
+    movzx ebp, byte [rcx + r14]         ; bh
+    mov eax, [V + V_MI_COLS]
+    sub eax, r13d
+    cmp ebx, eax
+    cmova ebx, eax                      ; xm
+    mov eax, [V + V_MI_ROWS]
+    sub eax, r12d
+    cmp ebp, eax
+    cmova ebp, eax                      ; ym
+    movdqu xmm0, [rsp]
+    movdqu xmm1, [rsp + 16]
+    movdqu xmm2, [rsp + 32]
+    movdqu xmm3, [rsp + 48]
+    mov r15d, [V + V_SEGMENT_ID]
+    xor r8d, r8d                        ; y
+.sy:
+    lea eax, [r12 + r8]
+    imul eax, [V + V_MI_STRIDE]
+    add eax, r13d
+    cdqe
+    mov rsi, [V + V_CUR_SEG]
+    add rsi, rax
+    shl rax, 6
+    add rax, [V + V_MI]
+    xor ecx, ecx
+.sx:
+    movdqu [rax], xmm0
+    movdqu [rax + 16], xmm1
+    movdqu [rax + 32], xmm2
+    movdqu [rax + 48], xmm3
+    mov [rsi + rcx], r15b
+    add rax, 64
+    inc ecx
+    cmp ecx, ebx
+    jb .sx
+    inc r8d
+    cmp r8d, ebp
+    jb .sy
+    add rsp, 72
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; decode_partition: edi = riga, esi = colonna, edx = dimensione
+global decode_partition
+decode_partition:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 24
+    mov r12d, edi                       ; r
+    mov r13d, esi                       ; c
+    mov r14d, edx                       ; bsize
+    cmp edi, [V + V_MI_ROWS]
+    jge .ret
+    cmp esi, [V + V_MI_COLS]
+    jge .ret
+    lea rax, [vt_n8w]
+    movzx ebx, byte [rax + r14]         ; num8x8
+    mov ebp, ebx
+    shr ebp, 1                          ; half
+    ; contesto: bit (3 - bsl) di sopra e sinistra
+    lea rax, [vt_miwlog2]
+    movzx r15d, byte [rax + r14]        ; bsl
+    xor eax, eax                        ; above
+    xor edx, edx                        ; left
+    xor ecx, ecx
+.c1:
+    lea r8d, [r13 + rcx]
+    or al, [V + V_ABOVE_PART + r8]
+    lea r8d, [r12 + rcx]
+    and r8d, 7
+    or dl, [V + V_LEFT_PART + r8]
+    inc ecx
+    cmp ecx, ebx
+    jb .c1
+    mov ecx, 3
+    sub ecx, r15d
+    shr eax, cl
+    and eax, 1
+    shr edx, cl
+    and edx, 1
+    lea eax, [rax + rdx * 2]
+    lea r15d, [rax + r15 * 4]           ; ctx
+    mov [rsp], r15d
+    imul eax, r15d, 3
+    lea rdx, [vt_kf_partition + rax]
+    lea rcx, [V + V_FC + FC_PARTITION + rax]
+    cmp dword [V + V_INTRA], 0
+    cmove rdx, rcx                      ; probabilita'
+    ; hasRows, hasCols
+    lea eax, [r12 + rbp]
+    xor r8d, r8d
+    cmp eax, [V + V_MI_ROWS]
+    setl r8b
+    lea eax, [r13 + rbp]
+    xor r9d, r9d
+    cmp eax, [V + V_MI_COLS]
+    setl r9b
+    test r8d, r9d
+    jz .p1
+    lea rdi, [V + V_BD]
+    lea rsi, [vt_t_partition]
+    call bd_tree
+    jmp .p9
+.p1:
+    test r9d, r9d
+    jz .p2
+    movzx esi, byte [rdx + 1]
+    lea rdi, [V + V_BD]
+    call bd_read
+    lea eax, [rax * 2 + 1]              ; 1 HORZ, 3 SPLIT
+    jmp .p9
+.p2:
+    mov eax, 3
+    test r8d, r8d
+    jz .p9
+    movzx esi, byte [rdx + 2]
+    lea rdi, [V + V_BD]
+    call bd_read
+    add eax, 2                          ; 2 VERT, 3 SPLIT
+.p9:
+    mov r15d, eax                       ; partizione
+    mov ecx, [rsp]
+    lea ecx, [rax + rcx * 4]
+    inc dword [V + V_CNT + CN_PARTITION + rcx * 4]
+    imul eax, r15d, 13
+    add eax, r14d
+    lea rcx, [vt_subsize]
+    movzx eax, byte [rcx + rax]
+    mov [rsp + 4], eax                  ; sub
+    cmp eax, BLOCK_8X8
+    jb .one
+    test r15d, r15d
+    jz .one
+    cmp r15d, 1
+    je .horz
+    cmp r15d, 2
+    je .vert
+    ; split
+    mov edi, r12d
+    mov esi, r13d
+    mov edx, [rsp + 4]
+    call decode_partition
+    mov edi, r12d
+    lea esi, [r13 + rbp]
+    mov edx, [rsp + 4]
+    call decode_partition
+    lea edi, [r12 + rbp]
+    mov esi, r13d
+    mov edx, [rsp + 4]
+    call decode_partition
+    lea edi, [r12 + rbp]
+    lea esi, [r13 + rbp]
+    mov edx, [rsp + 4]
+    call decode_partition
+    jmp .ctx
+.one:
+    mov edi, r12d
+    mov esi, r13d
+    mov edx, eax
+    call decode_block
+    jmp .ctx
+.horz:
+    mov edi, r12d
+    mov esi, r13d
+    mov edx, eax
+    call decode_block
+    lea eax, [r12 + rbp]
+    cmp eax, [V + V_MI_ROWS]
+    jge .ctx
+    mov edi, eax
+    mov esi, r13d
+    mov edx, [rsp + 4]
+    call decode_block
+    jmp .ctx
+.vert:
+    mov edi, r12d
+    mov esi, r13d
+    mov edx, eax
+    call decode_block
+    lea eax, [r13 + rbp]
+    cmp eax, [V + V_MI_COLS]
+    jge .ctx
+    mov edi, r12d
+    mov esi, eax
+    mov edx, [rsp + 4]
+    call decode_block
+.ctx:
+    cmp r14d, BLOCK_8X8
+    je .c2
+    cmp r15d, 3
+    je .ret
+.c2:
+    mov eax, [rsp + 4]
+    lea rcx, [vt_b_wlog2]
+    movzx ecx, byte [rcx + rax]
+    mov edx, 15
+    shr edx, cl                         ; sopra
+    lea rcx, [vt_b_hlog2]
+    movzx ecx, byte [rcx + rax]
+    mov eax, 15
+    shr eax, cl                         ; sinistra
+    xor ecx, ecx
+.c3:
+    lea r8d, [r13 + rcx]
+    mov [V + V_ABOVE_PART + r8], dl
+    lea r8d, [r12 + rcx]
+    and r8d, 7
+    mov [V + V_LEFT_PART + r8], al
+    inc ecx
+    cmp ecx, ebx
+    jb .c3
+.ret:
+    add rsp, 24
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; tile_off: edi = k, esi = mis, ecx = log2 -> eax
+tile_off:
+    lea eax, [rsi + 7]
+    shr eax, 3
+    imul eax, edi
+    shr eax, cl
+    shl eax, 3
+    cmp eax, esi
+    cmova eax, esi
+    ret
+
+; decode_tiles: rdi = dati, rsi = byte -> eax = 0 o -1
+global decode_tiles
+decode_tiles:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8
+    mov r12, rdi                        ; p
+    mov r13, rsi                        ; sz
+    lea rdi, [V + V_ABOVE_NZ]
+    mov ecx, 3 * VP9_MAXMIC * 2
+    xor eax, eax
+    rep stosb
+    lea rdi, [V + V_ABOVE_PART]
+    mov ecx, VP9_MAXMIC
+    rep stosb
+    lea rdi, [V + V_ABOVE_SEG]
+    mov ecx, VP9_MAXMIC
+    rep stosb
+    xor r14d, r14d                      ; riga di tile
+.tr:
+    xor r15d, r15d                      ; colonna di tile
+.tc:
+    ; ultimo tile: tutto il resto
+    mov eax, 1
+    mov ecx, [V + V_TILE_ROWS_LOG2]
+    shl eax, cl
+    dec eax
+    cmp r14d, eax
+    jne .sized
+    mov eax, 1
+    mov ecx, [V + V_TILE_COLS_LOG2]
+    shl eax, cl
+    dec eax
+    cmp r15d, eax
+    jne .sized
+    mov rbx, r13
+    jmp .t1
+.sized:
+    cmp r13, 4
+    jb .err
+    mov ebx, [r12]
+    bswap ebx
+    add r12, 4
+    sub r13, 4
+    cmp rbx, r13
+    ja .err
+.t1:
+    mov edi, r14d
+    mov esi, [V + V_MI_ROWS]
+    mov ecx, [V + V_TILE_ROWS_LOG2]
+    call tile_off
+    mov [V + V_ROW_START], eax
+    lea edi, [r14 + 1]
+    call tile_off
+    mov [V + V_ROW_END], eax
+    mov edi, r15d
+    mov esi, [V + V_MI_COLS]
+    mov ecx, [V + V_TILE_COLS_LOG2]
+    call tile_off
+    mov [V + V_COL_START], eax
+    lea edi, [r15 + 1]
+    call tile_off
+    mov [V + V_COL_END], eax
+    lea rdi, [V + V_BD]
+    mov rsi, r12
+    mov rdx, rbx
+    call bd_init
+    RB 128                              ; bit marcatore
+    test eax, eax
+    jnz .err
+    mov ebp, [V + V_ROW_START]
+.sbr:
+    cmp ebp, [V + V_ROW_END]
+    jge .tdone
+    xor eax, eax
+    lea rdi, [V + V_LEFT_NZ]
+    mov ecx, 3 * 48
+    rep stosb
+    mov qword [V + V_LEFT_PART], 0
+    mov qword [V + V_LEFT_PART + 8], 0
+    mov qword [V + V_LEFT_SEG], 0
+    mov qword [V + V_LEFT_SEG + 8], 0
+    mov eax, [V + V_COL_START]
+    mov [rsp], eax
+.sbc:
+    mov esi, [rsp]
+    cmp esi, [V + V_COL_END]
+    jge .sbn
+    mov edi, ebp
+    mov edx, BLOCK_64X64
+    call decode_partition
+    add dword [rsp], 8
+    jmp .sbc
+.sbn:
+    add ebp, 8
+    jmp .sbr
+.tdone:
+    add r12, rbx
+    sub r13, rbx
+    inc r15d
+    mov eax, 1
+    mov ecx, [V + V_TILE_COLS_LOG2]
+    shl eax, cl
+    cmp r15d, eax
+    jb .tc
+    inc r14d
+    mov eax, 1
+    mov ecx, [V + V_TILE_ROWS_LOG2]
+    shl eax, cl
+    cmp r14d, eax
+    jb .tr
+    xor eax, eax
+    jmp .ret
+.err:
+    mov eax, -1
+.ret:
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; =============================================================================
+;  Intestazione compressa (specifica 6.3)
+; =============================================================================
+; diff_update_prob: edi = probabilita' -> eax
+diff_update_prob:
+    push rbx
+    push r12
+    sub rsp, 8
+    mov ebx, edi
+    RB 252
+    test eax, eax
+    jz .same
+    RL 1
+    test eax, eax
+    jnz .d1
+    RL 4
+    jmp .dd
+.d1:
+    RL 1
+    test eax, eax
+    jnz .d2
+    RL 4
+    add eax, 16
+    jmp .dd
+.d2:
+    RL 1
+    test eax, eax
+    jnz .d3
+    RL 5
+    add eax, 32
+    jmp .dd
+.d3:
+    RL 7
+    cmp eax, 65
+    jae .d4
+    add eax, 64
+    jmp .dd
+.d4:
+    lea r12d, [rax * 2 - 1]
+    RL 1
+    add eax, r12d
+.dd:
+    lea rcx, [vt_inv_map]
+    movzx eax, byte [rcx + rax]         ; v
+    lea edx, [rbx - 1]                  ; m
+    lea ecx, [rdx * 2]
+    cmp ecx, 255
+    ja .hi
+    call .irn
+    inc eax
+    jmp .ret
+.hi:
+    mov ecx, 254
+    sub ecx, edx
+    mov edx, ecx
+    call .irn
+    mov ecx, 255
+    sub ecx, eax
+    mov eax, ecx
+    jmp .ret
+.same:
+    mov eax, ebx
+.ret:
+    add rsp, 8
+    pop r12
+    pop rbx
+    ret
+.irn:                                   ; inv_recenter_nonneg(v = eax, m = edx) -> eax
+    lea ecx, [rdx * 2]
+    cmp eax, ecx
+    ja .i1
+    test eax, 1
+    jz .i2
+    inc eax
+    shr eax, 1
+    sub edx, eax
+    mov eax, edx
+    ret
+.i2:
+    shr eax, 1
+    add eax, edx
+.i1:
+    ret
+
+; upd: rdi = probabilita', esi = quante (diff_update_prob su ognuna)
+upd:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov r13d, esi
+.l:
+    test r13d, r13d
+    jz .r
+    movzx edi, byte [r12]
+    call diff_update_prob
+    mov [r12], al
+    inc r12
+    dec r13d
+    jmp .l
+.r:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+; upd_mv: rdi, esi: aggiornamento dei vettori (7 bit, dispari)
+upd_mv:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov r13d, esi
+.l:
+    test r13d, r13d
+    jz .r
+    RB 252
+    test eax, eax
+    jz .n
+    RL 7
+    lea eax, [rax * 2 + 1]
+    mov [r12], al
+.n:
+    inc r12
+    dec r13d
+    jmp .l
+.r:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+%macro UPD 2                            ; indirizzo, quante
+    lea rdi, [%1]
+    mov esi, %2
+    call upd
+%endmacro
+%macro UPDMV 2
+    lea rdi, [%1]
+    mov esi, %2
+    call upd_mv
+%endmacro
+
+global compressed_header
+compressed_header:
+    push rbx
+    push r12
+    push r13
+    xor eax, eax
+    cmp dword [V + V_LOSSLESS], 0
+    jne .tm
+    RL 2
+    cmp eax, 3                          ; ALLOW_32X32
+    jne .tm
+    mov ebx, eax
+    RL 1
+    add eax, ebx
+.tm:
+    mov [V + V_TX_MODE], eax
+    cmp eax, TX_MODE_SELECT
+    jne .coef
+    UPD V + V_FC2 + FC2_TX + 6, 1       ; tx[1][0]
+    UPD V + V_FC2 + FC2_TX + 9, 1       ; tx[1][1]
+    UPD V + V_FC2 + FC2_TX + 12, 2
+    UPD V + V_FC2 + FC2_TX + 15, 2
+    UPD V + V_FC2 + FC2_TX + 18, 3
+    UPD V + V_FC2 + FC2_TX + 21, 3
+.coef:
+    mov eax, [V + V_TX_MODE]
+    lea rcx, [vt_txmode_max]
+    movzx r12d, byte [rcx + rax]        ; maxTx
+    xor ebx, ebx                        ; t
+.c1:
+    RL 1
+    test eax, eax
+    jz .c4
+    ; per i, j: k = 0 -> 3*3 byte, k = 1..5 -> 6*3
+    imul r13d, ebx, 432                 ; 4 x 108 byte per t
+.c2:
+    lea rdi, [V + V_FC + FC_COEF + r13]
+    mov esi, 9
+    call upd
+    xor ecx, ecx
+    push rcx
+    push rcx
+.c3:
+    mov eax, [rsp]
+    inc eax
+    mov [rsp], eax
+    imul eax, eax, 18
+    lea rdi, [V + V_FC + FC_COEF + r13 + rax]
+    mov esi, 18
+    call upd
+    cmp dword [rsp], 5
+    jb .c3
+    pop rcx
+    pop rcx
+    add r13d, 108
+    imul eax, ebx, 432
+    add eax, 432
+    cmp r13d, eax
+    jb .c2
+.c4:
+    inc ebx
+    cmp ebx, r12d
+    jbe .c1
+    UPD V + V_FC2 + FC2_SKIP, 3
+    cmp dword [V + V_INTRA], 0
+    jne .ret
+    UPD V + V_FC + FC_INTER_MODE, 21
+    cmp dword [V + V_INTERP_FILTER], SWITCHABLE
+    jne .i1
+    UPD V + V_FC + FC_INTERP_FILTER, 8
+.i1:
+    UPD V + V_FC + FC_IS_INTER, 4
+    ; modo dei riferimenti
+    mov dword [V + V_REF_MODE], 0
+    mov eax, [V + V_SIGN_BIAS + 4]
+    cmp eax, [V + V_SIGN_BIAS + 8]
+    jne .r1
+    cmp eax, [V + V_SIGN_BIAS + 12]
+    je .r3
+.r1:
+    RL 1
+    test eax, eax
+    jz .r3
+    RL 1
+    inc eax                             ; 1 = sempre compound, 2 = a scelta
+    mov [V + V_REF_MODE], eax
+    mov eax, [V + V_SIGN_BIAS + 4]
+    cmp eax, [V + V_SIGN_BIAS + 8]
+    jne .r2a
+    mov dword [V + V_COMP_FIXED], 3
+    mov dword [V + V_COMP_VAR], 1
+    mov dword [V + V_COMP_VAR + 4], 2
+    jmp .r3
+.r2a:
+    cmp eax, [V + V_SIGN_BIAS + 12]
+    jne .r2b
+    mov dword [V + V_COMP_FIXED], 2
+    mov dword [V + V_COMP_VAR], 1
+    mov dword [V + V_COMP_VAR + 4], 3
+    jmp .r3
+.r2b:
+    mov dword [V + V_COMP_FIXED], 1
+    mov dword [V + V_COMP_VAR], 2
+    mov dword [V + V_COMP_VAR + 4], 3
+.r3:
+    cmp dword [V + V_REF_MODE], 2
+    jne .r4
+    UPD V + V_FC + FC_COMP_MODE, 5
+.r4:
+    cmp dword [V + V_REF_MODE], 1
+    je .r5
+    UPD V + V_FC + FC_SINGLE_REF, 10
+.r5:
+    cmp dword [V + V_REF_MODE], 0
+    je .r6
+    UPD V + V_FC + FC_COMP_REF, 5
+.r6:
+    UPD V + V_FC + FC_Y_MODE, 36
+    UPD V + V_FC + FC_PARTITION, 48
+    UPDMV V + V_FC + FC_MV_JOINT, 3
+    xor ebx, ebx
+.mv1:
+    lea rdi, [V + V_FC + FC_MV_SIGN + rbx]
+    mov esi, 1
+    call upd_mv
+    imul eax, ebx, 10
+    lea rdi, [V + V_FC + FC_MV_CLASS + rax]
+    mov esi, 10
+    call upd_mv
+    lea rdi, [V + V_FC + FC_MV_CLASS0_BIT + rbx]
+    mov esi, 1
+    call upd_mv
+    imul eax, ebx, 10
+    lea rdi, [V + V_FC + FC_MV_BITS + rax]
+    mov esi, 10
+    call upd_mv
+    inc ebx
+    cmp ebx, 2
+    jb .mv1
+    xor ebx, ebx
+.mv2:
+    imul eax, ebx, 6
+    lea rdi, [V + V_FC + FC_MV_CLASS0_FR + rax]
+    mov esi, 6
+    call upd_mv
+    imul eax, ebx, 3
+    lea rdi, [V + V_FC + FC_MV_FR + rax]
+    mov esi, 3
+    call upd_mv
+    inc ebx
+    cmp ebx, 2
+    jb .mv2
+    cmp dword [V + V_ALLOW_HP], 0
+    je .ret
+    xor ebx, ebx
+.mv3:
+    lea rdi, [V + V_FC + FC_MV_CLASS0_HP + rbx]
+    mov esi, 1
+    call upd_mv
+    lea rdi, [V + V_FC + FC_MV_HP + rbx]
+    mov esi, 1
+    call upd_mv
+    inc ebx
+    cmp ebx, 2
+    jb .mv3
+.ret:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; =============================================================================
+;  Adattamento delle probabilita' (specifica 8.4)
+; =============================================================================
+; merge_prob: edi = pre, esi = ct0, edx = ct1, ecx = sat, r8d = fattore massimo -> eax
+merge_prob:
+    push rbx
+    mov r9d, esi
+    add r9d, edx                        ; den
+    mov r10d, 128
+    jz .p1
+    mov eax, esi
+    shl rax, 8
+    mov r11d, r9d
+    shr r11d, 1
+    add rax, r11
+    xor edx, edx
+    mov r11d, r9d
+    div r11
+    mov r10d, eax
+    cmp r10d, 1
+    jge .c1
+    mov r10d, 1
+.c1:
+    cmp r10d, 255
+    jle .p1
+    mov r10d, 255
+.p1:
+    mov eax, r9d
+    cmp eax, ecx
+    cmova eax, ecx                      ; count
+    imul eax, r8d
+    xor edx, edx
+    div ecx                             ; factor
+    mov ebx, eax
+    mov eax, 256
+    sub eax, ebx
+    imul eax, edi
+    imul r10d, ebx
+    add eax, r10d
+    add eax, 128
+    shr eax, 8
+    pop rbx
+    ret
+
+; merge_probs: rdi = albero, esi = i, rdx = probabilita', rcx = conteggi, r8d = sat,
+;   r9d = fattore -> eax = somma dei conteggi
+merge_probs:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8
+    mov r12, rdi
+    mov ebx, esi
+    mov r13, rdx
+    mov r14, rcx
+    mov [rsp], r8d
+    mov [rsp + 4], r9d
+    movsx eax, byte [r12 + rbx]
+    test eax, eax
+    jg .l1
+    neg eax
+    mov ebp, [r14 + rax * 4]
+    jmp .l2
+.l1:
+    mov rdi, r12
+    mov esi, eax
+    mov rdx, r13
+    mov rcx, r14
+    mov r8d, [rsp]
+    mov r9d, [rsp + 4]
+    call merge_probs
+    mov ebp, eax
+.l2:
+    movsx eax, byte [r12 + rbx + 1]
+    test eax, eax
+    jg .r1
+    neg eax
+    mov r15d, [r14 + rax * 4]
+    jmp .r2
+.r1:
+    mov rdi, r12
+    mov esi, eax
+    mov rdx, r13
+    mov rcx, r14
+    mov r8d, [rsp]
+    mov r9d, [rsp + 4]
+    call merge_probs
+    mov r15d, eax
+.r2:
+    mov eax, ebx
+    shr eax, 1
+    lea rbx, [r13 + rax]
+    movzx edi, byte [rbx]
+    mov esi, ebp
+    mov edx, r15d
+    mov ecx, [rsp]
+    mov r8d, [rsp + 4]
+    call merge_prob
+    mov [rbx], al
+    lea eax, [rbp + r15]
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; adp: rdi = probabilita' (byte), rsi = conteggi [2]
+adp:
+    push rbx
+    mov rbx, rdi
+    movzx edi, byte [rbx]
+    mov edx, [rsi + 4]
+    mov esi, [rsi]
+    mov ecx, 20
+    mov r8d, 128
+    call merge_prob
+    mov [rbx], al
+    pop rbx
+    ret
+%macro ADP 2
+    lea rdi, [%1]
+    lea rsi, [%2]
+    call adp
+%endmacro
+%macro ADT 3                            ; albero, probabilita', conteggi
+    lea rdi, [%1]
+    xor esi, esi
+    lea rdx, [%2]
+    lea rcx, [%3]
+    mov r8d, 20
+    mov r9d, 128
+    call merge_probs
+%endmacro
+
+global adapt_coef_probs
+adapt_coef_probs:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8
+    mov ebp, 112
+    cmp dword [V + V_INTRA], 0
+    jne .uf
+    cmp dword [V + V_LAST_FRAME_TYPE], 0
+    jne .uf
+    mov ebp, 128
+.uf:
+    lea r12, [V + V_FC + FC_COEF]       ; probabilita' (3 byte)
+    lea r13, [V + V_CNT + CN_TOKEN]     ; 4 dword
+    lea r14, [V + V_CNT + CN_MORE_COEFS] ; 2 dword
+    xor ebx, ebx                        ; (t, i, j) x k x l = 16 x 36
+.l:
+    mov eax, ebx
+    xor edx, edx
+    mov ecx, 6
+    div ecx                             ; edx = l, eax = (.., k)
+    xor edx, edx
+    div ecx                             ; edx = k
+    test edx, edx
+    jnz .go
+    mov eax, ebx
+    xor edx, edx
+    mov ecx, 6
+    div ecx
+    cmp edx, 3                          ; k = 0: solo l < 3
+    jae .next
+.go:
+    movzx edi, byte [r12]
+    mov esi, [r14]
+    mov edx, [r14 + 4]
+    mov ecx, 24
+    mov r8d, ebp
+    call merge_prob
+    mov [r12], al
+    movzx edi, byte [r12 + 1]
+    mov esi, [r13]
+    mov edx, [r13 + 4]
+    add edx, [r13 + 8]
+    mov ecx, 24
+    mov r8d, ebp
+    call merge_prob
+    mov [r12 + 1], al
+    movzx edi, byte [r12 + 2]
+    mov esi, [r13 + 4]
+    mov edx, [r13 + 8]
+    mov ecx, 24
+    mov r8d, ebp
+    call merge_prob
+    mov [r12 + 2], al
+.next:
+    add r12, 3
+    add r13, 16
+    add r14, 8
+    inc ebx
+    cmp ebx, 16 * 36
+    jb .l
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+global adapt_noncoef_probs
+adapt_noncoef_probs:
+    push rbx
+    push r12
+    push r13
+    xor ebx, ebx
+.a1:
+    ADP V + V_FC + FC_IS_INTER + rbx, V + V_CNT + CN_IS_INTER + rbx * 8
+    inc ebx
+    cmp ebx, 4
+    jb .a1
+    xor ebx, ebx
+.a2:
+    ADP V + V_FC + FC_COMP_MODE + rbx, V + V_CNT + CN_COMP_MODE + rbx * 8
+    ADP V + V_FC + FC_COMP_REF + rbx, V + V_CNT + CN_COMP_REF + rbx * 8
+    inc ebx
+    cmp ebx, 5
+    jb .a2
+    xor ebx, ebx
+.a3:
+    ADP V + V_FC + FC_SINGLE_REF + rbx, V + V_CNT + CN_SINGLE_REF + rbx * 8
+    inc ebx
+    cmp ebx, 10
+    jb .a3
+    xor ebx, ebx
+.a4:
+    imul r12d, ebx, 3
+    mov r13d, ebx
+    shl r13d, 4
+    ADT vt_t_inter_mode, V + V_FC + FC_INTER_MODE + r12, V + V_CNT + CN_INTER_MODE + r13
+    inc ebx
+    cmp ebx, 7
+    jb .a4
+    xor ebx, ebx
+.a5:
+    imul r12d, ebx, 9
+    imul r13d, ebx, 40
+    ADT vt_t_intra, V + V_FC + FC_Y_MODE + r12, V + V_CNT + CN_INTRA_MODE + r13
+    inc ebx
+    cmp ebx, 4
+    jb .a5
+    xor ebx, ebx
+.a6:
+    imul r12d, ebx, 9
+    imul r13d, ebx, 40
+    ADT vt_t_intra, V + V_FC + FC_UV_MODE + r12, V + V_CNT + CN_UV_MODE + r13
+    inc ebx
+    cmp ebx, 10
+    jb .a6
+    xor ebx, ebx
+.a7:
+    imul r12d, ebx, 3
+    mov r13d, ebx
+    shl r13d, 4
+    ADT vt_t_partition, V + V_FC + FC_PARTITION + r12, V + V_CNT + CN_PARTITION + r13
+    inc ebx
+    cmp ebx, 16
+    jb .a7
+    xor ebx, ebx
+.a8:
+    ADP V + V_FC2 + FC2_SKIP + rbx, V + V_CNT + CN_SKIP + rbx * 8
+    inc ebx
+    cmp ebx, 3
+    jb .a8
+    cmp dword [V + V_INTERP_FILTER], SWITCHABLE
+    jne .a10
+    xor ebx, ebx
+.a9:
+    lea r12d, [rbx * 2]
+    imul r13d, ebx, 12
+    ADT vt_t_interp, V + V_FC + FC_INTERP_FILTER + r12, V + V_CNT + CN_INTERP_FILTER + r13
+    inc ebx
+    cmp ebx, 4
+    jb .a9
+.a10:
+    cmp dword [V + V_TX_MODE], TX_MODE_SELECT
+    jne .a12
+    xor ebx, ebx
+.a11:
+    ; tx[k][i]: (k * 2 + i) * 3 byte; conteggi tx_size[k][i]: (k * 2 + i) * 16
+    lea r12d, [rbx + 2]                 ; k = 1
+    imul r12d, r12d, 3
+    lea r13d, [rbx + 2]
+    shl r13d, 4
+    ADT vt_t_tx8, V + V_FC2 + FC2_TX + r12, V + V_CNT + CN_TX_SIZE + r13
+    lea r12d, [rbx + 4]
+    imul r12d, r12d, 3
+    lea r13d, [rbx + 4]
+    shl r13d, 4
+    ADT vt_t_tx16, V + V_FC2 + FC2_TX + r12, V + V_CNT + CN_TX_SIZE + r13
+    lea r12d, [rbx + 6]
+    imul r12d, r12d, 3
+    lea r13d, [rbx + 6]
+    shl r13d, 4
+    ADT vt_t_tx32, V + V_FC2 + FC2_TX + r12, V + V_CNT + CN_TX_SIZE + r13
+    inc ebx
+    cmp ebx, 2
+    jb .a11
+.a12:
+    ADT vt_t_mv_joint, V + V_FC + FC_MV_JOINT, V + V_CNT + CN_MV_JOINT
+    xor ebx, ebx
+.m1:
+    ADP V + V_FC + FC_MV_SIGN + rbx, V + V_CNT + CN_MV_SIGN + rbx * 8
+    imul r12d, ebx, 10
+    imul r13d, ebx, 44
+    ADT vt_t_mv_class, V + V_FC + FC_MV_CLASS + r12, V + V_CNT + CN_MV_CLASS + r13
+    ADP V + V_FC + FC_MV_CLASS0_BIT + rbx, V + V_CNT + CN_MV_CLASS0_BIT + rbx * 8
+    xor r12d, r12d
+.m2:
+    imul eax, ebx, 10
+    add eax, r12d
+    lea rdi, [V + V_FC + FC_MV_BITS + rax]
+    lea rsi, [V + V_CNT + CN_MV_BITS + rax * 8]
+    call adp
+    inc r12d
+    cmp r12d, 10
+    jb .m2
+    imul r12d, ebx, 6
+    mov r13d, ebx
+    shl r13d, 5
+    ADT vt_t_mv_fr, V + V_FC + FC_MV_CLASS0_FR + r12, V + V_CNT + CN_MV_CLASS0_FR + r13
+    ADT vt_t_mv_fr, V + V_FC + FC_MV_CLASS0_FR + r12 + 3, V + V_CNT + CN_MV_CLASS0_FR + r13 + 16
+    imul r12d, ebx, 3
+    mov r13d, ebx
+    shl r13d, 4
+    ADT vt_t_mv_fr, V + V_FC + FC_MV_FR + r12, V + V_CNT + CN_MV_FR + r13
+    cmp dword [V + V_ALLOW_HP], 0
+    je .m3
+    ADP V + V_FC + FC_MV_CLASS0_HP + rbx, V + V_CNT + CN_MV_CLASS0_HP + rbx * 8
+    ADP V + V_FC + FC_MV_HP + rbx, V + V_CNT + CN_MV_HP + rbx * 8
+.m3:
+    inc ebx
+    cmp ebx, 2
+    jb .m1
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; =============================================================================
+;  Intestazione non compressa (specifica 6.2) e fotogramma
+; =============================================================================
+section .bss
+alignb 16
+vp_coef:    resd 1024
+vp_tc:      resb 1024
+section .text
+
+; hb: edi = bit -> eax (dal piu' significativo; oltre la fine zeri)
+global hb
+hb:
+    xor eax, eax
+    test edi, edi
+    jz .r
+    mov r8, [V + V_HBUF]
+    mov r9, [V + V_HPOS]
+    mov r10, [V + V_HLEN]
+.l:
+    mov rdx, r9
+    shr rdx, 3
+    xor ecx, ecx
+    cmp rdx, r10
+    jae .z
+    movzx ecx, byte [r8 + rdx]
+    mov edx, r9d
+    and edx, 7
+    xchg ecx, edx
+    neg ecx
+    add ecx, 7
+    shr edx, cl
+    and edx, 1
+    mov ecx, edx
+.z:
+    lea eax, [rax * 2 + rcx]
+    inc r9
+    dec edi
+    jnz .l
+    mov [V + V_HPOS], r9
+.r:
+    ret
+%macro HB 1
+    mov edi, %1
+    call hb
+%endmacro
+; hs: edi = bit -> eax con segno (valore poi segno)
+hs:
+    push rbx
+    call hb
+    mov ebx, eax
+    HB 1
+    test eax, eax
+    jz .p
+    neg ebx
+.p:
+    mov eax, ebx
+    pop rbx
+    ret
+
+; mmap anonimo: rsi = byte -> rax (0 se manca memoria)
+vp_mmap:
+    xor edi, edi
+    mov edx, 3
+    mov r10d, 0x22
+    mov r8, -1
+    xor r9d, r9d
+    mov eax, 9
+    syscall
+    test rax, rax
+    jns .ok
+    xor eax, eax
+.ok:
+    ret
+vp_munmap:                              ; rdi, rsi
+    test rdi, rdi
+    jz .r
+    mov eax, 11
+    syscall
+.r:
+    ret
+
+; mi_alloc: (ri)alloca mi, prev_mi, prev_seg, cur_seg -> CF se manca memoria
+mi_alloc:
+    push rbx
+    push r12
+    mov eax, [V + V_MI_COLS]
+    add eax, 16
+    mov [V + V_MI_STRIDE], eax
+    mov ebx, [V + V_MI_ROWS]
+    add ebx, 16
+    imul ebx, eax                       ; need
+    cmp ebx, [V + V_MI_CAP]
+    jbe .ok
+    movsxd r12, dword [V + V_MI_CAP]
+    mov rdi, [V + V_MI]
+    mov rsi, r12
+    shl rsi, 6
+    call vp_munmap
+    mov rdi, [V + V_PREV_MI]
+    mov rsi, r12
+    shl rsi, 6
+    call vp_munmap
+    mov rdi, [V + V_PREV_SEG]
+    mov rsi, r12
+    call vp_munmap
+    mov rdi, [V + V_CUR_SEG]
+    mov rsi, r12
+    call vp_munmap
+    xor eax, eax
+    mov [V + V_MI], rax
+    mov [V + V_PREV_MI], rax
+    mov [V + V_PREV_SEG], rax
+    mov [V + V_CUR_SEG], rax
+    mov [V + V_MI_CAP], eax
+    mov rsi, rbx
+    shl rsi, 6
+    call vp_mmap
+    mov [V + V_MI], rax
+    test rax, rax
+    jz .err
+    mov rsi, rbx
+    shl rsi, 6
+    call vp_mmap
+    mov [V + V_PREV_MI], rax
+    test rax, rax
+    jz .err
+    mov rsi, rbx
+    call vp_mmap
+    mov [V + V_PREV_SEG], rax
+    test rax, rax
+    jz .err
+    mov rsi, rbx
+    call vp_mmap
+    mov [V + V_CUR_SEG], rax
+    test rax, rax
+    jz .err
+    mov [V + V_MI_CAP], ebx
+.ok:
+    clc
+    pop r12
+    pop rbx
+    ret
+.err:
+    stc
+    pop r12
+    pop rbx
+    ret
+
+; buf_get: edi = w, esi = h -> eax = indice del fotogramma libero (-1 se nessuno)
+buf_get:
+    push rbx
+    push r12
+    push r13
+    push r14
+    lea ebx, [rdi + 63]
+    and ebx, ~63
+    add ebx, 32                         ; aw
+    lea r12d, [rsi + 63]
+    and r12d, ~63
+    add r12d, 32                        ; ah
+    mov r13d, edi
+    mov r14d, esi
+    xor ecx, ecx
+.l:
+    imul eax, ecx, BF_SIZE
+    cmp dword [V + V_BUFS + rax + BF_REFS], 0
+    je .found
+    inc ecx
+    cmp ecx, VP9_NBUF
+    jb .l
+    mov eax, -1
+    jmp .ret
+.found:
+    push rcx
+    push rcx
+    lea r8, [V + V_BUFS + rax]          ; Buf
+    mov eax, ebx
+    imul eax, r12d                      ; need
+    cmp eax, [r8 + BF_CAP]
+    jbe .have
+    push r8
+    push rax
+    mov rdi, [r8 + BF_P]
+    movsxd rsi, dword [r8 + BF_CAP]
+    mov rdx, rsi
+    shr rdx, 1
+    add rsi, rdx
+    call vp_munmap
+    mov rsi, [rsp]
+    mov rdx, rsi
+    shr rdx, 1
+    add rsi, rdx
+    call vp_mmap
+    pop rdx
+    pop r8
+    mov [r8 + BF_P], rax
+    mov dword [r8 + BF_CAP], 0
+    test rax, rax
+    jz .nomem
+    mov [r8 + BF_CAP], edx
+.have:
+    mov [r8 + BF_STRIDE], ebx
+    mov eax, ebx
+    shr eax, 1
+    mov [r8 + BF_CSTRIDE], eax
+    mov rax, [r8 + BF_P]
+    mov edx, ebx
+    imul edx, r12d
+    add rax, rdx
+    mov [r8 + BF_P + 8], rax
+    mov edx, ebx
+    shr edx, 1
+    mov ecx, r12d
+    shr ecx, 1
+    imul edx, ecx
+    add rax, rdx
+    mov [r8 + BF_P + 16], rax
+    mov [r8 + BF_W], r13d
+    mov [r8 + BF_H], r14d
+    mov dword [r8 + BF_REFS], 1
+    pop rcx
+    pop rax
+    jmp .ret
+.nomem:
+    pop rcx
+    pop rcx
+    mov eax, -1
+.ret:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; buf_unref: edi = indice (o -1)
+buf_unref:
+    test edi, edi
+    js .r
+    imul edi, edi, BF_SIZE
+    dec dword [V + V_BUFS + rdi + BF_REFS]
+.r:
+    ret
+
+setup_default_probs:
+    lea rsi, [vt_default_fc]
+    lea rdi, [V + V_FC]
+    mov ecx, FC_SIZE
+    rep movsb
+    lea rsi, [vt_default_fc2]
+    lea rdi, [V + V_FC2]
+    mov ecx, FC2_SIZE
+    rep movsb
+    ret
+
+setup_past_independence:
+    xor eax, eax
+    lea rdi, [V + V_SEG_FEAT]
+    mov ecx, 32
+    rep stosd
+    lea rdi, [V + V_SEG_FEAT_EN]
+    mov ecx, 32
+    rep stosd
+    mov [V + V_SEG_ABS], eax
+    mov rdi, [V + V_PREV_SEG]
+    test rdi, rdi
+    jz .s1
+    mov ecx, [V + V_MI_CAP]
+    rep stosb
+.s1:
+    mov dword [V + V_LF_DELTA_EN], 1
+    mov dword [V + V_LF_REF], 1
+    mov dword [V + V_LF_REF + 4], 0
+    mov dword [V + V_LF_REF + 8], -1
+    mov dword [V + V_LF_REF + 12], -1
+    mov qword [V + V_LF_MODE], 0
+    xor eax, eax
+    mov [V + V_SIGN_BIAS], rax
+    mov [V + V_SIGN_BIAS + 8], rax
+    jmp setup_default_probs
+
+; save_probs: edi = contesto
+save_probs:
+    imul eax, edi, FC_SIZE
+    lea rdi, [V + V_SAVED + rax]
+    lea rsi, [V + V_FC]
+    mov ecx, FC_SIZE
+    rep movsb
+    shr eax, 0
+    ret
+save_probs2:                            ; edi = contesto
+    imul eax, edi, FC2_SIZE
+    lea rdi, [V + V_SAVED2 + rax]
+    lea rsi, [V + V_FC2]
+    mov ecx, FC2_SIZE
+    rep movsb
+    ret
+save_all:                               ; edi = contesto: fc e fc2
+    push rbx
+    mov ebx, edi
+    call save_probs
+    mov edi, ebx
+    call save_probs2
+    pop rbx
+    ret
+
+compute_image_size:
+    push rbx
+    mov eax, [V + V_WIDTH]
+    add eax, 7
+    shr eax, 3
+    mov [V + V_MI_COLS], eax
+    add eax, 7
+    shr eax, 3
+    mov [V + V_SB_COLS], eax
+    mov eax, [V + V_HEIGHT]
+    add eax, 7
+    shr eax, 3
+    mov [V + V_MI_ROWS], eax
+    add eax, 7
+    shr eax, 3
+    mov [V + V_SB_ROWS], eax
+    xor ebx, ebx                        ; changed
+    cmp dword [V + V_FIRST_SIZE], 0
+    jne .ch
+    mov eax, [V + V_WIDTH]
+    cmp eax, [V + V_LAST_W]
+    jne .ch
+    mov eax, [V + V_HEIGHT]
+    cmp eax, [V + V_LAST_H]
+    je .noch
+.ch:
+    mov ebx, 1
+    call mi_alloc
+    jc .err
+    xor eax, eax
+    mov rdi, [V + V_PREV_SEG]
+    mov ecx, [V + V_MI_CAP]
+    rep stosb
+    mov rdi, [V + V_CUR_SEG]
+    mov ecx, [V + V_MI_CAP]
+    rep stosb
+.noch:
+    xor eax, eax
+    test ebx, ebx
+    jnz .u
+    cmp dword [V + V_LAST_SHOW], 0
+    je .u
+    cmp dword [V + V_ERROR_RES], 0
+    jne .u
+    cmp dword [V + V_INTRA], 0
+    jne .u
+    mov eax, 1
+.u:
+    mov [V + V_USE_PREV_MVS], eax
+    mov dword [V + V_FIRST_SIZE], 0
+    mov eax, [V + V_WIDTH]
+    mov [V + V_LAST_W], eax
+    mov eax, [V + V_HEIGHT]
+    mov [V + V_LAST_H], eax
+    mov eax, [V + V_SHOW_FRAME]
+    mov [V + V_LAST_SHOW], eax
+    clc
+.err:
+    pop rbx
+    ret
+
+frame_size:
+    HB 16
+    inc eax
+    mov [V + V_WIDTH], eax
+    HB 16
+    inc eax
+    mov [V + V_HEIGHT], eax
+    jmp compute_image_size
+
+color_config:
+    mov dword [V + V_BITDEPTH], 8
+    cmp dword [V + V_PROFILE], 2
+    jb .c1
+    HB 1
+    lea eax, [rax * 2 + 10]
+    mov [V + V_BITDEPTH], eax
+.c1:
+    HB 3
+    cmp eax, 7                          ; CS_RGB
+    je .rgb
+    HB 1
+    mov eax, [V + V_PROFILE]
+    and eax, 1
+    jz .c2
+    HB 1
+    mov [V + V_SUBX], eax
+    HB 1
+    mov [V + V_SUBY], eax
+    HB 1
+    ret
+.c2:
+    mov dword [V + V_SUBX], 1
+    mov dword [V + V_SUBY], 1
+    ret
+.rgb:
+    mov eax, [V + V_PROFILE]
+    and eax, 1
+    jz .r1
+    mov dword [V + V_SUBX], 0
+    mov dword [V + V_SUBY], 0
+    HB 1
+.r1:
+    ret
+
+; uncompressed_header -> eax = 0 o errore
+global uncompressed_header
+uncompressed_header:
+    push rbx
+    push r12
+    push r13
+    HB 2
+    cmp eax, 2
+    jne .e1
+    HB 1
+    mov ebx, eax
+    HB 1
+    lea eax, [rax * 2 + rbx]
+    mov [V + V_PROFILE], eax
+    cmp eax, 3
+    jne .p1
+    HB 1
+.p1:
+    HB 1
+    mov [V + V_SHOW_EXISTING], eax
+    test eax, eax
+    jz .new
+    HB 3
+    mov [V + V_SHOW_IDX], eax
+    xor eax, eax
+    mov [V + V_HEADER_SIZE], eax
+    mov [V + V_REFRESH_FLAGS], eax
+    mov [V + V_LF_LEVEL], eax
+    jmp .ret
+.new:
+    mov eax, [V + V_FRAME_TYPE]
+    mov [V + V_LAST_FRAME_TYPE], eax
+    HB 1
+    mov [V + V_FRAME_TYPE], eax
+    HB 1
+    mov [V + V_SHOW_FRAME], eax
+    HB 1
+    mov [V + V_ERROR_RES], eax
+    cmp dword [V + V_FRAME_TYPE], 0
+    jne .nonkey
+    HB 24
+    cmp eax, 0x498342
+    jne .e2
+    call color_config
+    mov dword [V + V_INTRA], 1
+    mov dword [V + V_INTRA_ONLY], 0
+    call frame_size
+    jc .e8
+    HB 1                                ; render_size
+    test eax, eax
+    jz .k1
+    HB 32
+.k1:
+    mov dword [V + V_REFRESH_FLAGS], 0xff
+    jmp .common
+.nonkey:
+    xor eax, eax
+    cmp dword [V + V_SHOW_FRAME], 0
+    jne .n1
+    HB 1
+.n1:
+    mov [V + V_INTRA_ONLY], eax
+    mov [V + V_INTRA], eax
+    xor eax, eax
+    cmp dword [V + V_ERROR_RES], 0
+    jne .n2
+    HB 2
+.n2:
+    mov [V + V_RESET_CTX], eax
+    cmp dword [V + V_INTRA_ONLY], 0
+    je .inter
+    HB 24
+    cmp eax, 0x498342
+    jne .e2
+    cmp dword [V + V_PROFILE], 0
+    je .n3
+    call color_config
+    jmp .n4
+.n3:
+    mov dword [V + V_SUBX], 1
+    mov dword [V + V_SUBY], 1
+    mov dword [V + V_BITDEPTH], 8
+.n4:
+    HB 8
+    mov [V + V_REFRESH_FLAGS], eax
+    call frame_size
+    jc .e8
+    HB 1
+    test eax, eax
+    jz .common
+    HB 32
+    jmp .common
+.inter:
+    HB 8
+    mov [V + V_REFRESH_FLAGS], eax
+    xor ebx, ebx
+.i1:
+    HB 3
+    mov [V + V_REF_IDX + rbx * 4], eax
+    HB 1
+    mov [V + V_SIGN_BIAS + 4 + rbx * 4], eax
+    inc ebx
+    cmp ebx, 3
+    jb .i1
+    xor ebx, ebx
+.i2:
+    HB 1
+    test eax, eax
+    jnz .found
+    inc ebx
+    cmp ebx, 3
+    jb .i2
+    call frame_size
+    jc .e8
+    jmp .i3
+.found:
+    mov eax, [V + V_REF_IDX + rbx * 4]
+    mov ecx, [V + V_REF_W + rax * 4]
+    mov [V + V_WIDTH], ecx
+    mov ecx, [V + V_REF_H + rax * 4]
+    mov [V + V_HEIGHT], ecx
+    call compute_image_size
+    jc .e8
+.i3:
+    HB 1
+    test eax, eax
+    jz .i4
+    HB 32
+.i4:
+    HB 1
+    mov [V + V_ALLOW_HP], eax
+    HB 1
+    mov ecx, SWITCHABLE
+    test eax, eax
+    jnz .i5
+    HB 2
+    lea rcx, [vt_literal_to_type]
+    movzx ecx, byte [rcx + rax]
+.i5:
+    mov [V + V_INTERP_FILTER], ecx
+.common:
+    cmp dword [V + V_ERROR_RES], 0
+    jne .er1
+    HB 1
+    mov [V + V_REFRESH_CTX], eax
+    HB 1
+    mov [V + V_PARALLEL], eax
+    jmp .er2
+.er1:
+    mov dword [V + V_REFRESH_CTX], 0
+    mov dword [V + V_PARALLEL], 1
+.er2:
+    HB 2
+    mov [V + V_CTX_IDX], eax
+    mov eax, [V + V_INTRA]
+    or eax, [V + V_ERROR_RES]
+    jz .lf
+    call setup_past_independence
+    cmp dword [V + V_FRAME_TYPE], 0
+    je .all
+    cmp dword [V + V_ERROR_RES], 0
+    jne .all
+    cmp dword [V + V_RESET_CTX], 3
+    je .all
+    cmp dword [V + V_RESET_CTX], 2
+    jne .z
+    mov edi, [V + V_CTX_IDX]
+    call save_all
+    jmp .z
+.all:
+    xor ebx, ebx
+.a1:
+    mov edi, ebx
+    call save_all
+    inc ebx
+    cmp ebx, 4
+    jb .a1
+.z:
+    mov dword [V + V_CTX_IDX], 0
+.lf:
+    ; filtro
+    HB 6
+    mov [V + V_LF_LEVEL], eax
+    HB 3
+    mov [V + V_LF_SHARP], eax
+    HB 1
+    mov [V + V_LF_DELTA_EN], eax
+    test eax, eax
+    jz .q
+    HB 1
+    mov [V + V_LF_DELTA_UPD], eax
+    test eax, eax
+    jz .q
+    xor ebx, ebx
+.lf1:
+    HB 1
+    test eax, eax
+    jz .lf2
+    mov edi, 6
+    call hs
+    mov [V + V_LF_REF + rbx * 4], eax
+.lf2:
+    inc ebx
+    cmp ebx, 4
+    jb .lf1
+    xor ebx, ebx
+.lf3:
+    HB 1
+    test eax, eax
+    jz .lf4
+    mov edi, 6
+    call hs
+    mov [V + V_LF_MODE + rbx * 4], eax
+.lf4:
+    inc ebx
+    cmp ebx, 2
+    jb .lf3
+.q:
+    ; quantizzazione
+    HB 8
+    mov [V + V_BASE_Q], eax
+    mov r12d, eax
+    xor ebx, ebx
+.q1:
+    HB 1
+    test eax, eax
+    jz .q2
+    mov edi, 4
+    call hs
+.q2:
+    mov [V + V_DQ_YDC + rbx * 4], eax
+    or r12d, eax
+    inc ebx
+    cmp ebx, 3
+    jb .q1
+    xor eax, eax
+    test r12d, r12d
+    sete al
+    mov [V + V_LOSSLESS], eax
+    ; segmentazione
+    HB 1
+    mov [V + V_SEG_EN], eax
+    mov dword [V + V_SEG_MAP], 0
+    test eax, eax
+    jz .tile
+    HB 1
+    mov [V + V_SEG_MAP], eax
+    test eax, eax
+    jz .sd
+    xor ebx, ebx
+.sm1:
+    call .prob
+    mov [V + V_SEG_TREE + rbx], al
+    inc ebx
+    cmp ebx, 7
+    jb .sm1
+    HB 1
+    mov [V + V_SEG_TEMPORAL], eax
+    xor ebx, ebx
+.sm2:
+    mov eax, 255
+    cmp dword [V + V_SEG_TEMPORAL], 0
+    je .sm3
+    call .prob
+.sm3:
+    mov [V + V_SEG_PRED + rbx], al
+    inc ebx
+    cmp ebx, 3
+    jb .sm2
+.sd:
+    HB 1
+    test eax, eax
+    jz .tile
+    HB 1
+    mov [V + V_SEG_ABS], eax
+    xor ebx, ebx                        ; i * 4 + j
+.sd1:
+    xor r13d, r13d                      ; valore
+    HB 1
+    mov [V + V_SEG_FEAT_EN + rbx * 4], eax
+    test eax, eax
+    jz .sd3
+    mov eax, ebx
+    and eax, 3
+    lea rcx, [vt_seg_bits]
+    movzx edi, byte [rcx + rax]
+    call hb
+    mov r13d, eax
+    mov eax, ebx
+    and eax, 3
+    lea rcx, [vt_seg_signed]
+    cmp byte [rcx + rax], 0
+    je .sd3
+    HB 1
+    test eax, eax
+    jz .sd3
+    neg r13d
+.sd3:
+    mov [V + V_SEG_FEAT + rbx * 4], r13d
+    inc ebx
+    cmp ebx, 32
+    jb .sd1
+.tile:
+    ; minLog2: (64 << m) < sb_cols; maxLog2: (sb_cols >> m) >= 4
+    xor ebx, ebx
+.t1:
+    mov eax, 64
+    mov ecx, ebx
+    shl eax, cl
+    cmp eax, [V + V_SB_COLS]
+    jae .t2
+    inc ebx
+    jmp .t1
+.t2:
+    mov r12d, 1
+.t3:
+    mov eax, [V + V_SB_COLS]
+    mov ecx, r12d
+    shr eax, cl
+    cmp eax, 4
+    jb .t4
+    inc r12d
+    jmp .t3
+.t4:
+    dec r12d                            ; maxLog2
+.t5:
+    cmp ebx, r12d
+    jge .t6
+    HB 1
+    test eax, eax
+    jz .t6
+    inc ebx
+    jmp .t5
+.t6:
+    mov [V + V_TILE_COLS_LOG2], ebx
+    HB 1
+    mov ebx, eax
+    test eax, eax
+    jz .t7
+    HB 1
+    add ebx, eax
+.t7:
+    mov [V + V_TILE_ROWS_LOG2], ebx
+    HB 16
+    mov [V + V_HEADER_SIZE], eax
+    xor eax, eax
+    jmp .ret
+.prob:                                  ; read_prob -> eax
+    HB 1
+    test eax, eax
+    jz .pr1
+    HB 8
+    ret
+.pr1:
+    mov eax, 255
+    ret
+.e1:
+    mov eax, -1
+    jmp .ret
+.e2:
+    mov eax, -2
+    jmp .ret
+.e8:
+    mov eax, -8
+.ret:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; setup_quant: quantizzatori per segmento
+setup_quant:
+    push rbx
+    xor ebx, ebx
+.s:
+    mov eax, [V + V_BASE_Q]
+    cmp dword [V + V_SEG_EN], 0
+    je .s2
+    mov ecx, ebx
+    shl ecx, 4
+    cmp dword [V + V_SEG_FEAT_EN + rcx], 0
+    je .s2
+    mov eax, [V + V_SEG_FEAT + rcx]
+    cmp dword [V + V_SEG_ABS], 0
+    jne .s1
+    add eax, [V + V_BASE_Q]
+.s1:
+    call .clip
+.s2:
+    mov r8d, eax                        ; q
+    lea rdx, [vt_dc_q]
+    lea r9, [vt_ac_q]
+    mov eax, r8d
+    add eax, [V + V_DQ_YDC]
+    call .clip
+    movzx eax, word [rdx + rax * 2]
+    mov [V + V_YQ + rbx * 8], eax
+    mov eax, r8d
+    call .clip
+    movzx eax, word [r9 + rax * 2]
+    mov [V + V_YQ + rbx * 8 + 4], eax
+    mov eax, r8d
+    add eax, [V + V_DQ_UVDC]
+    call .clip
+    movzx eax, word [rdx + rax * 2]
+    mov [V + V_UVQ + rbx * 8], eax
+    mov eax, r8d
+    add eax, [V + V_DQ_UVAC]
+    call .clip
+    movzx eax, word [r9 + rax * 2]
+    mov [V + V_UVQ + rbx * 8 + 4], eax
+    inc ebx
+    cmp ebx, 8
+    jb .s
+    pop rbx
+    ret
+.clip:
+    test eax, eax
+    jns .c1
+    xor eax, eax
+.c1:
+    cmp eax, 255
+    jle .c2
+    mov eax, 255
+.c2:
+    ret
+
+; vp9_decode_frame: rdi = dati, rsi = byte -> eax = 0 (V.shown = fotogramma da mostrare o -1)
+global vp9_decode_frame
+vp9_decode_frame:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8
+    mov r12, rdi
+    mov r13, rsi
+    mov [V + V_HBUF], rdi
+    mov qword [V + V_HPOS], 0
+    mov [V + V_HLEN], rsi
+    mov edi, [V + V_SHOWN]
+    call buf_unref
+    mov dword [V + V_SHOWN], -1
+    call uncompressed_header
+    test eax, eax
+    jnz .ret
+    cmp dword [V + V_SHOW_EXISTING], 0
+    je .f1
+    mov eax, [V + V_SHOW_IDX]
+    mov eax, [V + V_STORE + rax * 4]
+    test eax, eax
+    js .e6
+    mov [V + V_SHOWN], eax
+    imul eax, eax, BF_SIZE
+    inc dword [V + V_BUFS + rax + BF_REFS]
+    xor eax, eax
+    jmp .ret
+.f1:
+    mov eax, -3
+    cmp dword [V + V_HEADER_SIZE], 0
+    je .ret
+    mov eax, -4
+    cmp dword [V + V_SUBX], 1
+    jne .ret
+    cmp dword [V + V_SUBY], 1
+    jne .ret
+    cmp dword [V + V_BITDEPTH], 8
+    jne .ret
+    mov eax, -5
+    cmp dword [V + V_WIDTH], VP9_MAXCOLS
+    ja .ret
+    cmp dword [V + V_INTRA], 0
+    jne .f2
+    xor ecx, ecx
+.f1a:
+    mov eax, [V + V_REF_IDX + rcx * 4]
+    cmp dword [V + V_STORE + rax * 4], 0
+    jl .e6
+    inc ecx
+    cmp ecx, 3
+    jb .f1a
+.f2:
+    mov rbx, [V + V_HPOS]
+    add rbx, 7
+    shr rbx, 3                          ; byte dell'intestazione
+    mov eax, [V + V_HEADER_SIZE]
+    lea rax, [rbx + rax]
+    cmp rax, r13
+    ja .e7
+    mov edi, [V + V_WIDTH]
+    mov esi, [V + V_HEIGHT]
+    call buf_get
+    mov [V + V_CUR], eax
+    test eax, eax
+    js .e8
+    ; probabilita' del contesto
+    imul eax, [V + V_CTX_IDX], FC_SIZE
+    lea rsi, [V + V_SAVED + rax]
+    lea rdi, [V + V_FC]
+    mov ecx, FC_SIZE
+    rep movsb
+    imul eax, [V + V_CTX_IDX], FC2_SIZE
+    lea rsi, [V + V_SAVED2 + rax]
+    lea rdi, [V + V_FC2]
+    mov ecx, FC2_SIZE
+    rep movsb
+    lea rdi, [V + V_CNT]
+    mov ecx, CN_SIZE
+    xor eax, eax
+    rep stosb
+    lea rdi, [V + V_BD]
+    lea rsi, [r12 + rbx]
+    mov edx, [V + V_HEADER_SIZE]
+    call bd_init
+    RB 128
+    test eax, eax
+    jnz .e9
+    call compressed_header
+    call setup_quant
+    mov eax, [V + V_HEADER_SIZE]
+    add rbx, rax
+    lea rdi, [r12 + rbx]
+    mov rsi, r13
+    sub rsi, rbx
+    call decode_tiles
+    test eax, eax
+    jnz .e10
+    ; adattamento
+    cmp dword [V + V_ERROR_RES], 0
+    jne .rp
+    cmp dword [V + V_PARALLEL], 0
+    jne .rp
+    imul eax, [V + V_CTX_IDX], FC_SIZE
+    lea rsi, [V + V_SAVED + rax]
+    lea rdi, [V + V_FC]
+    mov ecx, FC_SIZE
+    rep movsb
+    call adapt_coef_probs
+    cmp dword [V + V_INTRA], 0
+    jne .rp
+    imul eax, [V + V_CTX_IDX], FC2_SIZE
+    lea rsi, [V + V_SAVED2 + rax]
+    lea rdi, [V + V_FC2]
+    mov ecx, FC2_SIZE
+    rep movsb
+    call adapt_noncoef_probs
+.rp:
+    cmp dword [V + V_REFRESH_CTX], 0
+    je .lf
+    mov edi, [V + V_CTX_IDX]
+    call save_all
+.lf:
+    cmp dword [V + V_LF_LEVEL], 0
+    je .seg
+    call loop_filter
+.seg:
+    cmp dword [V + V_SEG_EN], 0
+    je .refs
+    cmp dword [V + V_SEG_MAP], 0
+    je .refs
+    mov rsi, [V + V_CUR_SEG]
+    mov rdi, [V + V_PREV_SEG]
+    mov ecx, [V + V_MI_CAP]
+    rep movsb
+.refs:
+    xor ebx, ebx
+.r1:
+    bt dword [V + V_REFRESH_FLAGS], ebx
+    jnc .r2
+    mov edi, [V + V_STORE + rbx * 4]
+    call buf_unref
+    mov eax, [V + V_CUR]
+    mov [V + V_STORE + rbx * 4], eax
+    imul eax, eax, BF_SIZE
+    inc dword [V + V_BUFS + rax + BF_REFS]
+    mov eax, [V + V_WIDTH]
+    mov [V + V_REF_W + rbx * 4], eax
+    mov eax, [V + V_HEIGHT]
+    mov [V + V_REF_H + rbx * 4], eax
+.r2:
+    inc ebx
+    cmp ebx, 8
+    jb .r1
+    cmp dword [V + V_SHOW_FRAME], 0
+    je .r3
+    mov eax, [V + V_CUR]
+    mov [V + V_SHOWN], eax
+    imul eax, eax, BF_SIZE
+    inc dword [V + V_BUFS + rax + BF_REFS]
+.r3:
+    mov edi, [V + V_CUR]
+    call buf_unref
+    mov rax, [V + V_MI]
+    mov rcx, [V + V_PREV_MI]
+    mov [V + V_MI], rcx
+    mov [V + V_PREV_MI], rax
+    xor eax, eax
+    jmp .ret
+.e6:
+    mov eax, -6
+    jmp .ret
+.e7:
+    mov eax, -7
+    jmp .ret
+.e8:
+    mov eax, -8
+    jmp .ret
+.e9:
+    mov edi, [V + V_CUR]
+    call buf_unref
+    mov eax, -9
+    jmp .ret
+.e10:
+    mov edi, [V + V_CUR]
+    call buf_unref
+    mov eax, -10
+.ret:
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; vp9_reset: dimentica i fotogrammi (nuovo video)
+global vp9_reset
+vp9_reset:
+    xor ecx, ecx
+.l:
+    imul eax, ecx, BF_SIZE
+    mov dword [V + V_BUFS + rax + BF_REFS], 0
+    inc ecx
+    cmp ecx, VP9_NBUF
+    jb .l
+    xor ecx, ecx
+.s:
+    mov dword [V + V_STORE + rcx * 4], -1
+    inc ecx
+    cmp ecx, 8
+    jb .s
+    mov dword [V + V_SHOWN], -1
+    mov dword [V + V_CUR], -1
+    mov dword [V + V_FIRST_SIZE], 1
+    mov dword [V + V_FRAME_TYPE], 0
+    lea rax, [vp_coef]
+    mov [V + V_COEF], rax
+    lea rax, [vp_tc]
+    mov [V + V_TOKEN_CACHE], rax
+    ret
+global vp9_init_tables
+vp9_init_tables:
+    jmp vp9_reset
+
+; vp9_decode_chunk: rdi = dati, rsi = byte, rdx = funzione per ogni fotogramma mostrato (o 0)
+;   -> eax = 0 o errore. Gestisce i superframe (allegato B).
+global vp9_decode_chunk
+vp9_decode_chunk:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8
+    mov r12, rdi
+    mov r13, rsi
+    mov r14, rdx
+    mov eax, -1
+    test r13, r13
+    jz .ret
+    movzx ebx, byte [r12 + r13 - 1]     ; ultimo byte
+    mov eax, ebx
+    and eax, 0xe0
+    cmp eax, 0xc0
+    jne .single
+    mov ebp, ebx
+    shr ebp, 3
+    and ebp, 3
+    inc ebp                             ; byte per dimensione
+    mov r15d, ebx
+    and r15d, 7
+    inc r15d                            ; fotogrammi
+    mov eax, r15d
+    imul eax, ebp
+    add eax, 2                          ; byte dell'indice
+    cmp rax, r13
+    ja .single
+    mov rcx, r13
+    sub rcx, rax
+    cmp [r12 + rcx], bl
+    jne .single
+    ; [rsp]: posizione nell'indice; r13 = fine dei dati dei fotogrammi
+    lea rdx, [r12 + rcx + 1]
+    mov [rsp], rdx
+    mov r13, rcx
+    xor ebx, ebx                        ; scostamento
+.sf:
+    test r15d, r15d
+    jz .ok
+    mov rdx, [rsp]
+    xor eax, eax
+    mov ecx, ebp
+.sz:
+    dec ecx
+    movzx r8d, byte [rdx + rcx]
+    shl eax, 8
+    or eax, r8d
+    test ecx, ecx
+    jnz .sz
+    add rdx, rbp
+    mov [rsp], rdx
+    dec r15d
+    lea rcx, [rbx + rax]
+    cmp rcx, r13
+    ja .bad
+    test eax, eax
+    jz .sf
+    push rax
+    push rax
+    lea rdi, [r12 + rbx]
+    mov esi, eax
+    call vp9_decode_frame
+    pop rcx
+    pop rcx
+    test eax, eax
+    jnz .ret
+    add rbx, rcx
+    call .show
+    jmp .sf
+.single:
+    mov rdi, r12
+    mov rsi, r13
+    call vp9_decode_frame
+    test eax, eax
+    jnz .ret
+    call .show
+.ok:
+    xor eax, eax
+    jmp .ret
+.bad:
+    mov eax, -1
+.ret:
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+.show:
+    cmp dword [V + V_SHOWN], 0
+    jl .s1
+    test r14, r14
+    jz .s1
+    sub rsp, 8
+    call r14
+    add rsp, 8
+.s1:
+    ret

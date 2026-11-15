@@ -76,7 +76,7 @@ c.append('''
  DBI("vt_mode_2_counter", mode_2_counter, 14);
  DBI("vt_counter_to_ctx", counter_to_context, 19);
  DBI("vt_idx_n_col", idx_n_column_to_subblock, 8);
- DBI("vt_inv_map", inv_map_table, 254);
+ DBI("vt_inv_map", inv_map_table, 255);
  DBI("vt_literal_to_type", literal_to_type, 4);
  DBI("vt_seg_bits", segmentation_feature_bits, 4); DBI("vt_seg_signed", segmentation_feature_signed, 4);
  fprintf(t, "align 16\\n");
@@ -90,6 +90,24 @@ c.append('''
      sprintf(lab, "vt_scan%d_%d", tt, k); DWI(lab, s, n);
      sprintf(lab, "vt_nb%d_%d", tt, k); DW16(lab, nbtab[tt][k], 2 * n);
    } }
+ /* contesti dei riferimenti: stato di un vicino 0 = assente, 1 + ref0 * 5 + (ref1 + 1) */
+ { static uint8_t p1[441], p2[441], cm[8 * 441], cr[8 * 441];
+   for (int sb = 0; sb < 8; sb++) {
+     V.sign_bias[1] = sb & 1; V.sign_bias[2] = (sb >> 1) & 1; V.sign_bias[3] = (sb >> 2) & 1;
+     if (V.sign_bias[1] == V.sign_bias[2]) { V.comp_fixed = 3; V.comp_var[0] = 1; V.comp_var[1] = 2; }
+     else if (V.sign_bias[1] == V.sign_bias[3]) { V.comp_fixed = 2; V.comp_var[0] = 1; V.comp_var[1] = 3; }
+     else { V.comp_fixed = 1; V.comp_var[0] = 2; V.comp_var[1] = 3; }
+     for (int a = 0; a < 21; a++) for (int l = 0; l < 21; l++) {
+       V.avail_u = a > 0; V.above_ref[0] = a ? (a - 1) / 5 : 0; V.above_ref[1] = a ? (a - 1) % 5 - 1 : -1;
+       V.avail_l = l > 0; V.left_ref[0] = l ? (l - 1) / 5 : 0; V.left_ref[1] = l ? (l - 1) % 5 - 1 : -1;
+       V.above_intra = V.above_ref[0] <= 0; V.left_intra = V.left_ref[0] <= 0;
+       V.above_single = V.above_ref[1] <= -1; V.left_single = V.left_ref[1] <= -1;
+       if (sb == 0) { p1[a * 21 + l] = ctx_single_ref_p1(); p2[a * 21 + l] = ctx_single_ref_p2(); }
+       cm[sb * 441 + a * 21 + l] = ctx_comp_mode(); cr[sb * 441 + a * 21 + l] = ctx_comp_ref();
+     }
+   }
+   DB("vt_ctx_p1", p1, 441); DB("vt_ctx_p2", p2, 441); DB("vt_ctx_cm", cm, 8 * 441); DB("vt_ctx_cr", cr, 8 * 441);
+ }
  fclose(o); fclose(t);
  return 0;
 }''')
