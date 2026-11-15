@@ -230,13 +230,13 @@ function NT() { console.log('nt', new.target === NT); } new NT(); NT();
 class NA { constructor() { console.log('nt class', new.target.name); } } class NB extends NA {} new NA(); new NB();
 class NE extends Error { constructor(m) { super(m); Object.setPrototypeOf(this, new.target.prototype); } }
 console.log('nt err', new NE('x') instanceof NE, NA.name, (function nome() {}).name, Object.keys(NA).length);
-{ // catene ?. interrotte per intero
+(function () { // catene ?. interrotte per intero
   var o = { parent: null, a: { b: { c: function () { return 7; } } }, f: null };
   console.log(o.parent?.children.add(1), o.a?.b.c(), o.f?.(), o.f?.().x.y, o.a?.["b"].c(), o.x?.y.z[1]);
   console.log(typeof o.parent?.x.y, o.a?.b?.c?.(), (o.parent?.x) === undefined, o.a.b?.d?.e);
   var n = null; console.log(n?.a.b.c, n?.[0].x, o.a?.b.c.call(null));
-}
-{ // BigInt (128 bit)
+})();
+(function () { // BigInt (128 bit)
   var a = BigInt(4294967295), b = 123n, c = 0xffn;
   console.log(typeof a, String(a), b + 1n, c, b * b, -b, ~b, 10n / 3n, -10n / 3n, 10n % 3n, -10n % 3n, 2n ** 64n, 2n ** 100n);
   console.log(BigInt.asUintN(64, -1n), BigInt.asIntN(64, 2n ** 63n), BigInt.asIntN(32, 4294967295n), BigInt.asUintN(32, -1n));
@@ -246,4 +246,4 @@ console.log('nt err', new NE('x') instanceof NE, NA.name, (function nome() {}).n
   try { 1n + 1 } catch (e) { console.log(e.constructor.name, e.message.slice(0, 15)) }
   try { BigInt(1.5) } catch (e) { console.log(e.constructor.name) }
   console.log(BigInt(Number.MAX_SAFE_INTEGER), BigInt(-Number.MAX_SAFE_INTEGER), BigInt(1e20), JSON.stringify({ n: Number(3n) }), b.toLocaleString === undefined);
-}
+})();
