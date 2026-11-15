@@ -2218,6 +2218,38 @@ nat_utf8enc:
     pop rbx
     ret
 
+; __runScriptEl(el) -> true se eseguito (o gia' partito), false se lo scaricamento non riesce
+nat_runscriptel:
+    push rbx
+    mov rdi, [rsi]
+    call unwrap
+    test rax, rax
+    jz .f
+    mov rdi, rax
+    call run_script_node
+    test eax, eax
+    jz .f
+    mov rax, V_TRUE
+    pop rbx
+    ret
+.f:
+    mov rax, V_FALSE
+    pop rbx
+    ret
+; __scriptStarted(el) -> true se lo script era gia' partito
+nat_scriptstarted:
+    mov rdi, [rsi]
+    call unwrap
+    test rax, rax
+    jz .t
+    test dword [rax + N_NFLAGS], 1
+    jnz .t
+    mov rax, V_FALSE
+    ret
+.t:
+    mov rax, V_TRUE
+    ret
+
 ; __traceOn() -> true se GIRINO_TRACE e' attivo
 nat_traceon:
     mov rax, V_FALSE
@@ -2716,11 +2748,20 @@ run_script_node:
     push r12
     xor r12d, r12d
     mov rbx, rdi
+    mov eax, 1
+    test dword [rbx + N_NFLAGS], 1  ; ogni script parte una volta sola
+    jnz .done
+    or dword [rbx + N_NFLAGS], 1
     call .cur                   ; document.currentScript durante lo script
     call .body
+    push rax
+    push rax
     mov rsi, V_NULL             ; e poi di nuovo null
     lea rdi, [c_curscript]
     call global_def
+    pop rax
+    pop rax
+.done:
     pop r12
     pop rbx
     ret
@@ -2778,13 +2819,18 @@ run_script_node:
     lea rdi, [url_buf]
     call fetch
     test rax, rax
-    jz .out
+    jz .fail
     mov rdi, rax
     mov rsi, rdx
     lea rdx, [url_buf]
     mov ecx, r12d
     call run_text
     jmp .out
+.fail:
+    pop r12
+    pop rbx
+    xor eax, eax                ; scaricamento non riuscito
+    ret
 .inline:
     mov rax, [rbx + N_FIRST]
     test rax, rax
@@ -2799,6 +2845,7 @@ run_script_node:
 .out:
     pop r12
     pop rbx
+    mov eax, 1
     ret
 
 ; run_text: rdi = testo, rsi = lunghezza, rdx = URL (C), ecx = 1 modulo, 2 import map
@@ -2946,6 +2993,8 @@ js_dom_init:
     DEFN [global_obj], "__fetchMeta", nat_fetchmeta
     DEFN [global_obj], "__utf8dec", nat_utf8dec
     DEFN [global_obj], "__traceOn", nat_traceon
+    DEFN [global_obj], "__runScriptEl", nat_runscriptel
+    DEFN [global_obj], "__scriptStarted", nat_scriptstarted
     DEFN [global_obj], "__utf8enc", nat_utf8enc
     ; document
     mov rdi, [dom_root]

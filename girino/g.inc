@@ -27,7 +27,8 @@ N_Y         equ 124
 N_W         equ 128
 N_H         equ 132
 N_HANDLERS  equ 136             ; ascoltatori di eventi (JavaScript)
-N_SIZEOF    equ 144
+N_NFLAGS    equ 144             ; dword: 1 = script gia' eseguito (o in corso)
+N_SIZEOF    equ 152
 
 NT_ELEMENT  equ 1
 NT_TEXT     equ 3

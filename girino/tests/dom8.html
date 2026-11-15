@@ -1,0 +1,12 @@
+<!-- script inseriti da JS: in linea subito, esterni dopo con onload, una volta sola; "x" in window -->
+<script>
+var s = document.createElement('script'); s.src = 'dom8.js';
+s.onload = function () { console.log('dom: onload', window.caricato); };
+document.head.appendChild(s);
+var t = document.createElement('script'); t.textContent = 'console.log("dom: inline eseguito")';
+document.head.appendChild(t);
+var u = document.createElement('script'); u.text = 'console.log("dom: text eseguito")'; document.documentElement.appendChild(u);
+document.body.appendChild(t);
+var g1 = 1;
+console.log('dom: dopo append', 'g1' in window, 'XMLHttpRequest' in window, 'nonCe' in window);
+</script>

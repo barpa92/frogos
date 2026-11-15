@@ -323,6 +323,18 @@ _start:
     call dom_run_scripts
     call dom_fire_load
     mov ecx, 50                 ; qualche giro di timer, per vedere cosa fanno
+    cmp r12, 5                  ; --run URL LARGHEZZA MS: per MS millisecondi
+    jb .tm
+    mov rsi, [r13 + 32]
+    mov rdi, rsi
+    call cstr_len
+    lea rdx, [rsi + rax]
+    call parse_uint
+    shr eax, 1
+    mov ecx, eax
+    test ecx, ecx
+    jnz .tm
+    mov ecx, 1
 .tm:
     push rcx
     call timers_run

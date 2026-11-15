@@ -650,6 +650,9 @@ function XMLHttpRequest() {
   var self = this;
   this.upload = { addEventListener: function () {}, removeEventListener: function () {} };
 }
+XMLHttpRequest.prototype.onreadystatechange = null; XMLHttpRequest.prototype.onload = null; XMLHttpRequest.prototype.onerror = null;
+XMLHttpRequest.prototype.onloadend = null; XMLHttpRequest.prototype.onloadstart = null; XMLHttpRequest.prototype.onprogress = null;
+XMLHttpRequest.prototype.onabort = null; XMLHttpRequest.prototype.ontimeout = null;
 XMLHttpRequest.UNSENT = 0; XMLHttpRequest.OPENED = 1; XMLHttpRequest.HEADERS_RECEIVED = 2; XMLHttpRequest.LOADING = 3; XMLHttpRequest.DONE = 4;
 XMLHttpRequest.prototype.addEventListener = function (t, f) { (this._l[t] = this._l[t] || []).push(f); };
 XMLHttpRequest.prototype.removeEventListener = function (t, f) { var a = this._l[t]; if (a) { var i = a.indexOf(f); if (i >= 0) a.splice(i, 1); } };
@@ -1597,4 +1600,62 @@ var HTMLMediaElement = Node, HTMLAudioElement = Node, HTMLVideoElement = Node, H
   window.NodeIterator = NodeIterator;
   document.createTreeWalker = function (root, what, filter) { return new TreeWalker(root, what, filter); };
   document.createNodeIterator = function (root, what, filter) { return new NodeIterator(root, what, filter); };
+})();
+
+// GIRINO_TRACE: dopo il caricamento stampa l'albero del DOM con classi e riquadri (per le prove)
+if (__traceOn()) window.addEventListener('load', function () {
+  setTimeout(function () {
+    function walk(n, d) {
+      if (d > 14 || !n) return;
+      for (var c = n.firstChild; c; c = c.nextSibling) {
+        if (c.nodeType === 3) { var t = (c.data || '').trim(); if (t) console.log('DOM ' + '  '.repeat(d) + '"' + t.slice(0, 40) + '"'); continue; }
+        if (c.nodeType !== 1) continue;
+        var tg = c.tagName.toLowerCase();
+        if (tg === 'script' || tg === 'style' || tg === 'link' || tg === 'meta') continue;
+        var r = c.getBoundingClientRect ? c.getBoundingClientRect() : { x: 0, y: 0, width: 0, height: 0 };
+        var cl = c.getAttribute('class'), st = c.getAttribute('style');
+        console.log('DOM ' + '  '.repeat(d) + tg + (c.id ? '#' + c.id : '') + (cl ? '.' + cl.trim().split(/\s+/).slice(0, 3).join('.') : '') +
+          ' [' + Math.round(r.x) + ',' + Math.round(r.y) + ' ' + Math.round(r.width) + 'x' + Math.round(r.height) + ']' + (st ? ' style="' + st.slice(0, 60) + '"' : ''));
+        walk(c, d + 1);
+      }
+    }
+    walk(document.body, 0);
+  }, 3000);
+});
+
+// ---- script inseriti da JavaScript: si eseguono quando entrano nel documento (una volta sola) ----
+(function () {
+  function isJsType(s) {
+    var t = (s.getAttribute('type') || '').trim().toLowerCase();
+    return t === '' || t === 'module' || /javascript|ecmascript|^text\/jscript$/.test(t);
+  }
+  function inDoc(n) { while (n) { if (n === document.documentElement) return true; n = n.parentNode; } return false; }
+  function run(s) {
+    if (__scriptStarted(s) || !isJsType(s)) return;
+    if (s.hasAttribute('src')) {
+      setTimeout(function () {
+        var ok = __runScriptEl(s);
+        s.dispatchEvent(new Event(ok ? 'load' : 'error'));
+      }, 0);
+    } else if ((s.textContent || '').trim()) __runScriptEl(s);
+  }
+  function after(n) {
+    if (!n || n.nodeType !== 1 && n.nodeType !== 11 || !inDoc(n.nodeType === 11 ? null : n) && n.nodeType !== 11) return;
+    if (n.tagName === 'SCRIPT') { run(n); return; }
+    var l = n.getElementsByTagName ? n.getElementsByTagName('script') : [];
+    for (var i = 0; i < l.length; i++) if (inDoc(l[i])) run(l[i]);
+  }
+  ['appendChild', 'insertBefore', 'replaceChild'].forEach(function (m) {
+    var f = __EP[m];
+    if (!f) return;
+    __EP[m] = function (a, b) { var r = f.apply(this, arguments); after(a); return r; };
+  });
+  ['append', 'prepend', 'before', 'after', 'replaceWith'].forEach(function (m) {
+    var f = __EP[m];
+    if (!f) return;
+    __EP[m] = function () { var a = Array.prototype.slice.call(arguments), r = f.apply(this, a); a.forEach(after); return r; };
+  });
+  Object.defineProperty(__EP, 'text', { configurable: true,
+    get: function () { var t = this.tagName; return t === 'SCRIPT' || t === 'A' || t === 'OPTION' || t === 'TITLE' ? this.textContent : undefined; },
+    set: function (v) { this.textContent = v; } });
 })();

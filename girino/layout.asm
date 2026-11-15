@@ -22,6 +22,7 @@ TB_ARR      equ 16              ; min[n], max[n], w[n]
 TB_SIZEOF   equ 24
 
 section .bss
+cb_h:       resd 1              ; altezza del contenitore (px) per le altezze in %, o AUTO
 global page_h, page_bg, items_head
 ly:         resd 1              ; dove si scrive, in verticale
 lpend:      resd 1              ; margine in sospeso (si fonde col prossimo)
@@ -1360,6 +1361,8 @@ flow_children:
 %define B_TOP     [rsp + 12]
 %define B_START   [rsp + 16]
 %define B_FORCED  [rsp + 20]
+%define B_OLDCB   [rsp + 24]        ; altezza del contenitore dei genitori
+%define B_MYH     [rsp + 28]        ; altezza definita di questo blocco (px) o AUTO
 layout_block:
     push rbx
     push rbp
@@ -1367,7 +1370,7 @@ layout_block:
     push r13
     push r14
     push r15
-    sub rsp, 24
+    sub rsp, 40
     mov rbx, rdi
     mov r12, [rbx + N_STYLE]
     call line_flush
@@ -1540,16 +1543,34 @@ layout_block:
     mov [lalign], al
     mov eax, [ly]
     mov B_START, eax
+    ; altezza definita: px, o percentuale dell'altezza del contenitore se questa e' nota
+    mov eax, [cb_h]
+    mov B_OLDCB, eax
+    mov eax, [r12 + S_HEIGHT]
+    cmp eax, AUTO
+    je .hd
+    test eax, PCT
+    jz .hd
+    mov ecx, [cb_h]
+    cmp ecx, AUTO
+    je .hauto
+    call resolve
+    jmp .hd
+.hauto:
+    mov eax, AUTO
+.hd:
+    mov B_MYH, eax
+    mov [cb_h], eax             ; i figli si riferiscono a questa
     mov rdi, rbx
     call flow_children
     call line_flush
-    mov eax, [r12 + S_HEIGHT]   ; altezza chiesta: almeno quella
+    mov eax, B_OLDCB
+    mov [cb_h], eax
+    mov eax, B_MYH              ; altezza chiesta: almeno quella
     cmp eax, AUTO
     je .h2
     test eax, eax
     jle .h2
-    test eax, PCT
-    jnz .h2
     mov ecx, B_TOP              ; da dove comincia il contenuto: se il margine sopra era
     add ecx, [r12 + S_BW]       ; ancora in sospeso, B_START non lo comprende
     add ecx, [r12 + S_PT]
@@ -1608,7 +1629,7 @@ layout_block:
     mov [lalign], al
     mov [blk_bg], r15
     mov [blk_border], rbp
-    add rsp, 24
+    add rsp, 40
     pop r15
     pop r14
     pop r13
@@ -2977,6 +2998,12 @@ page_layout:
     mov [lcw], r12d
     mov [abs_n], eax
     mov [abs_maxy], eax
+    mov ecx, [media_h]          ; il blocco iniziale e' alto quanto la finestra
+    test ecx, ecx
+    jg .cbh
+    mov ecx, AUTO
+.cbh:
+    mov [cb_h], ecx
     mov dword [page_bg], 0xFFFFFF
     mov rdi, rbx
     call flow_children

@@ -425,11 +425,17 @@ report_prefixed:
     mov rbx, rdi
     call to_string
     mov rbx, rax
-    ; " [script:riga]" dell'ultima istruzione eseguita
+    ; " [script:riga]" dell'ultima istruzione eseguita (o dell'ultima della pagina)
     mov eax, [cur_line]
     mov ecx, eax
     shr ecx, 20
+    jnz .hs
+    mov eax, [cur_uline]
+    mov [cur_line], eax
+    mov ecx, eax
+    shr ecx, 20
     jz .nos
+.hs:
     mov rsi, [script_tab + rcx * 8]
     test rsi, rsi
     jz .nos
@@ -1380,6 +1386,7 @@ new_flag:   resd 2
 script_url_c: resq 1            ; URL dello script che si sta leggendo (C), per gli errori
 script_id:  resd 1              ; numero dello script che si sta leggendo (0 = senza nome)
 cur_line:   resd 1              ; riga (e script) dell'ultima istruzione eseguita
+cur_uline:  resd 1              ; la stessa, ma solo negli script della pagina
 js_trace:   resb 8              ; 1 = GIRINO_TRACE: ogni throw sulla console
 script_n:   resd 1
 script_tab: resq 4096           ; URL degli script numerati
@@ -1918,7 +1925,20 @@ binop_apply:
     mov rcx, PTR_MASK
     and rdi, rcx
     mov rsi, rax
+    push rdi
+    push rsi
     call has_property
+    pop rsi
+    pop rdi
+    test eax, eax
+    jnz .bool
+    cmp rdi, [global_obj]       ; "x" in window: anche le variabili globali
+    jne .bool
+    mov rdi, [global_scope]
+    call scope_find
+    test rax, rax
+    setnz al
+    movzx eax, al
     jmp .bool
 
 numop:                          ; edi = operatore, rsi = a, rdx = b
@@ -4632,6 +4652,10 @@ exec:                           ; rdi = nodo, rsi = ambiente -> eax = esito
     mov r12, rsi
     mov eax, [rbx + JN_LINE]
     mov [cur_line], eax
+    test eax, 0xFFF00000
+    jz .lib
+    mov [cur_uline], eax        ; ultima riga di uno script della pagina
+.lib:
     mov eax, [rbx]
     sub eax, S_EXPR
     cmp eax, S_LABEL - S_EXPR
