@@ -1,0 +1,3 @@
+pagina altezza=166 sfondo=#ffffff
+CORN 8 104 24 22 #707070
+CORN 32 8 300 150 #707070

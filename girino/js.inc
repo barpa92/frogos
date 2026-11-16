@@ -21,7 +21,8 @@ JS_DATA     equ 8
 ; oggetto
 O_CLASS     equ 0               ; dword
 O_FLAGS     equ 4               ; dword
-OF_METHOD   equ 16              ; funzione: metodo di classe (non enumerabile)
+OF_METHOD   equ 16              ; funzione: metodo di classe (non enumerabile dove la classe lo mette)
+OF_CLASSHOME equ 64             ; prototype o costruttore di una classe: i suoi metodi non si elencano
 O_PROTO     equ 8
 O_PROPS     equ 16              ; coppie (chiave interna, valore), 16 byte ciascuna
 O_COUNT     equ 24              ; dword

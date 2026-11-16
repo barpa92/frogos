@@ -266,3 +266,9 @@ console.log('nt err', new NE('x') instanceof NE, NA.name, (function nome() {}).n
   function g(n){for(var [a,b] of [[n,n+1]]){} if(n<1) g(n+1); return a+b;}
   console.log("vardestr", f(0), g(0), typeof d, typeof a);
 })();
+// i metodi di classe sono non enumerabili solo nella classe: copiati in un oggetto si elencano
+(function(){
+  class A{ m(){} n(){} get g(){return 1} static s(){} mk(){ return {x:this.m, y:this.n, z:1}; } }
+  var o=new A().mk(), o2={}; o2.k=A.prototype.m;
+  console.log("metodi", Object.keys(o).join(","), Object.keys(o2).join(","), Object.keys(A).length, Object.keys(A.prototype).length, Object.entries({p:A.s}).length);
+})();

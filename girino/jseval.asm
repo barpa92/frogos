@@ -71,7 +71,7 @@ c_this:     db "this", 0
 section .text
 global js_stack_top, stack_saved, cur_gen, gen_reg, scope_free, js_throw, throw_type, throw_type_key, throw_syntax, throw_ref, throw_range, throw_error_msg
 global make_error, scope_new, scope_define, get_var, set_var, call_function, run_protected
-global eval, exec, exec_list, report_exception
+global eval, exec, exec_list, report_exception, report_prefixed, trace_calls
 global to_str_hook_native, make_closure, lookup_this, iterate_to_array, has_property, to_int32
 global scope_find_local, fn_prototype_get, throw_type_set, keys_all
 global collect_keys, parse_index, fmod_d, copy_props, js_run_script, js_call_safe, js_page_init, instance_of, throw_not_function_str, pow_d, fn_prototype, binop_apply, new_flag, scope_find, get_var_soft
@@ -2663,6 +2663,8 @@ nonenum:
     je .yes
     test dword [rcx + O_FLAGS], OF_METHOD
     jz .r
+    test dword [rbx + O_FLAGS], OF_CLASSHOME    ; solo nella classe: copiato altrove si elenca
+    jz .r
 .yes:
     mov eax, 1
 .r:
@@ -3923,6 +3925,8 @@ ev_class:
     call fn_prototype
     mov [r14 + O_PROTO], rax    ; e quelli d'istanza
 .noinh:
+    or dword [r13 + O_FLAGS], OF_CLASSHOME
+    or dword [r14 + O_FLAGS], OF_CLASSHOME
     mov rdi, r15
     mov rsi, [self_kw]
     mov rdx, OBJ_TAG
