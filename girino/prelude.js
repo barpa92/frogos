@@ -1165,7 +1165,7 @@ class Promise {
     this._s = 0; this._v = undefined; this._h = []; this._handled = false;
     var self = this, done = false;
     function resolve(v) { if (done) return; done = true; __resolvePromise(self, v); }
-    function reject(e) { if (done) return; done = true; __settle(self, 2, e); }
+    function reject(e) { if (done) return; done = true; if (typeof __traceHere === 'function' && __traceOn()) __traceHere('rifiuto: ' + (e && e.message !== undefined ? e.message : e)); __settle(self, 2, e); }
     try { executor(resolve, reject); } catch (e) { reject(e); }
   }
   then(onOk, onErr) {

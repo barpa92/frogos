@@ -12,7 +12,7 @@
 bits 64
 %include "g.inc"
 
-extern img_get, url_resolve, cur_url, adv_char, media_video
+extern img_get, url_resolve, cur_url, adv_char, media_video, frame_get
 extern salloc, scratch_reset, get_attr, parse_uint, str_eq_c, style_tree, view_w, media_h
 
 TB_N        equ 0               ; colonne
@@ -638,7 +638,7 @@ atomic_info:
     cmp eax, T_TEXTAREA
     je .textarea
     cmp eax, T_IFRAME
-    je .frame
+    je .iframe
     cmp eax, T_SVG
     je .frame
     cmp eax, T_CANVAS
@@ -682,6 +682,7 @@ atomic_info:
     xor edx, edx
     call attr_num
     mov r13d, eax
+    call css_size               ; width/height del CSS valgono piu' degli attributi
     test r12d, r12d
     jnz .iw
     test r13d, r13d
@@ -769,6 +770,39 @@ atomic_info:
     call attr_num
     mov edx, eax
     mov eax, r12d
+    jmp .clamp
+.iframe:                        ; <iframe>: misure da CSS o attributi (300x150), contenuto dal figlio
+    mov rdi, rbx
+    mov rsi, a_width
+    mov edx, 300
+    call attr_num
+    mov r12d, eax
+    mov rdi, rbx
+    mov rsi, a_height
+    mov edx, 150
+    call attr_num
+    mov r13d, eax
+    call css_size
+.ifsz:
+    mov ecx, [lcw]              ; non oltre la riga
+    cmp ecx, 16
+    jb .ifs2
+    cmp r12d, ecx
+    jbe .ifs2
+    mov r12d, ecx
+.ifs2:
+    mov rdi, rbx
+    mov esi, r12d
+    mov edx, r13d
+    call frame_get
+    test rax, rax
+    jz .ifno
+    mov [at_img], rax
+    mov [at_iw], edx
+    mov [at_ih], ecx
+.ifno:
+    mov eax, r12d
+    mov edx, r13d
     jmp .clamp
 .button:
     mov rax, [rbx + N_FIRST]
@@ -964,6 +998,39 @@ atomic_info:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; css_size: rbx = elemento, r12d/r13d = larghezza/altezza (0 = non date) -> sostituite da quelle del
+; CSS se sono in px, o in % (la larghezza della riga; l'altezza del contenitore, se nota). Tocca rax, rcx, rdx, r11.
+css_size:
+    mov rcx, [rbx + N_STYLE]
+    test rcx, rcx
+    jz .r
+    mov eax, [rcx + S_WIDTH]
+    push rcx
+    mov ecx, [lcw]
+    call resolve
+    pop rcx
+    cmp eax, AUTO
+    je .h
+    test eax, eax
+    jz .h
+    mov r12d, eax
+.h:
+    mov eax, [rcx + S_HEIGHT]
+    cmp eax, AUTO
+    je .r
+    test eax, PCT
+    jz .hp
+    cmp dword [cb_h], AUTO
+    je .r
+    mov ecx, [cb_h]
+    call resolve
+.hp:
+    test eax, eax
+    jz .r
+    mov r13d, eax
+.r:
     ret
 
 ; img_node: rbx = <img> -> rax = pixel (0 se non c'e'), edx = larghezza, ecx = altezza

@@ -8,6 +8,7 @@
 bits 64
 %include "g.inc"
 
+extern set_referrer, page_referrer, dump_items, out_flush
 extern rt_init, palloc, page_reset, cstr_len, str_eq_c, utf8_next, memcpy_
 extern html_parse, get_attr, css_reset, css_collect, page_layout, page_h, page_bg, items_head
 extern js_page_init, js_lib_init, js_dom_init, dom_run_scripts, dom_fire_load, dom_click, dom_key, focus_node, focus_col, focus_line
@@ -170,6 +171,11 @@ wl_puts:                        ; rsi = stringa C
     ret
 
 wl_flush:                       ; edi = fd da passare, o -1
+    cmp byte [frame_mode], 0    ; iframe: niente Wayland, le richieste si buttano
+    je .wl
+    mov dword [wo_n], 0
+    ret
+.wl:
     mov eax, [wo_n]
     test eax, eax
     jz .ret
@@ -530,7 +536,7 @@ handle:
     cmp dword [rdx + 12], 0
     jne pointer_down
     mov byte [drag], 0
-    ret
+    jmp frame_release
 
 now_ms:                         ; -> rax millisecondi
     mov edi, 1
@@ -1399,6 +1405,14 @@ draw_toolbar:
     ret
 
 redraw:
+    cmp byte [frame_mode], 0    ; iframe: si disegna nella memoria condivisa col padre
+    je .wl
+    cmp byte [dirty], 0
+    je .ret
+    mov byte [dirty], 0
+    call draw_all
+    jmp fr_present
+.wl:
     cmp byte [configured], 0
     je .ret
     cmp byte [waiting], 0
@@ -1552,6 +1566,14 @@ navigate:
     push r13
     mov rbx, rdi
     mov r12d, esi
+    cmp r12d, 2                 ; 2 = iframe appena avviato: il referente e' gia' quello del padre
+    je .load
+    xor edi, edi                ; Referer: la pagina da cui si parte (link, script), non l'indirizzo scritto a mano
+    test r12d, r12d
+    jz .nref
+    lea rdi, [cur_url]
+.nref:
+    call set_referrer
     test r12d, r12d
     jz .load
     cmp byte [cur_url], 0
@@ -1577,6 +1599,7 @@ navigate:
     mov rsi, rbx
     call copy_cstr
 .got:
+    call frames_reset
     call page_reset
     call css_reset
     call img_reset
@@ -1619,6 +1642,11 @@ navigate:
     pop rdx
     pop rax
 .noredir:
+    push rax
+    push rdx
+    call page_referrer
+    pop rdx
+    pop rax
     mov rsi, rax
     xor edi, edi
     call html_parse
@@ -1803,7 +1831,12 @@ link_at:
 
 pointer_moved:
     cmp byte [drag], 0
-    je .hover
+    jne .drag
+    call frame_ptr              ; sopra un iframe: lo gestisce il figlio
+    test eax, eax
+    jnz .ret
+    jmp .hover
+.drag:
     mov edi, [ptr_y]
     jmp set_scroll_from_y
 .hover:
@@ -1895,6 +1928,9 @@ pointer_down:
     call addr_from_cur
     mov byte [dirty], 1
 .nofocus:
+    call frame_click            ; dentro un iframe: al figlio
+    test eax, eax
+    jnz .ret
     mov edi, [ptr_x]
     mov eax, [win_w]
     sub eax, SB_W
@@ -2050,6 +2086,14 @@ key_cp:
 
 ; key_up: edi = codice. Inoltra il rilascio alla pagina
 key_up:
+    push rdi
+    xor esi, esi
+    call frame_key
+    pop rdi
+    test eax, eax
+    jz .own
+    ret
+.own:
     cmp byte [focus_addr], 0
     jne .r
     push rdi
@@ -2062,6 +2106,14 @@ key_up:
     ret
 
 key_press:                      ; edi = codice
+    push rdi
+    mov esi, 1
+    call frame_key              ; l'iframe col fuoco riceve i tasti
+    pop rdi
+    test eax, eax
+    jz .own
+    ret
+.own:
     mov eax, [mods]
     cmp edi, 38                 ; Ctrl+L
     jne .k1
@@ -2266,6 +2318,7 @@ gui_main:
     mov dword [rep_delay], 600
     mov dword [pool_id], POOL0
     mov byte [running], 1
+    mov byte [gui_on], 1
     ; font e tastiera dal kernel
     mov edi, s_font
     xor esi, esi
@@ -2459,10 +2512,14 @@ gui_main:
     xor edi, edi
     dec edi
     call wl_flush
-    sub rsp, 16
+    sub rsp, 8 * (FR_MAX + 1) + 8
     mov eax, [wl]
     mov [rsp], eax
     mov dword [rsp + 4], 1      ; POLLIN
+    lea rdi, [rsp + 8]          ; e i socket degli iframe
+    call frames_pollfds
+    inc eax
+    mov [fr_nfds], eax
     mov edx, -1
     cmp dword [rep_key], 0
     je .poll
@@ -2486,10 +2543,15 @@ gui_main:
     mov edx, eax
 .gopoll:
     mov rdi, rsp
-    mov esi, 1
+    mov esi, [fr_nfds]
     SYS 7
     movzx r12d, word [rsp + 6]
-    add rsp, 16
+    test eax, eax
+    jle .nofr
+    lea rdi, [rsp + 8]
+    call frames_dispatch
+.nofr:
+    add rsp, 8 * (FR_MAX + 1) + 8
     cmp dword [rep_key], 0
     je .ev
     call now_ms
@@ -2663,3 +2725,5 @@ draw_image:
     pop r12
     pop rbx
     ret
+
+%include "frame.inc"

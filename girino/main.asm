@@ -8,7 +8,7 @@ bits 64
 extern rt_init, read_file, html_parse, out_str, out_cstr, out_char, out_num, out_flush, fatal
 extern js_page_init, js_lib_init, js_run_script, js_dom_init, dom_run_scripts, dom_fire_load, dom_root, timers_run, dom_dirty
 extern view_w, pf_page
-extern gui_main, str_eq_c, cstr_len, parse_uint, css_collect, page_layout, page_h, page_bg
+extern frame_main, gui_main, str_eq_c, cstr_len, parse_uint, css_collect, page_layout, page_h, page_bg
 
 section .rodata
 nl_char:    db 10
@@ -26,6 +26,7 @@ s_caenv:    db "GIRINO_CA="
 s_insenv:   db "GIRINO_INSECURE=1", 0
 s_procfont: db "/proc/font", 0
 o_run:      db "--run", 0
+o_frame:    db "--frame", 0
 s_page:     db "pagina altezza=", 0
 s_bg:       db " sfondo=", 0
 s_rect:     db "RETT", 0
@@ -40,7 +41,7 @@ s_text:     db "#text ", 0
 section .text
 extern vp8_ivf, vp8_webm, opus_webm, img_decode, ui_shot, font_load, x509_set_ca, tls_insecure
 extern js_trace, env_ptr
-extern net_msg, fetch, cur_url, copy_cstr, has_scheme, final_url
+extern net_msg, fetch, cur_url, copy_cstr, has_scheme, final_url, page_referrer
 global _start
 extern os_stack_top
 _start:
@@ -92,6 +93,20 @@ _start:
     jne .gui                    ; un indirizzo: la finestra su quella pagina
     cmp r12, 3
     jb .usage
+    mov rdi, [r13 + 8]
+    call cstr_len
+    mov rdx, rax
+    mov rdi, [r13 + 8]
+    mov rsi, o_frame
+    call str_eq_c
+    test eax, eax
+    jz .nofr
+    cmp r12, 6                  ; --frame URL REFERENTE L A (avviato da un <iframe>)
+    jb .usage
+    lea rdi, [r13 + 16]
+    lea rsi, [r13 + r12*8 + 8]
+    jmp frame_main
+.nofr:
     mov rdi, [r13 + 8]
     call cstr_len
     mov rdx, rax
@@ -273,6 +288,7 @@ _start:
     mov rsi, [r13 + 16]
 .cpurl:
     call copy_cstr
+    call page_referrer
     pop rax
     jmp .parse2
 .file:
@@ -437,6 +453,7 @@ out_field:
     jmp out_num
 
 ; dump_items: rbx = lista di disegno
+global dump_items
 dump_items:
     push rbx
     push r12

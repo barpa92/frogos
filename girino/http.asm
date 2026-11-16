@@ -17,7 +17,7 @@ TIMEOUT     equ 10000           ; ms senza dati
 CONN_MS     equ 10000           ; ms per stabilire la connessione
 
 section .bss
-global net_msg, final_url, req_method, req_headers, req_body, req_blen, resp_status, resp_hdr, resp_hlen
+global page_referrer, net_msg, final_url, ref_url, doc_ref, sent_ref, set_referrer, req_method, req_headers, req_body, req_blen, resp_status, resp_hdr, resp_hlen
 net_msg:    resq 1
 final_url:  resq 1
 http_url:   resb 2048
@@ -26,6 +26,9 @@ tmp_url2:   resb 2048
 host_buf:   resb 256
 path_buf:   resb 2048
 req_buf:    resb 4096
+ref_url:    resb 2048           ; documento che fa la richiesta (per Referer) o ""
+doc_ref:    resb 2048
+sent_ref:   resb 2048           ; Referer mandato nell'ultima richiesta ("" = nessuno)           ; document.referrer della pagina attuale
 req_method: resq 1              ; metodo (stringa C) o 0 = GET
 req_headers: resq 1             ; intestazioni in piu' ("Nome: valore\r\n"...) o 0
 req_body:   resq 1              ; corpo da mandare o 0
@@ -64,6 +67,7 @@ r_tail:     db 13, 10, "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Ge
             db "Accept-Encoding: gzip, deflate", 13, 10
             db "Connection: close", 13, 10, 0
 r_clen:     db "Content-Length: ", 0
+r_ref:      db "Referer: ", 0
 r_crlf:     db 13, 10, 0
 s_resolv:   db "/etc/resolv.conf", 0
 k_nameserver: db "nameserver", 0
@@ -877,6 +881,7 @@ http_fetch:
     push r15
     mov qword [net_msg], 0
     mov qword [final_url], 0
+    mov byte [sent_ref], 0
     mov dword [resp_status], 0
     mov qword [resp_hdr], 0
     mov qword [resp_hlen], 0
@@ -1077,6 +1082,7 @@ http_fetch:
 .nop:
     mov rsi, r_tail
     call copy_cstr
+    call .referer
     mov rsi, [req_headers]      ; intestazioni della pagina (fetch/XHR), se ci stanno
     test rsi, rsi
     jz .xh
@@ -1324,6 +1330,127 @@ http_fetch:
     pop rbx
     ret
 ; .send: rsi = dati, rdx = byte (ebx = socket) -> CF se non riesce
+; .referer: rdi = fine della richiesta -> aggiunge "Referer: ..." secondo la politica predefinita
+; dei browser (strict-origin-when-cross-origin): stessa origine -> indirizzo intero senza #frammento,
+; altra origine -> solo l'origine e "/", da https a http -> niente. rdi avanza.
+.referer:
+    push rbx
+    push r12
+    push r13
+    lea rbx, [ref_url]
+    mov eax, [rbx]
+    or eax, 0x20202020
+    cmp eax, 'http'
+    jne .rfno
+    xor r12d, r12d              ; lunghezza dell'origine del referente ("https://host:porta")
+    mov al, [rbx + 4]
+    or al, 0x20
+    cmp al, 's'
+    jne .rfh
+    cmp dword [use_tls], 0      ; da https a http: niente Referer
+    je .rfno
+.rfh:
+    mov rsi, rbx                ; trova la fine dell'origine: il primo / ? # dopo "://"
+.rfs:
+    cmp byte [rsi], ':'
+    je .rfs2
+    cmp byte [rsi], 0
+    je .rfno
+    inc rsi
+    jmp .rfs
+.rfs2:
+    add rsi, 3
+.rfo:
+    mov al, [rsi]
+    test al, al
+    jz .rfoe
+    cmp al, '/'
+    je .rfoe
+    cmp al, '?'
+    je .rfoe
+    cmp al, '#'
+    je .rfoe
+    cmp al, '@'                 ; credenziali: il referente non ne ha (le scartiamo tutte)
+    je .rfno
+    inc rsi
+    jmp .rfo
+.rfoe:
+    mov r12, rsi
+    sub r12, rbx
+    ; stessa origine? confronta con http_url (senza maiuscole/minuscole)
+    xor ecx, ecx
+.rfc:
+    cmp rcx, r12
+    je .rfc2
+    mov al, [rbx + rcx]
+    mov dl, [http_url + rcx]
+    test dl, dl
+    jz .rfcross
+    or al, 0x20
+    or dl, 0x20
+    cmp al, dl
+    jne .rfcross
+    inc rcx
+    jmp .rfc
+.rfc2:
+    mov dl, [http_url + rcx]    ; l'origine di http_url deve finire qui
+    test dl, dl
+    jz .rfsame
+    cmp dl, '/'
+    je .rfsame
+    cmp dl, '?'
+    je .rfsame
+    cmp dl, '#'
+    je .rfsame
+.rfcross:
+    mov rsi, r_ref
+    call copy_cstr
+    mov r13, rdi                ; inizio del valore
+    mov rsi, rbx
+    mov rcx, r12
+    rep movsb
+    mov byte [rdi], '/'
+    inc rdi
+    jmp .rfend
+.rfsame:
+    mov rsi, r_ref
+    call copy_cstr
+    mov r13, rdi
+    mov rsi, rbx
+    xor ecx, ecx
+.rfcp:
+    mov al, [rsi]
+    test al, al
+    jz .rfcpe
+    cmp al, '#'
+    je .rfcpe
+    mov [rdi], al
+    inc rdi
+    inc rsi
+    inc ecx
+    cmp ecx, 1500               ; non oltre lo spazio della richiesta
+    jb .rfcp
+.rfcpe:
+.rfend:
+    mov rsi, r13                ; il valore mandato diventa document.referrer (se e' la pagina)
+    mov rcx, rdi
+    sub rcx, r13
+    push rdi
+    lea rdi, [sent_ref]
+    rep movsb
+    mov byte [rdi], 0
+    pop rdi
+    mov byte [rdi], 13
+    mov byte [rdi + 1], 10
+    add rdi, 2
+    mov byte [rdi], 0
+.rfno:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+
 .send:
     cmp dword [use_tls], 0
     je .sp
@@ -1465,3 +1592,34 @@ tls_errmsg:
     jmp .d2
 .dret:
     ret
+
+; set_referrer: rdi = indirizzo (C) o 0: da ora le richieste partono da questo documento
+set_referrer:
+    mov rsi, rdi
+    lea rdi, [ref_url]
+    mov byte [rdi], 0
+    test rsi, rsi
+    jz .r
+    mov ecx, 2047
+.l:
+    mov al, [rsi]
+    mov [rdi], al
+    test al, al
+    jz .r
+    inc rsi
+    inc rdi
+    dec ecx
+    jnz .l
+    mov byte [rdi], 0
+.r:
+    ret
+
+; page_referrer: la pagina e' stata scaricata: document.referrer = il Referer mandato,
+; e da ora le richieste (script, immagini, fetch) partono dalla pagina stessa
+extern cur_url
+page_referrer:
+    lea rdi, [doc_ref]
+    lea rsi, [sent_ref]
+    call copy_cstr
+    lea rdi, [cur_url]
+    jmp set_referrer

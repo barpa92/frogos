@@ -24,6 +24,7 @@ extern js_parse_program, eval, global_scope, scope_find
 extern media_ok
 extern nat_media_open, nat_media_info, nat_media_play, nat_media_stop, nat_media_done, nat_video_frame, nat_sb_new, nat_sb_append, nat_sb_info, nat_ms_attach, nat_media_pump
 extern req_method, req_headers, req_body, req_blen, resp_status, resp_hdr, resp_hlen, final_url
+extern doc_ref, report_prefixed, trace_calls
 extern fetch, url_resolve, copy_cstr, cur_url, win_w, win_h, page_h, num_to_str, js_typeof
 
 %macro DEFN 3
@@ -200,7 +201,7 @@ copy_lower:
     call str_new
     lea rdi, [rax + JS_DATA]
     push rax
-    mov rsi, rbx
+    mov rdx, rbx                ; lower_buf vuole la lunghezza in rdx
     call lower_buf
     pop rax
     add rax, JS_DATA
@@ -2276,6 +2277,14 @@ nat_scriptstarted:
     mov rax, V_TRUE
     ret
 
+; __referrer() -> document.referrer (il Referer mandato per la pagina, o "")
+nat_referrer:
+    lea rdi, [doc_ref]
+    call str_from_c
+    mov rcx, STR_TAG
+    or rax, rcx
+    ret
+
 ; __env(nome) -> valore della variabile d'ambiente (stringa) o null
 nat_env:
     push rbx
@@ -2315,6 +2324,19 @@ nat_env:
     ret
 
 ; __traceOn() -> true se GIRINO_TRACE e' attivo
+; __traceHere(msg): con GIRINO_TRACE scrive msg, la posizione e la catena delle chiamate
+nat_tracehere:
+    cmp byte [js_trace], 0
+    je .r
+    mov rdi, [rsi]
+    lea rdx, [m_traccia]
+    call report_prefixed
+    call trace_calls
+.r:
+    mov rax, V_UNDEF
+    ret
+m_traccia: db "traccia: ", 0
+
 nat_traceon:
     mov rax, V_FALSE
     cmp byte [js_trace], 0
@@ -3057,7 +3079,9 @@ js_dom_init:
     DEFN [global_obj], "__fetchMeta", nat_fetchmeta
     DEFN [global_obj], "__utf8dec", nat_utf8dec
     DEFN [global_obj], "__traceOn", nat_traceon
+    DEFN [global_obj], "__traceHere", nat_tracehere
     DEFN [global_obj], "__env", nat_env
+    DEFN [global_obj], "__referrer", nat_referrer
     DEFN [global_obj], "__runScriptEl", nat_runscriptel
     DEFN [global_obj], "__scriptStarted", nat_scriptstarted
     DEFN [global_obj], "__utf8enc", nat_utf8enc

@@ -8,5 +8,8 @@ document.head.appendChild(t);
 var u = document.createElement('script'); u.text = 'console.log("dom: text eseguito")'; document.documentElement.appendChild(u);
 document.body.appendChild(t);
 var g1 = 1;
+var vv = document.createElement('VIDEO'), dv = document.createElement('div'); dv.id = 'a1'; dv.title = 't';
+document.body.appendChild(vv); document.body.appendChild(dv);
+setTimeout(function () { console.log('dom: attributi', [].map.call(dv.attributes, function (a) { return a.name + '=' + a.value; }).join(' ')); }, 0);
 console.log('dom: dopo append', 'g1' in window, 'XMLHttpRequest' in window, 'nonCe' in window, 'nodeType' in document.body, 'zzz' in document.body);
 </script>

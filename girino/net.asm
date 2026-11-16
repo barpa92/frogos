@@ -5,6 +5,7 @@
 bits 64
 %include "g.inc"
 
+extern env_ptr
 extern palloc, read_file, cstr_len, memcpy_, http_fetch, net_msg, final_url, pf_take, req_method
 
 section .rodata
@@ -28,6 +29,8 @@ err_mid:    db "<br>", 0
 err_tail:
     db "</p></body></html>", 0
 
+section .rodata
+s_override: db "GIRINO_OVERRIDE="
 section .text
 global fetch, url_resolve, copy_cstr, err_page, err_tail, err_mid, has_scheme
 
@@ -401,6 +404,10 @@ fetch:
     call read_file
     jmp .out
 .web:
+    mov rdi, rbx                ; GIRINO_OVERRIDE (sviluppo): copia locale al posto dello script
+    call override
+    test rax, rax
+    jnz .out
     cmp qword [req_method], 0   ; POST e simili: niente precaricamento
     jne .direct
     mov rdi, rbx                ; gia' scaricato in parallelo? (prefetch.asm)
@@ -460,4 +467,63 @@ fetch:
 .py:
     mov eax, 1
 .pn:
+    ret
+
+; override: rdi = indirizzo -> rax = contenuto del file locale (rdx byte) se GIRINO_OVERRIDE=PARTE=FILE
+; e l'indirizzo contiene PARTE; altrimenti rax = 0. Solo per lo sviluppo (aggiungere tracce agli script).
+override:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov rbx, [env_ptr]
+    test rbx, rbx
+    jz .no
+.e:
+    mov rsi, [rbx]
+    test rsi, rsi
+    jz .no
+    lea rdi, [s_override]
+    mov ecx, 16
+    repe cmpsb
+    je .have
+    add rbx, 8
+    jmp .e
+.have:                          ; rsi = PARTE=FILE
+    mov r13, rsi
+    xor ecx, ecx
+.eq:
+    mov al, [r13 + rcx]
+    test al, al
+    jz .no
+    cmp al, '='
+    je .gotp
+    inc ecx
+    jmp .eq
+.gotp:                          ; ecx = lunghezza di PARTE: la si cerca nell'indirizzo
+    test ecx, ecx
+    jz .no
+    mov rdi, r12
+.s:
+    cmp byte [rdi], 0
+    je .no
+    push rdi
+    push rcx
+    mov rsi, r13
+    repe cmpsb
+    pop rcx
+    pop rdi
+    je .hit
+    inc rdi
+    jmp .s
+.hit:
+    lea rdi, [r13 + rcx + 1]
+    call read_file
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    pop r13
+    pop r12
+    pop rbx
     ret

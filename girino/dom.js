@@ -1668,6 +1668,21 @@ if (__traceOn()) window.addEventListener('load', function () {
   Object.defineProperty(__EP, 'text', { configurable: true,
     get: function () { var t = this.tagName; return t === 'SCRIPT' || t === 'A' || t === 'OPTION' || t === 'TITLE' ? this.textContent : undefined; },
     set: function (v) { this.textContent = v; } });
+  // el.attributes: NamedNodeMap fatto con un array (quindi iterabile) di oggetti Attr vivi
+  function Attr(el, n) { this.ownerElement = el; this.name = this.nodeName = this.localName = n; }
+  Object.defineProperty(Attr.prototype, 'value', { get: function () { return this.ownerElement.getAttribute(this.name); },
+    set: function (v) { this.ownerElement.setAttribute(this.name, v); } });
+  Object.defineProperty(Attr.prototype, 'nodeValue', { get: function () { return this.value; }, set: function (v) { this.value = v; } });
+  Attr.prototype.nodeType = 2; Attr.prototype.namespaceURI = null; Attr.prototype.prefix = null; Attr.prototype.specified = true;
+  window.Attr = Attr;
+  Object.defineProperty(__EP, 'attributes', { configurable: true, get: function () {
+    var el = this, a = el.__attrs(), r = [], i;
+    for (i = 0; i < a.length; i += 2) r.push(new Attr(el, a[i]));
+    r.item = function (i) { return r[i] || null; };
+    r.getNamedItem = function (n) { n = String(n).toLowerCase(); for (var k = 0; k < r.length; k++) if (r[k].name === n) return r[k]; return null; };
+    r.removeNamedItem = function (n) { var x = r.getNamedItem(n); if (x) el.removeAttribute(n); return x; };
+    r.setNamedItem = function (x) { el.setAttribute(x.name, x.value); return null; };
+    return r; } });
 })();
 
 // ---- API di contorno usate spesso dai siti (semplici, ma con la forma giusta) ----
@@ -1743,7 +1758,7 @@ if (__traceOn()) window.addEventListener('load', function () {
   document.createRange = function () { return new Range(); };
   // documento e finestra
   if (!('visibilityState' in document)) { document.visibilityState = 'visible'; document.hidden = false; }
-  if (!('referrer' in document)) document.referrer = '';
+  try { Object.defineProperty(document, 'referrer', { configurable: true, get: function () { return __referrer(); } }); } catch (e) { document.referrer = ''; }
   document.fullscreenEnabled = false; document.fullscreenElement = null;
   document.exitFullscreen = function () { return Promise.resolve(); };
   document.elementFromPoint = function () { return null; };
