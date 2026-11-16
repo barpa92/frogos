@@ -52,7 +52,8 @@ M_DISC      equ 128             ; campioni da scartare
 M_PEND      equ 132             ; campioni decodificati ancora da scrivere
 M_POFF      equ 136             ; da dove (campioni) in m_mpcm
 M_VCODEC    equ 140             ; video: 8 (VP8) o 9 (VP9)
-M_SIZE      equ 144
+M_PCAP      equ 144             ; pixel (ARGB) che M_PIX puo' contenere
+M_SIZE      equ 152
 
 SB_MAX      equ 8
 SB_STRUCT   equ 256             ; struttura del flusso (vedi webm.asm: ST_*)
@@ -358,6 +359,7 @@ nat_media_open:
     mov rdi, rax                ; nero finche' non c'e' un fotogramma
     mov ecx, [rbx + M_VW]
     imul ecx, [rbx + M_VH]
+    mov [rbx + M_PCAP], ecx
     mov eax, 0xFF000000
     rep stosd
     mov [rbx + M_NODE], r15
@@ -495,6 +497,7 @@ video_show:
     cmp dword [vs_have9], 0         ; l'ultimo pacchetto puo' non mostrare nulla
     je .none
 .y8:
+    call fit_pix
     call yuv2rgb
     mov byte [media_redraw], 1
     mov eax, 1
@@ -507,6 +510,40 @@ video_show:
     pop r14
     pop r13
     pop r12
+    ret
+
+; fit_pix: rbx = elemento: il fotogramma decodificato ha cambiato misure (YouTube passa da 240p a
+; 144p e indietro): il buffer ARGB si adegua (piu' grande se serve) e il riquadro si reimpagina
+fit_pix:
+    mov eax, [vs_planes + 40]
+    mov ecx, [vs_planes + 48]
+    test eax, eax
+    jz .r
+    test ecx, ecx
+    jz .r
+    cmp eax, 4096
+    ja .r
+    cmp ecx, 4096
+    ja .r
+    cmp eax, [rbx + M_VW]
+    jne .ch
+    cmp ecx, [rbx + M_VH]
+    je .r
+.ch:
+    mov [rbx + M_VW], eax
+    mov [rbx + M_VH], ecx
+    imul eax, ecx
+    cmp eax, [rbx + M_PCAP]
+    jbe .ok
+    push rax
+    lea rdi, [rax * 4]
+    call palloc
+    mov [rbx + M_PIX], rax
+    pop rax
+    mov [rbx + M_PCAP], eax
+.ok:
+    mov byte [dom_dirty], 1
+.r:
     ret
 
 ; yuv2rgb: rbx = elemento: il fotogramma del decodificatore in M_PIX (BT.601, gamma ridotta)
@@ -1351,6 +1388,7 @@ mse_sync:
     mov rdi, rax
     mov ecx, [rbx + M_VW]
     imul ecx, [rbx + M_VH]
+    mov [rbx + M_PCAP], ecx
     mov eax, 0xFF000000
     rep stosd
     mov byte [dom_dirty], 1

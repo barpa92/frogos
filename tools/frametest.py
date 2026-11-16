@@ -7,7 +7,8 @@ from PIL import Image
 g, url, ref, w, h, secs, out = sys.argv[1:8]
 clicks = [tuple(map(int, c.split(','))) for c in sys.argv[8:]]
 w, h, secs = int(w), int(h), float(secs)
-TOOL_H, SIZE = 32, 64 + 1920 * 1232 * 4
+TOOL_H, BUF = 32, 1920 * 1232 * 4
+SIZE = 64 + 2 * BUF
 fd = os.memfd_create('frame'); os.ftruncate(fd, SIZE)
 mem = mmap.mmap(fd, SIZE)
 a, b = socket.socketpair()
@@ -32,10 +33,11 @@ while time.time() - t0 < secs:
 if os.environ.get('DUMP'):         # il figlio stampa la sua lista di disegno
     a.send(struct.pack('<4i', 9, 0, 0, 0)); time.sleep(1)
 print("figlio", os.waitpid(pid, os.WNOHANG))
-fw, fh, seq = struct.unpack_from('<3i', mem, 0)
+fw, fh, seq, front = struct.unpack_from('<4i', mem, 0)
 print('fotogrammi', n, 'misure', fw, fh, 'contatore', seq)
 if fw:
-    px = mem[64:64 + fw * fh * 4]
+    o = 64 + (front & 1) * BUF        # il fotogramma pubblicato
+    px = mem[o:o + fw * fh * 4]
     im = Image.frombuffer('RGBA', (fw, fh), px, 'raw', 'BGRA', 0, 1).convert('RGB')
     im.crop((0, TOOL_H, fw, fh)).save(out)
 try: os.kill(pid, 9); os.waitpid(pid, 0)

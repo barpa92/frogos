@@ -3,7 +3,8 @@
 ;
 ;  Il padre, impaginando un <iframe src="http...">, avvia "girino --frame URL REFERENTE L A" con:
 ;    fd 3 = socket (messaggi di 16 byte: tipo, a, b, c)
-;    fd 4 = memoria condivisa: intestazione di 64 byte (larghezza, altezza, contatore) e i pixel
+;    fd 4 = memoria condivisa: intestazione di 64 byte (larghezza, altezza, contatore, fotogramma
+;           pubblicato) e due fotogrammi
 ;  Il figlio e' un girino completo (documento, JavaScript, rete e video suoi) che disegna nella
 ;  memoria condivisa invece che su Wayland; il padre ne copia i pixel nel riquadro dell'iframe come
 ;  un'immagine che cambia, e gli inoltra mouse e tastiera. Il Referer del figlio e' la pagina del padre.
@@ -22,7 +23,9 @@ FR_DEAD     equ 36
 FR_SEENW    equ 40              ; ultime dimensioni viste nell'intestazione
 FR_SEENH    equ 44
 FR_SIZE     equ 48
-FR_BYTES    equ 64 + 1920 * 1232 * 4    ; intestazione + pixel (al massimo 1920x1200 + barra)
+FR_BUF      equ 1920 * 1232 * 4         ; un fotogramma (al massimo 1920x1200 + barra)
+FR_BYTES    equ 64 + 2 * FR_BUF         ; intestazione + due fotogrammi: il figlio disegna in quello
+                                        ; nascosto e poi lo pubblica (intestazione +12), niente strappi
 FR_MAXW     equ 1920
 FR_MAXH     equ 1200
 FM_MOVE     equ 1               ; padre -> figlio: x, y
@@ -41,6 +44,7 @@ fr_num:     resb 32 * 2
 frame_mode: resb 1              ; 1 = questo processo e' un iframe
 gui_on:     resb 1              ; 1 = finestra attiva (solo allora si avviano i figli)
 fr_nfds:    resd 1
+fr_back:    resd 1              ; figlio: fotogramma in cui si disegna (0/1)
 fr_focus:   resq 1              ; iframe che riceve la tastiera (0 = la pagina)
 fr_shm:     resq 1              ; figlio: la memoria condivisa
 
@@ -166,9 +170,10 @@ frame_get:
     jz .none
     sub ecx, TOOL_H
     jle .none
-    mov eax, edx
-    imul eax, eax, TOOL_H * 4
-    lea rax, [rsi + rax + 64]
+    call fr_front
+    mov r8d, edx
+    imul r8d, r8d, TOOL_H * 4
+    add rax, r8
     jmp .out
 .none:
     xor eax, eax
@@ -179,6 +184,14 @@ frame_get:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; fr_front: rsi = memoria condivisa -> rax = fotogramma pubblicato (inizio, barra compresa)
+fr_front:
+    mov eax, [rsi + 12]
+    and eax, 1
+    imul rax, rax, FR_BUF
+    lea rax, [rsi + rax + 64]
     ret
 
 ; fr_streq: rdi, rsi stringhe C -> eax = 1 se uguali
@@ -451,6 +464,25 @@ frames_dispatch:
     jmp .n
 .got:                           ; fotogrammi pronti: basta guardare l'intestazione
     mov rsi, [rbx + FR_SHM]
+    call fr_front               ; il riquadro mostra l'ultimo pubblicato
+    mov rdi, [rbx + FR_NODE]
+    mov rcx, [items]
+.it:
+    test rcx, rcx
+    jz .itd
+    cmp [rcx + I_NODE], rdi
+    jne .itn
+    cmp dword [rcx + I_TYPE], IT_IMAGE
+    jne .itn
+    mov r8d, [rcx + I_COLOR]
+    imul r8d, r8d, TOOL_H * 4
+    add r8, rax
+    mov [rcx + I_TEXT], r8
+.itn:
+    mov rcx, [rcx + I_NEXT]
+    jmp .it
+.itd:
+    mov rsi, [rbx + FR_SHM]
     mov eax, [rsi]
     mov ecx, [rsi + 4]
     mov byte [dirty], 1
@@ -665,8 +697,9 @@ frame_main:
     SYS 60
 .m:
     mov [fr_shm], rax
-    add rax, 64
+    add rax, 64 + FR_BUF        ; si comincia a disegnare nel secondo (il primo e' "pubblicato")
     mov [pix], rax
+    mov dword [fr_back], 1
     call load_keymap
     mov rdi, [rbx + 8]          ; il Referer: la pagina che contiene l'iframe
     call set_referrer
@@ -809,7 +842,14 @@ fr_present:
     mov [rdi], eax
     mov eax, [win_h]
     mov [rdi + 4], eax
+    mov eax, [fr_back]          ; pubblica quello appena disegnato e passa all'altro
+    mov [rdi + 12], eax
     inc dword [rdi + 8]
+    xor eax, 1
+    mov [fr_back], eax
+    imul rax, rax, FR_BUF
+    lea rax, [rdi + rax + 64]
+    mov [pix], rax
     mov dword [fr_msg], FM_FRAME
     mov eax, [win_w]
     mov [fr_msg + 4], eax
