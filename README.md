@@ -362,9 +362,23 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   successive dell'RFC 8251): CELT 99% dei campioni identici; SILK mono identico; SILK stereo e ibrido
   99,5% (le differenze sono le stesse del riferimento del 2012). Prova: `girino --opus FILE.webm > pcm`
   (s16le, stereo, 48 kHz); `tools/webm2bit.py` porta i pacchetti di un WebM nel formato di `opus_demo`.
+  Se il fotogramma cambia misure (YouTube scende da 240p a 144p su una rete lenta) il riquadro si adegua.
+- **`<iframe>`** (`frame.inc`): ogni `<iframe src="http...">` e' un processo figlio, `girino --frame URL
+  REFERENTE L A`, cioe' un girino completo con documento, JavaScript, rete e video suoi. Il figlio
+  disegna in una memoria condivisa (fd 4: intestazione di 64 byte e due fotogrammi, uno pubblicato e uno
+  in disegno) e avvisa il padre su un socket (fd 3, messaggi di 16 byte); il padre ne mostra i pixel nel
+  riquadro come un'immagine che cambia e gli inoltra mouse e tastiera (il figlio cliccato tiene la
+  tastiera). Misure da CSS o dagli attributi (300x150), al massimo 4 iframe per pagina; cambiando pagina i
+  figli si chiudono. Il Referer del figlio e' la pagina che lo contiene. Prova senza finestra:
+  `python3 tools/frametest.py girino URL REFERENTE L A SECONDI uscita.png [x,y]` (fa da padre, clicca nei
+  punti dati e salva il fotogramma; con `DUMP=1` il figlio stampa la sua lista di disegno).
+  Cosi' funziona il lettore di **YouTube** incorporato in una pagina: VP9 + Opus via MSE (SABR compreso).
+  Mancano `contentWindow`/`postMessage` tra padre e figlio.
 - **Rete**: HTTP/1.1 con DNS, redirect, chunked e gzip/deflate (`Accept-Encoding`); la lettura si ferma
   a Content-Length o all'ultimo pezzo anche se il server non chiude; connessione con tempo massimo di 10 s,
-  risposte fino a 8 MB (oltre si tronca); prove con un server locale: `python3 girino/tests/http.py`;
+  risposte fino a 24 MB (oltre si tronca); `Referer` come nei browser (strict-origin-when-cross-origin:
+  stesso sito l'indirizzo senza #frammento, altro sito solo l'origine, niente da https a http, niente per
+  gli indirizzi scritti a mano) e `document.referrer`; prove con un server locale: `python3 girino/tests/http.py`;
   fogli, script e immagini di una pagina si scaricano in parallelo (`prefetch.asm`: fino a 6 processi
   figli, ognuno col suo TLS, risultati su pipe); **HTTPS** con TLS 1.3 scritto in assembly
   (X25519; cifrari ChaCha20-Poly1305, AES-128-GCM/SHA-256 e AES-256-GCM/SHA-384; HMAC/HKDF con SHA-256 o SHA-384: `sha256.asm`, `sha512.asm`, `x25519.asm`, `chacha.asm`, `gcm.asm`, `tls.asm`).
@@ -407,6 +421,14 @@ Costruire stringhe con `s += ...` copia ogni volta (costo quadratico): 3000 aggi
   del kernel (inchiostro del glifo + 1 px, margine sinistro tolto); `<pre>`, campi di modulo e
   interfaccia restano a passo fisso. Anche `--run`/`--shot` impaginano con il font (`/proc/font`
   o `$GIRINO_FONT`, es. `girino/tests/font.bin`); senza font si torna a 8 px.
+
+- **Strumenti per capire i siti**: gli errori riportano `[script:riga]`. `GIRINO_TRACE=1` scrive ogni
+  `throw` con la catena delle chiamate (`da s<script>:<riga> ...`, l'elenco `SCRIPT n url`), ogni
+  promise rifiutata con il punto d'origine, le richieste HTTP fatte dal JavaScript e, 3 s dopo il
+  caricamento, l'albero del documento con i riquadri; `GIRINO_EXEC='codice'` lo esegue subito dopo
+  (es. per interrogare il lettore di una pagina). `GIRINO_OVERRIDE=parte-url=file` sostituisce lo script
+  scaricato il cui indirizzo contiene `parte-url` con un file locale (per aggiungervi tracce).
+  `girino --run URL LARGHEZZA MS` lascia girare i timer per MS millisecondi.
 
 **Robustezza e prove**: fuzzing dei decodificatori PNG/JPEG (220.000 immagini mutate), dell'HTML/CSS (29.000 pagine),
 del JavaScript (mutazioni dei test e confronto automatico con node su espressioni casuali), dei certificati X.509 e del TLS
