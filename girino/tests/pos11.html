@@ -1,0 +1,3 @@
+<!-- variabili CSS: var(--x), annidate, con riserva, mancanti (dichiarazione ignorata) -->
+<style>:root{--rosso:#ff0000;--sfondo: rgba(0,0,255,0.5) ;--colore:var(--rosso)} .a{color:var(--rosso)} .b{background:var(--sfondo);height:10px} .c{color:var(--manca, #00ff00)} .d{color:var(--manca)} .e{color:var(--colore)} a.f{color:var( --rosso )}</style>
+<div class=a>rosso</div><div class=b></div><div class=c>verde</div><div class=d>nero</div><div class=e>rosso2</div><a class=f href=x>link rosso</a>

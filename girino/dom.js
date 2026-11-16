@@ -225,6 +225,7 @@ function __outerHTML(el) {
     return __esc(el.data);
   }
   if (t === 9) return __innerHTML(el);
+  if (t === 8) return '<!--' + el.data + '-->';
   tag = el.tagName.toLowerCase(); a = el.__attrs(); s = '<' + tag;
   for (i = 0; i < a.length; i += 2) s += ' ' + a[i] + '="' + a[i + 1].replaceAll('"', '&quot;') + '"';
   s += '>';
@@ -1652,6 +1653,8 @@ if (__traceOn()) window.addEventListener('load', function () {
   function after(n) {
     if (!n || n.nodeType !== 1 && n.nodeType !== 11 || !inDoc(n.nodeType === 11 ? null : n) && n.nodeType !== 11) return;
     if (n.tagName === 'SCRIPT') { run(n); return; }
+    // <style> e <link rel=stylesheet> aggiunti dopo il caricamento (CSS iniettato dagli script)
+    if (n.tagName === 'STYLE' || n.tagName === 'LINK' || (n.querySelector && n.querySelector('style,link'))) __addSheet(n);
     var l = n.getElementsByTagName ? n.getElementsByTagName('script') : [];
     for (var i = 0; i < l.length; i++) if (inDoc(l[i])) run(l[i]);
   }

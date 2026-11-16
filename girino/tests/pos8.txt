@@ -1,0 +1,4 @@
+pagina altezza=116 sfondo=#ffffff
+RETT 8 8 200 100 #000000
+IMG 8 8 200 100 #000028
+RETT 8 18 30 70 #ff0000

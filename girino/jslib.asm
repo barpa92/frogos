@@ -764,6 +764,11 @@ nat_classof:                    ; __classOf(v): classe dell'oggetto, -1 se non l
     ret
 
 ; ---- oggetti ----------------------------------------------------------------------------
+nat_symkeys:                    ; __symkeys(o): solo le chiavi Symbol (getOwnPropertySymbols)
+    mov byte [keys_all], 2
+    call nat_keys
+    mov byte [keys_all], 0
+    ret
 nat_allkeys:                    ; __allkeys(o): anche le non enumerabili (getOwnPropertyNames)
     mov byte [keys_all], 1
     call nat_keys
@@ -2290,6 +2295,7 @@ js_lib_init:
     DEF [global_obj], "__lower", nat_lower
     DEF [global_obj], "__keys", nat_keys
     DEF [global_obj], "__allkeys", nat_allkeys
+    DEF [global_obj], "__symkeys", nat_symkeys
     DEF [global_obj], "__hasOwn", nat_hasown
     DEF [global_obj], "__join", nat_join
     DEF [global_obj], "__id", nat_id

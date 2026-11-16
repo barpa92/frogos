@@ -2726,6 +2726,12 @@ collect_keys:
     shl rax, 4
     add rax, [rbx + O_PROPS]
     mov rsi, [rax]
+    cmp byte [keys_all], 2          ; getOwnPropertySymbols: solo i simboli
+    jne .psym
+    cmp byte [rsi + JS_DATA], 2
+    jne .pskip
+    jmp .pn
+.psym:
     cmp byte [rsi + JS_DATA], 2     ; campo privato (1) o simbolo (2): non si elenca
     jbe .pskip
     cmp rsi, [k_name]               ; il nome di una funzione non si elenca

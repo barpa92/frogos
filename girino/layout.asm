@@ -279,6 +279,7 @@ item_new:
     pop rdi
     mov [rax + I_TYPE], edi
     mov dword [rax + I_BG], NOCOLOR
+    mov qword [rax + I_TLEN], 0     ; immagini: passo = larghezza (salloc non azzera)
     mov rcx, [items_tail]
     test rcx, rcx
     jz .first
@@ -653,8 +654,22 @@ atomic_info:
     mov rdi, rbx
     call media_video
     test rax, rax
-    jz .frame
-    jmp .imgok
+    jnz .imgok
+    mov dword [at_kind], 3      ; ancora niente: riquadro trasparente (misure da attributi o CSS)
+    mov rdi, rbx
+    mov rsi, a_width
+    mov edx, 300
+    call attr_num
+    mov r12d, eax
+    mov rdi, rbx
+    mov rsi, a_height
+    mov edx, 150
+    call attr_num
+    mov r13d, eax
+    call css_size
+    mov eax, r12d
+    mov edx, r13d
+    jmp .clamp
 .audio:                         ; <audio controls>: un pulsante (il clic lo gestisce dom.js)
     lea rax, [t_audio]
     mov [at_text], rax
@@ -816,6 +831,13 @@ atomic_info:
     mov [at_text], rsi
     mov [at_tlen], edx
 .btn:
+    cmp dword [at_tlen], 0      ; senza testo (solo un'icona SVG, che non si disegna): niente
+    jne .btn2
+    mov dword [at_kind], 3
+    mov eax, 16
+    mov edx, 22
+    jmp .clamp
+.btn2:
     mov dword [at_bg], 0xE0E0E0
     mov dword [at_kind], 2
     mov rsi, [at_text]
@@ -1000,6 +1022,240 @@ atomic_info:
     pop rbx
     ret
 
+; bg_fill: rdi = elemento IT_IMAGE, esi = x, edx = y, ecx = larghezza, r8d = altezza del riquadro,
+; r9 = stile: scarica l'immagine di background-image e ne mette nel riquadro il pezzo giusto secondo
+; background-size (cover, contain, stirata, naturale) e background-position (anche gli sprite)
+bg_fill:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 2048 + 48
+    mov rbx, rdi
+    mov [rsp + 2048], esi       ; x
+    mov [rsp + 2052], edx       ; y
+    mov [rsp + 2056], ecx       ; larghezza
+    mov [rsp + 2060], r8d       ; altezza
+    mov rbp, r9
+    cmp ecx, 4
+    jl .out
+    cmp r8d, 4
+    jl .out
+    mov rdx, [rbp + S_BGIMG]
+    mov ecx, [rbp + S_BGILEN]
+    cmp ecx, 5                  ; data: e i formati che girino non decodifica: niente richiesta
+    jb .chk
+    mov eax, [rdx]
+    or eax, 0x20202020
+    cmp eax, 'data'
+    je .out
+    mov eax, [rdx + rcx - 4]
+    or eax, 0x20202020
+    cmp eax, '.svg'
+    je .out
+    cmp eax, '.gif'
+    je .out
+    cmp eax, 'webp'
+    je .out
+.chk:
+    mov rdi, rsp
+    lea rsi, [cur_url]
+    call url_resolve
+    mov rdi, rsp
+    call img_get
+    test rax, rax
+    jz .out
+    mov r12, rax                ; pixel
+    mov r13d, edx               ; larghezza dell'immagine
+    mov r14d, ecx               ; altezza
+    test r13d, r13d
+    jz .out
+    test r14d, r14d
+    jz .out
+    mov [rbx + I_TLEN], r13     ; passo fra le righe
+    movzx eax, byte [rbp + S_BGSIZE]
+    cmp eax, 1
+    je .cover
+    cmp eax, 2
+    je .contain
+    cmp eax, 3
+    je .stretch
+    ; naturale: un pezzo dell'immagine (al massimo il riquadro), posizione in px o allineata
+    xor r15d, r15d              ; asse
+.ax:
+    mov ecx, [rsp + 2056 + r15 * 4]     ; misura del riquadro su quest'asse
+    mov edx, r13d
+    test r15d, r15d
+    jz .a1
+    mov edx, r14d
+.a1:                            ; edx = misura dell'immagine; eax = scostamento dell'immagine nel riquadro
+    movzx eax, byte [rbp + S_BGAX + r15]
+    cmp eax, 1
+    je .acen
+    cmp eax, 2
+    je .aend
+    mov eax, [rbp + S_BGPX + r15 * 4]
+    jmp .a2
+.acen:
+    mov eax, ecx
+    sub eax, edx
+    sar eax, 1
+    jmp .a2
+.aend:
+    mov eax, ecx
+    sub eax, edx
+.a2:                            ; parte visibile: [max(0, off), min(box, off + img))
+    mov r8d, eax
+    test r8d, r8d
+    jns .a3
+    xor r8d, r8d
+.a3:
+    lea r9d, [rax + rdx]
+    cmp r9d, ecx
+    jle .a4
+    mov r9d, ecx
+.a4:
+    cmp r9d, r8d
+    jle .out                    ; non si vede nulla
+    mov [rsp + 2064 + r15 * 4], r8d     ; inizio nel riquadro
+    sub r9d, r8d
+    mov [rsp + 2072 + r15 * 4], r9d     ; misura visibile
+    sub r8d, eax
+    mov [rsp + 2080 + r15 * 4], r8d     ; inizio nell'immagine
+    inc r15d
+    cmp r15d, 2
+    jb .ax
+    mov eax, [rsp + 2048]
+    add eax, [rsp + 2064]
+    mov [rbx + I_X], eax
+    mov eax, [rsp + 2052]
+    add eax, [rsp + 2068]
+    mov [rbx + I_Y], eax
+    mov eax, [rsp + 2072]
+    mov [rbx + I_W], eax
+    mov [rbx + I_COLOR], eax
+    mov eax, [rsp + 2076]
+    mov [rbx + I_H], eax
+    mov [rbx + I_FLAGS], eax
+    mov eax, [rsp + 2084]       ; pixel di partenza: riga * passo + colonna
+    imul eax, r13d
+    add eax, [rsp + 2080]
+    lea rax, [r12 + rax * 4]
+    mov [rbx + I_TEXT], rax
+    jmp .out
+.stretch:
+    mov eax, [rsp + 2048]
+    mov [rbx + I_X], eax
+    mov eax, [rsp + 2052]
+    mov [rbx + I_Y], eax
+    mov eax, [rsp + 2056]
+    mov [rbx + I_W], eax
+    mov eax, [rsp + 2060]
+    mov [rbx + I_H], eax
+    mov [rbx + I_TEXT], r12
+    mov [rbx + I_COLOR], r13d
+    mov [rbx + I_FLAGS], r14d
+    jmp .out
+.cover:                         ; riempie il riquadro e taglia al centro quel che avanza
+    mov eax, [rsp + 2056]       ; larghezza * altezza dell'immagine contro altezza * larghezza
+    imul eax, r14d
+    mov ecx, [rsp + 2060]
+    imul ecx, r13d
+    cmp eax, ecx
+    jle .ctall
+    ; riquadro piu' largo: tutta la larghezza, si taglia in altezza: sh = h * iw / w
+    mov eax, [rsp + 2060]
+    imul eax, r13d
+    xor edx, edx
+    div dword [rsp + 2056]
+    mov ecx, r13d               ; sw
+    jmp .cset
+.ctall:                         ; riquadro piu' alto: tutta l'altezza, sw = w * ih / h
+    mov eax, [rsp + 2056]
+    imul eax, r14d
+    xor edx, edx
+    div dword [rsp + 2060]
+    mov ecx, eax
+    mov eax, r14d               ; sh
+.cset:
+    test eax, eax
+    jz .out
+    test ecx, ecx
+    jz .out
+    mov [rbx + I_COLOR], ecx
+    mov [rbx + I_FLAGS], eax
+    mov edx, r14d               ; inizio: al centro
+    sub edx, eax
+    shr edx, 1
+    imul edx, r13d
+    mov r8d, r13d
+    sub r8d, ecx
+    shr r8d, 1
+    add edx, r8d
+    lea rax, [r12 + rdx * 4]
+    mov [rbx + I_TEXT], rax
+    mov eax, [rsp + 2048]
+    mov [rbx + I_X], eax
+    mov eax, [rsp + 2052]
+    mov [rbx + I_Y], eax
+    mov eax, [rsp + 2056]
+    mov [rbx + I_W], eax
+    mov eax, [rsp + 2060]
+    mov [rbx + I_H], eax
+    jmp .out
+.contain:                       ; tutta l'immagine, rimpicciolita e centrata
+    mov [rbx + I_TEXT], r12
+    mov [rbx + I_COLOR], r13d
+    mov [rbx + I_FLAGS], r14d
+    mov eax, [rsp + 2056]
+    imul eax, r14d
+    mov ecx, [rsp + 2060]
+    imul ecx, r13d
+    cmp eax, ecx
+    jle .cnar
+    ; riquadro piu' largo: altezza piena, larghezza = iw * h / ih
+    mov eax, r13d
+    imul eax, [rsp + 2060]
+    xor edx, edx
+    div r14d
+    mov [rbx + I_W], eax
+    mov ecx, [rsp + 2056]
+    sub ecx, eax
+    sar ecx, 1
+    add ecx, [rsp + 2048]
+    mov [rbx + I_X], ecx
+    mov eax, [rsp + 2060]
+    mov [rbx + I_H], eax
+    mov eax, [rsp + 2052]
+    mov [rbx + I_Y], eax
+    jmp .out
+.cnar:
+    mov eax, r14d
+    imul eax, [rsp + 2056]
+    xor edx, edx
+    div r13d
+    mov [rbx + I_H], eax
+    mov ecx, [rsp + 2060]
+    sub ecx, eax
+    sar ecx, 1
+    add ecx, [rsp + 2052]
+    mov [rbx + I_Y], ecx
+    mov eax, [rsp + 2056]
+    mov [rbx + I_W], eax
+    mov eax, [rsp + 2048]
+    mov [rbx + I_X], eax
+.out:
+    add rsp, 2048 + 48
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
 ; css_size: rbx = elemento, r12d/r13d = larghezza/altezza (0 = non date) -> sostituite da quelle del
 ; CSS se sono in px, o in % (la larghezza della riga; l'altezza del contenitore, se nota). Tocca rax, rcx, rdx, r11.
 css_size:
@@ -1154,6 +1410,8 @@ flow_atomic:
     mov [rax + I_NODE], rbx
     jmp .out
 .noimg:
+    cmp dword [at_kind], 3      ; riquadro vuoto e invisibile (pulsante con sola icona)
+    je .out
     cmp dword [at_kind], 1
     je .text
     cmp dword [at_bg], NOCOLOR
@@ -1430,6 +1688,7 @@ flow_children:
 %define B_FORCED  [rsp + 20]
 %define B_OLDCB   [rsp + 24]        ; altezza del contenitore dei genitori
 %define B_MYH     [rsp + 28]        ; altezza definita di questo blocco (px) o AUTO
+%define B_BGIMG   [rsp + 32]        ; elemento IT_IMAGE dell'immagine di sfondo (o 0)
 layout_block:
     push rbx
     push rbp
@@ -1548,6 +1807,7 @@ layout_block:
     cmp ecx, T_HTML
     jne .bg
 .pagebg:
+    and eax, 0xFFFFFF           ; lo sfondo della pagina e' sempre pieno
     mov [page_bg], eax
     jmp .nobg
 .bg:
@@ -1562,6 +1822,21 @@ layout_block:
     mov [rax + I_COLOR], ecx
     mov [rax + I_NODE], rbx
 .nobg:
+    mov qword B_BGIMG, 0        ; background-image: un'immagine sopra il colore, misure alla fine
+    cmp qword [r12 + S_BGIMG], 0
+    je .nobgi
+    mov ecx, [rbx + N_TAG]
+    cmp ecx, T_BODY
+    je .nobgi
+    cmp ecx, T_HTML
+    je .nobgi
+    mov edi, IT_IMAGE
+    call item_new
+    mov dword [rax + I_W], 0    ; vuota finche' bg_fill non la riempie
+    mov dword [rax + I_H], 0
+    mov [rax + I_NODE], rbx
+    mov B_BGIMG, rax
+.nobgi:
     cmp dword [r12 + S_BW], 0
     jle .noborder
     mov edi, IT_BORDER
@@ -1676,6 +1951,18 @@ layout_block:
     jz .h6
     mov [rbp + I_H], eax
 .h6:
+    mov rdi, B_BGIMG
+    test rdi, rdi
+    jz .h7
+    mov edx, B_TOP              ; (prima del push: B_TOP e' relativo a rsp)
+    push rax
+    mov esi, r13d
+    mov ecx, r14d
+    mov r8d, eax
+    mov r9, r12
+    call bg_fill
+    pop rax
+.h7:
     mov [rbx + N_H], eax
     mov [rbx + N_X], r13d
     mov [rbx + N_W], r14d
@@ -2872,6 +3159,27 @@ layout_abs:
     mov r13d, edx
 .wset:
     mov A_W, r13d
+    ; top e bottom dati, altezza no: e' quella che resta nel contenitore (inset: 0 e simili)
+    cmp dword [r12 + S_HEIGHT], AUTO
+    jne .hset
+    mov eax, A_T
+    cmp eax, AUTO
+    je .hset
+    mov ecx, A_B
+    cmp ecx, AUTO
+    je .hset
+    mov edx, A_CBH
+    sub edx, eax
+    sub edx, ecx
+    sub edx, [r12 + S_PT]       ; l'altezza dello stile e' quella del contenuto
+    sub edx, [r12 + S_PB]
+    sub edx, [r12 + S_BW]
+    sub edx, [r12 + S_BW]
+    jns .hpos
+    xor edx, edx
+.hpos:
+    mov [r12 + S_HEIGHT], edx
+.hset:
     ; x: da sinistra, da destra, o dove sarebbe stato
     mov eax, A_L
     cmp eax, AUTO

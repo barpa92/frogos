@@ -40,9 +40,11 @@ Object.assign = function (t) {
     if (s === null || s === undefined) continue;
     k = __keys(s);
     for (j = 0; j < k.length; j++) t[k[j]] = s[k[j]];
+    if (typeof s === 'object' || typeof s === 'function') { k = __symkeys(s); for (j = 0; j < k.length; j++) t[k[j]] = s[k[j]]; }
   }
   return t;
 };
+Object.getOwnPropertySymbols = function (o) { return __symkeys(o); };
 Object.create = function (p) { return __create(p); };
 Object.getPrototypeOf = function (o) { return __getProto(o); };
 Object.setPrototypeOf = function (o, p) { __setProto(o, p); return o; };
@@ -2049,7 +2051,7 @@ Function.prototype = __F0.prototype;
     return o;
   };
   globalThis.Reflect = {
-    ownKeys: function (o) { if (!isObj(o)) throw new TypeError("Reflect.ownKeys called on non-object"); return GN(o); },
+    ownKeys: function (o) { if (!isObj(o)) throw new TypeError("Reflect.ownKeys called on non-object"); return GN(o).concat(__symkeys(o)); },
     has: function (o, k) { if (!isObj(o)) throw new TypeError("Reflect.has called on non-object"); return k in o; },
     get: function (o, k) { if (!isObj(o)) throw new TypeError("Reflect.get called on non-object"); return o[k]; },
     set: function (o, k, v) { if (!isObj(o)) throw new TypeError("Reflect.set called on non-object"); o[k] = v; return true; },

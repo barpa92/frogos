@@ -27,4 +27,9 @@ for f in girino/tests/opus*.webm; do           # audio Opus: PCM uguale a quello
   h=$("$G" --opus "$f" | sha256sum | cut -c1-64)
   if grep -q "^$h  ${f##*/}$" girino/tests/opus.sha; then echo "ok   $f"; else echo "DIFF $f"; bad=1; fi
 done
+# controlli a pixel (tools/pixcheck.py): background-image (sprite giallo, cover rosso sopra e verde sotto),
+# trasparenza rgba sul rosso
+pix() { f=$1; shift; if GIRINO_FONT=girino/tests/font.bin timeout 30 "$G" --shot "$PWD/$f" 300 | python3 tools/pixcheck.py "$@"; then echo "ok   $f (pixel)"; else echo "DIFF $f (pixel)"; bad=1; fi; }
+pix girino/tests/pos6.html 20,177,ffff00 20,42,ff0000 20,67,00a000
+pix girino/tests/pos9.html 50,60,80007f 50,80,660000 50,100,7f8000 50,120,ff0000 50,140,000000
 exit $bad

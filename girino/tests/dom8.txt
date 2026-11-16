@@ -1,5 +1,7 @@
 dom: inline eseguito
 dom: text eseguito
+dom: commento 8 #comment "t!" <!--c-->t! 8
+dom: data su elemento "x" 1 null x
 dom: dopo append true true false true false
 dom: esterno eseguito
 dom: onload 1

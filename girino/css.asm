@@ -20,6 +20,14 @@ R_DLEN      equ 32
 R_SPEC      equ 40              ; dword
 R_SIZEOF    equ 48
 
+CV_SLOTS    equ 4096            ; variabili CSS (--nome: valore): hash aperto
+CV_SIZE     equ 32              ; hash (dword), lunghezza nome (dword), nome, valore, lunghezza valore
+
+section .bss
+cv_tab:     resb CV_SLOTS * CV_SIZE
+cv_buf:     resb 4096           ; css_subst: valore in costruzione
+css_pcolor: resd 1              ; colore del genitore dell'elemento in corso (color: inherit)
+
 section .data
 global view_w, media_h
 rules:      dq 0
@@ -89,6 +97,8 @@ s_sheet:    db "stylesheet"
 ; proprieta' conosciute: nome, 0, poi nella tabella parallela il gestore
 props:
     db "color", 0, "background-color", 0, "background", 0, "font-size", 0, "font-weight", 0
+    db "background-image", 0, "background-size", 0, "background-position", 0
+    db "animation", 0, "animation-name", 0
     db "font-style", 0, "text-align", 0, "text-decoration", 0, "text-decoration-line", 0
     db "margin", 0, "margin-top", 0, "margin-right", 0, "margin-bottom", 0, "margin-left", 0
     db "padding", 0, "padding-top", 0, "padding-right", 0, "padding-bottom", 0, "padding-left", 0
@@ -98,7 +108,9 @@ props:
     db "position", 0, "top", 0, "right", 0, "bottom", 0, "left", 0, "inset", 0, "clip", 0, "clip-path", 0, "opacity", 0, 0
 align 8
 handlers:
-    dq p_color, p_bgcolor, p_bgcolor, p_fontsize, p_weight
+    dq p_color, p_bgcolor, p_bg, p_fontsize, p_weight
+    dq p_bgimage, p_bgsize, p_bgpos
+    dq p_anim, p_anim
     dq p_fstyle, p_align, p_decor, p_decor
     dq p_margin, p_mt, p_mr, p_mb, p_ml
     dq p_padding, p_pt, p_pr, p_pb, p_pl
@@ -148,6 +160,12 @@ colors:
     COL "transparent", NOCOLOR
     db 0
 k_auto:     db "auto", 0
+k_inheritc: db "inherit", 0
+k_curcol:   db "currentcolor", 0
+k_cover:    db "cover", 0
+k_contain:  db "contain", 0
+k_top:      db "top", 0
+k_bottom:   db "bottom", 0
 k_none:     db "none", 0
 k_bold:     db "bold", 0
 k_bolder:   db "bolder", 0
@@ -290,6 +308,225 @@ global css_reset, css_add_sheet, style_tree, style_node, apply_decls, css_color
 
 css_reset:
     mov qword [rules], 0
+    lea rdi, [cv_tab]           ; via le variabili CSS della pagina di prima
+    mov ecx, CV_SLOTS * CV_SIZE / 8
+    xor eax, eax
+    rep stosq
+    ret
+
+; cv_slot: rsi = nome, ecx = lunghezza -> rax = posto in cv_tab (quello del nome, o uno vuoto)
+cv_slot:
+    push rbx
+    mov eax, 2166136261
+    xor edx, edx
+.h:
+    cmp edx, ecx
+    jae .hd
+    movzx ebx, byte [rsi + rdx]
+    xor eax, ebx
+    imul eax, eax, 16777619
+    inc edx
+    jmp .h
+.hd:
+    or eax, 1                   ; mai 0 (0 = posto vuoto)
+    mov r10d, eax
+    mov r11d, eax
+.p:
+    and r11d, CV_SLOTS - 1
+    mov rbx, r11
+    shl rbx, 5
+    lea rbx, [cv_tab + rbx]
+    cmp dword [rbx], 0
+    je .empty
+    cmp [rbx], r10d
+    jne .nx
+    cmp [rbx + 4], ecx
+    jne .nx
+    push rcx                    ; stesso hash e lunghezza: confronta il nome
+    push rsi
+    mov rdi, [rbx + 8]
+    repe cmpsb
+    pop rsi
+    pop rcx
+    je .found
+.nx:
+    inc r11d
+    jmp .p
+.empty:
+    mov [rbx], r10d
+    mov [rbx + 4], ecx
+    mov [rbx + 8], rsi
+    mov qword [rbx + 16], 0
+    mov dword [rbx + 24], -1    ; -1 = non ancora definita
+.found:
+    mov rax, rbx
+    pop rbx
+    ret
+
+; css_subst: rsi = valore, rdx = fine -> rsi, rdx = valore con var(--x[, riserva]) sostituite
+; (in memoria temporanea); CF = 1 se una variabile manca e non c'e' riserva (dichiarazione da ignorare)
+css_subst:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r14d, 4                 ; giri: un valore puo' contenere altre var()
+.round:
+    mov r12, rsi
+    mov r13, rdx
+    lea rbx, [cv_buf]           ; uscita
+    mov r15, rbx                ; cursore di uscita
+    xor ecx, ecx                ; 1 = sostituita almeno una
+    push rcx
+.l:
+    cmp r12, r13
+    jae .done
+    lea rax, [r15 + 8]
+    lea rdx, [rbx + 4000]
+    cmp rax, rdx
+    jae .done
+    lea rax, [r12 + 4]
+    cmp rax, r13
+    ja .copy
+    cmp dword [r12], 'var('
+    je .var
+.copy:
+    mov al, [r12]
+    mov [r15], al
+    inc r12
+    inc r15
+    jmp .l
+.var:
+    mov qword [rsp], 1
+    add r12, 4
+.sp1:
+    cmp r12, r13
+    jae .done
+    cmp byte [r12], ' '
+    ja .nm
+    inc r12
+    jmp .sp1
+.nm:
+    mov rsi, r12                ; nome fino a ',' o ')' o spazio
+.nme:
+    cmp r12, r13
+    jae .nmd
+    mov al, [r12]
+    cmp al, ','
+    je .nmd
+    cmp al, ')'
+    je .nmd
+    cmp al, ' '
+    jbe .nmd
+    inc r12
+    jmp .nme
+.nmd:
+    mov rcx, r12
+    sub rcx, rsi
+    push r12
+    call cv_slot
+    pop r12
+    mov r8, rax
+    xor r9d, r9d                ; riserva: inizio (o 0)
+    xor r10d, r10d              ; e fine
+.fb:                            ; fino alla ')' che chiude (anche con parentesi dentro la riserva)
+    cmp r12, r13
+    jae .close
+    mov al, [r12]
+    cmp al, ')'
+    je .close
+    cmp al, ','
+    jne .fbn
+    test r9, r9
+    jnz .fbn
+    lea r9, [r12 + 1]
+.fbn:
+    inc r12
+    cmp al, '('
+    jne .fb
+    mov edx, 1                  ; parentesi dentro la riserva
+.par:
+    cmp r12, r13
+    jae .close
+    mov al, [r12]
+    inc r12
+    cmp al, '('
+    jne .p1
+    inc edx
+.p1:
+    cmp al, ')'
+    jne .par
+    dec edx
+    jnz .par
+    jmp .fb
+.close:
+    mov r10, r12
+    cmp r12, r13
+    jae .cl2
+    inc r12                     ; via la ')'
+.cl2:
+    cmp dword [r8 + 24], -1
+    je .usefb
+    mov rsi, [r8 + 16]          ; il valore della variabile
+    mov ecx, [r8 + 24]
+    jmp .put
+.usefb:
+    test r9, r9
+    jz .missing
+    mov rsi, r9
+    mov rcx, r10
+    sub rcx, r9
+.put:
+    lea rax, [r15 + rcx]
+    lea rdx, [rbx + 4000]
+    cmp rax, rdx
+    jae .done
+    mov rdi, r15
+    rep movsb
+    mov r15, rdi
+    jmp .l
+.missing:
+    pop rcx
+    stc
+    jmp .ret
+.done:
+    pop rcx
+    push rcx                    ; il risultato si copia nella memoria temporanea, solo i byte usati
+    mov rdi, r15
+    sub rdi, rbx
+    push rdi
+    inc rdi
+    call salloc
+    pop rcx
+    mov rdi, rax
+    mov rsi, rbx
+    push rax
+    rep movsb
+    pop rsi
+    mov rdx, rdi
+    pop rcx
+    test ecx, ecx
+    jz .ok                      ; nessuna var(): finito
+    dec r14d
+    jz .ok
+    mov rax, rsi                ; c'e' ancora "var(" ?
+.chk:
+    lea rcx, [rax + 4]
+    cmp rcx, rdx
+    ja .ok
+    cmp dword [rax], 'var('
+    je .round
+    inc rax
+    jmp .chk
+.ok:
+    clc
+.ret:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 ; --- piccoli attrezzi sul testo ------------------------------------------------------
@@ -601,6 +838,7 @@ css_color:
     dec r8d
     jnz .comp
     mov eax, ebx
+    call css_alpha              ; quarto numero (rgba(r,g,b,a) o rgb(r g b / a)): trasparenza
     jmp .ok
 .hex:
     inc rsi
@@ -630,6 +868,18 @@ css_color:
     jmp .hx
 .hxend:
     mov eax, ebx
+    cmp r8, 8                   ; #rrggbbaa
+    jne .h6
+    movzx edx, byte [rsi + 6]
+    call hexval
+    mov r11d, edx
+    shl r11d, 4
+    movzx edx, byte [rsi + 7]
+    call hexval
+    or edx, r11d
+    call css_alpha_set
+    jmp .ok
+.h6:
     cmp r8, 6
     jae .ok
     cmp r8, 3                   ; #rgb -> #rrggbb
@@ -662,6 +912,119 @@ css_color:
     pop rdx
     pop rsi
     pop rbx
+    ret
+
+; hexval: edx = carattere esadecimale -> edx = valore (0 se non lo e')
+hexval:
+    sub edx, '0'
+    cmp edx, 9
+    jbe .r
+    or edx, 0x20
+    sub edx, 'a' - '0' - 10
+    cmp edx, 15
+    jbe .r
+    xor edx, edx
+.r:
+    ret
+
+; css_alpha: eax = colore, rsi = dopo il terzo numero, rcx = fine -> se c'e' un quarto numero
+; (0.6, .6, 1, 60%) la trasparenza va nel byte alto: 0 opaco, 255 invisibile (= NOCOLOR)
+css_alpha:
+.s:
+    cmp rsi, rcx
+    jae .ret
+    mov dl, [rsi]
+    cmp dl, ')'
+    je .ret
+    cmp dl, '.'
+    je .num
+    cmp dl, '0'
+    jb .n
+    cmp dl, '9'
+    jbe .num
+.n:
+    inc rsi
+    jmp .s
+.num:                           ; valore x 1000
+    xor edx, edx
+    xor r8d, r8d                ; cifre dopo il punto
+    xor r9d, r9d                ; punto visto
+.d:
+    cmp rsi, rcx
+    jae .e
+    movzx r10d, byte [rsi]
+    cmp r10b, '.'
+    jne .d1
+    mov r9d, 1
+    inc rsi
+    jmp .d
+.d1:
+    sub r10d, '0'
+    cmp r10d, 9
+    ja .e
+    inc rsi
+    test r9d, r9d
+    jz .int
+    cmp r8d, 3
+    jae .d
+    inc r8d
+    imul edx, edx, 10
+    add edx, r10d
+    jmp .d
+.int:
+    imul edx, edx, 10
+    add edx, r10d
+    jmp .d
+.e:                             ; porta a millesimi
+    cmp r8d, 3
+    jae .e2
+    imul edx, edx, 10
+    inc r8d
+    jmp .e
+.e2:
+    test r9d, r9d               ; senza punto: intero (1) gia' x1000 dal ciclo? no: x1000 ora
+    jnz .e3
+    cmp rsi, rcx
+    jae .e3
+    cmp byte [rsi], '%'         ; 60% -> 600 millesimi... qui edx = 60000: /100
+    jne .e3
+    push rax
+    mov eax, edx
+    xor edx, edx
+    mov r10d, 100
+    div r10d
+    mov edx, eax
+    pop rax
+.e3:
+    cmp edx, 1000
+    jbe .e4
+    mov edx, 1000
+.e4:
+    imul edx, edx, 255          ; alfa 0..255
+    push rax
+    mov eax, edx
+    xor edx, edx
+    mov r10d, 1000
+    div r10d
+    mov edx, eax
+    pop rax
+    jmp css_alpha_set
+.ret:
+    ret
+css_alpha_set:                  ; edx = alfa 0..255
+    and eax, 0xFFFFFF
+    test edx, edx
+    jz .inv
+    cmp edx, 255
+    jae .none
+    mov r8d, 255
+    sub r8d, edx
+    shl r8d, 24
+    or eax, r8d
+.none:
+    ret
+.inv:
+    mov eax, NOCOLOR
     ret
 
 ; ============================================================================
@@ -2256,6 +2619,54 @@ apply_decls:
 .vend:
     push r12
     mov r9, r12                 ; fine del valore
+    mov rax, r15                ; --nome: una variabile CSS (l'ultima applicata vince)
+    sub rax, r14
+    cmp rax, 2
+    jbe .novar
+    cmp word [r14], '--'
+    jne .novar
+    mov rsi, r14
+    mov ecx, eax
+    push r8
+    push r9
+    call cv_slot
+    pop r9
+    pop r8
+.vtrim:                         ; spazi intorno al valore
+    cmp r8, r9
+    jae .vset
+    cmp byte [r8], ' '
+    ja .vt2
+    inc r8
+    jmp .vtrim
+.vt2:
+    cmp byte [r9 - 1], ' '
+    ja .vset
+    dec r9
+    jmp .vt2
+.vset:
+    mov [rax + 16], r8
+    sub r9, r8
+    mov [rax + 24], r9d
+    jmp .unknown
+.novar:
+    mov rsi, r8                 ; var(...) nel valore: si sostituisce prima
+.vs:
+    lea rax, [rsi + 4]
+    cmp rax, r9
+    ja .nosub
+    cmp dword [rsi], 'var('
+    je .subst
+    inc rsi
+    jmp .vs
+.subst:
+    mov rsi, r8
+    mov rdx, r9
+    call css_subst
+    jc .unknown                 ; variabile mancante senza riserva: dichiarazione ignorata
+    mov r8, rsi
+    mov r9, rdx
+.nosub:
     mov r10, props
     xor r11d, r11d
 .find:
@@ -2294,11 +2705,25 @@ apply_decls:
 p_color:
     push rdi
     call token
+    mov rdi, k_inheritc         ; inherit / currentColor: il colore del genitore (link compresi)
+    call kw_eq
+    test eax, eax
+    jnz .inh
+    mov rdi, k_curcol
+    call kw_eq
+    test eax, eax
+    jnz .inh
     call css_color
     pop rdi
     jc .ret
     cmp eax, NOCOLOR
     je .ret
+    and eax, 0xFFFFFF           ; testo: sempre pieno
+    mov [rdi + S_COLOR], eax
+    ret
+.inh:
+    pop rdi
+    mov eax, [css_pcolor]
     mov [rdi + S_COLOR], eax
 .ret:
     ret
@@ -2324,6 +2749,230 @@ p_bgcolor:                      ; anche "background": il primo pezzo che e' un c
     ret
 .none:
     pop rdi
+    ret
+
+; background: colore (come background-color), url(...) e cover/contain; senza url niente immagine
+p_bg:
+    push rdi
+    push rsi
+    push rdx
+    call p_bgcolor
+    pop rdx
+    pop rsi
+    pop rdi
+    push rdi
+    push rsi
+    push rdx
+    call p_bgimage
+    pop rdx
+    pop rsi
+    pop rdi
+    push rdi
+    push rsi
+    push rdx
+    call p_bgpos
+    pop rdx
+    pop rsi
+    pop rdi
+    jmp p_bgsize                ; "... / cover" e simili: la parola si cerca fra i pezzi
+
+; background-image: url("...") -> S_BGIMG/S_BGILEN; altrimenti (none, gradienti...) nessuna immagine
+p_bgimage:
+    mov qword [rdi + S_BGIMG], 0
+    mov dword [rdi + S_BGILEN], 0
+.l:                             ; cerca "url(" (senza badare alle maiuscole)
+    lea rax, [rsi + 4]
+    cmp rax, rdx
+    ja .r
+    mov eax, [rsi]
+    or eax, 0x00202020
+    cmp eax, 'url('
+    je .x
+    inc rsi
+    jmp .l
+.x:
+    add rsi, 4
+.val:
+    cmp rsi, rdx                ; spazi e virgolette
+    jae .r
+    mov al, [rsi]
+    cmp al, ' '
+    je .sk
+    cmp al, '"'
+    je .sk
+    cmp al, 0x27
+    je .sk
+    jmp .st
+.sk:
+    inc rsi
+    jmp .val
+.st:
+    mov rcx, rsi
+.e:
+    cmp rcx, rdx
+    jae .r
+    mov al, [rcx]
+    cmp al, ')'
+    je .end
+    cmp al, '"'
+    je .end
+    cmp al, 0x27
+    je .end
+    inc rcx
+    jmp .e
+.end:
+    sub rcx, rsi
+    jz .r
+    mov [rdi + S_BGIMG], rsi
+    mov [rdi + S_BGILEN], ecx
+.r:
+    ret
+
+; background-size: cover, contain, 100% (stirata); altro = auto
+p_bgsize:
+    push rbx
+    mov rbx, rdi
+    mov byte [rbx + S_BGSIZE], 0
+.l:
+    call token
+    cmp rsi, rcx
+    je .r
+    mov rdi, k_cover
+    call kw_eq
+    test eax, eax
+    jnz .cover
+    mov rdi, k_contain
+    call kw_eq
+    test eax, eax
+    jnz .contain
+    lea rax, [rsi + 4]          ; "100%"
+    cmp rax, rcx
+    jne .n
+    cmp dword [rsi], '100%'
+    jne .n
+    mov byte [rbx + S_BGSIZE], 3
+.n:
+    mov rsi, rcx
+    cmp rsi, rdx
+    jae .r
+    inc rsi
+    jmp .l
+.cover:
+    mov byte [rbx + S_BGSIZE], 1
+    jmp .r
+.contain:
+    mov byte [rbx + S_BGSIZE], 2
+.r:
+    pop rbx
+    ret
+
+; background-position: fino a due pezzi (x poi y): px, %, left/center/right, top/center/bottom
+p_bgpos:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov byte [rbx + S_BGAX], 0
+    mov byte [rbx + S_BGAY], 0
+    mov dword [rbx + S_BGPX], 0
+    mov dword [rbx + S_BGPY], 0
+    xor r12d, r12d              ; asse: 0 = x, 1 = y
+.l:
+    cmp r12d, 2
+    jae .r
+    call token
+    cmp rsi, rcx
+    je .slash
+    mov rdi, k_center
+    call kw_eq
+    test eax, eax
+    jz .k1
+    mov byte [rbx + S_BGAX + r12], 1
+    jmp .next
+.k1:
+    mov rdi, k_left
+    call kw_eq
+    test eax, eax
+    jnz .start
+    mov rdi, k_right
+    call kw_eq
+    test eax, eax
+    jnz .end
+    mov rdi, k_top
+    call kw_eq
+    test eax, eax
+    jz .k2
+    test r12d, r12d             ; "top" da solo: x al centro
+    jnz .start
+    mov byte [rbx + S_BGAX], 1
+    mov byte [rbx + S_BGAY], 0
+    mov r12d, 2
+    jmp .next
+.k2:
+    mov rdi, k_bottom
+    call kw_eq
+    test eax, eax
+    jz .len
+    test r12d, r12d
+    jnz .end
+    mov byte [rbx + S_BGAX], 1
+    mov byte [rbx + S_BGAY], 2
+    mov r12d, 2
+    jmp .next
+.start:
+    mov byte [rbx + S_BGAX + r12], 0
+    mov dword [rbx + S_BGPX + r12 * 4], 0
+    jmp .next
+.end:
+    mov byte [rbx + S_BGAX + r12], 2
+    jmp .next
+.len:
+    push rdx
+    call css_len
+    pop rdx
+    jc .skip                    ; non e' una posizione (url, colore, no-repeat...): si salta
+    cmp eax, AUTO
+    je .next
+    test eax, eax               ; negativa (sprite): px, anche se ha il bit di PCT
+    js .px
+    test eax, PCT
+    jz .px
+    and eax, 0xFFFF             ; 50% = centro, 100% = fine, altro = inizio
+    cmp eax, 50
+    jne .p1
+    mov byte [rbx + S_BGAX + r12], 1
+    jmp .next
+.p1:
+    cmp eax, 100
+    jne .next
+    mov byte [rbx + S_BGAX + r12], 2
+    jmp .next
+.px:
+    mov [rbx + S_BGPX + r12 * 4], eax
+.next:
+    inc r12d
+    mov rsi, rcx
+    cmp rsi, rdx
+    jae .one
+    inc rsi
+    jmp .l
+.skip:
+    mov rsi, rcx
+    cmp rsi, rdx
+    jae .one
+    inc rsi
+    jmp .l
+.slash:                         ; "/": dopo vengono le misure (background-size)
+    cmp rsi, rdx
+    jae .one
+    cmp byte [rsi], '/'
+    jne .one
+.one:
+    cmp r12d, 1                 ; un solo valore: l'altro asse e' al centro
+    jne .r
+    mov byte [rbx + S_BGAY], 1
+.r:
+    pop r12
+    pop rbx
     ret
 
 p_fontsize:
@@ -2706,6 +3355,23 @@ p_clip:
     or dword [rdi + S_FLAGS], SF_CLIP0
 .r:
     ret
+p_anim:                         ; animation / animation-name: basta sapere se c'e' (e non e' none)
+    and dword [rdi + S_FLAGS], ~SF_ANIM
+    push rdi
+    call token
+    pop rdi
+    cmp rsi, rcx
+    je .r
+    push rdi
+    mov rdi, k_none
+    call kw_eq
+    pop rdi
+    test eax, eax
+    jnz .r
+    or dword [rdi + S_FLAGS], SF_ANIM
+.r:
+    ret
+
 p_opacity:                      ; solo zero conta (0, 0.0, 0%)
     and dword [rdi + S_FLAGS], ~SF_OPAC0
 .l:
@@ -2876,6 +3542,9 @@ style_node:
     mov byte [r13 + S_DISPLAY], D_INLINE
     mov byte [r13 + S_SCALE], 1
     mov dword [r13 + S_BG], NOCOLOR
+    mov qword [r13 + S_BGIMG], 0    ; lo sfondo non si eredita (e salloc non azzera)
+    mov qword [r13 + S_BGILEN], 0
+    mov qword [r13 + S_BGPX], 0
     mov dword [r13 + S_WIDTH], AUTO
     mov dword [r13 + S_HEIGHT], AUTO
     mov dword [r13 + S_MAXW], AUTO
@@ -2894,6 +3563,8 @@ style_node:
     mov [r13 + S_COLOR], eax
     mov [r13 + S_BCOLOR], eax
 .ua:
+    mov eax, [r13 + S_COLOR]    ; per color: inherit (prima che il tag, es. <a>, lo cambi)
+    mov [css_pcolor], eax
     mov eax, [rbx + N_TAG]      ; valori tipici del tag
     mov rsi, ua
 .find:
@@ -3189,7 +3860,14 @@ style_tree:
     mov byte [r12 + S_DISPLAY], D_INLINE
 .noaud:
     test dword [r12 + S_FLAGS], SF_VHIDDEN
-    jz .vis
+    jnz .hide
+    mov eax, [r12 + S_FLAGS]    ; opacity: 0 anche nel flusso (pannelli che compaiono al passaggio del
+    and eax, SF_OPAC0 | SF_ANIM ; mouse), ma non se un'animazione lo deve far apparire
+    cmp eax, SF_OPAC0
+    jne .vis
+    cmp byte [r12 + S_DISPLAY], D_INLINE    ; in riga resta (spesso e' l'inizio di un'animazione)
+    je .vis
+.hide:
     mov byte [r12 + S_DISPLAY], D_NONE
 .vis:
     cmp byte [r12 + S_DISPLAY], D_NONE

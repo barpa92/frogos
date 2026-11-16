@@ -272,3 +272,8 @@ console.log('nt err', new NE('x') instanceof NE, NA.name, (function nome() {}).n
   var o=new A().mk(), o2={}; o2.k=A.prototype.m;
   console.log("metodi", Object.keys(o).join(","), Object.keys(o2).join(","), Object.keys(A).length, Object.keys(A.prototype).length, Object.entries({p:A.s}).length);
 })();
+// chiavi Symbol: Object.assign le copia, getOwnPropertySymbols e Reflect.ownKeys le elencano
+(function(){
+  var s=Symbol("nu"), o={[s]:1, type:"t"}, q=Object.assign({}, o);
+  console.log("simboli", q[s], Object.getOwnPropertySymbols(o).length, Object.getOwnPropertySymbols(o)[0]===s, Reflect.ownKeys(o).length, Object.keys(o).join());
+})();

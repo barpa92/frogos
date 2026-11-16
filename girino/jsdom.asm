@@ -24,7 +24,7 @@ extern js_parse_program, eval, global_scope, scope_find
 extern media_ok
 extern nat_media_open, nat_media_info, nat_media_play, nat_media_stop, nat_media_done, nat_video_frame, nat_sb_new, nat_sb_append, nat_sb_info, nat_ms_attach, nat_media_pump
 extern req_method, req_headers, req_body, req_blen, resp_status, resp_hdr, resp_hlen, final_url
-extern doc_ref, report_prefixed, trace_calls
+extern doc_ref, report_prefixed, trace_calls, css_collect
 extern fetch, url_resolve, copy_cstr, cur_url, win_w, win_h, page_h, num_to_str, js_typeof
 
 %macro DEFN 3
@@ -335,6 +335,10 @@ set_text:
     mov rdi, rsi
     call cs_of
     mov r12, rax
+    cmp dword [rbx + N_TYPE], NT_TEXT   ; nodo di testo o commento: cambia il suo contenuto
+    je .own
+    cmp dword [rbx + N_TYPE], NT_COMMENT
+    je .own
     push rdx
     mov rdi, rbx                ; i vecchi figli si staccano davvero (prima restava loro il genitore)
     call clear_kids
@@ -351,6 +355,10 @@ set_text:
     pop r12
     pop rbx
     ret
+.own:
+    mov [rbx + N_TEXT], r12
+    mov [rbx + N_TLEN], rdx
+    jmp .r
 
 ; clear_kids: rdi = nodo: toglie tutti i figli (parent/prev/next azzerati)
 clear_kids:
@@ -958,6 +966,9 @@ g_nodename:
     lea rdi, [c_text_name]
     cmp eax, NT_TEXT
     je .s
+    lea rdi, [c_comment_name]
+    cmp eax, NT_COMMENT
+    je .s
     lea rdi, [c_doc_name]
 .s:
     call str_from_c
@@ -995,10 +1006,21 @@ g_nodename:
     ret
 section .rodata
 c_text_name: db "#text", 0
+c_comment_name: db "#comment", 0
 c_doc_name: db "#document", 0
 section .text
 
 g_text:                         ; textContent e simili
+    cmp dword [rdi + N_TYPE], NT_COMMENT    ; commento: il suo testo (text_walk salta i commenti)
+    jne .walk
+    mov rsi, [rdi + N_TLEN]
+    mov rdi, [rdi + N_TEXT]
+    call str_new
+    mov rcx, STR_TAG
+    or rax, rcx
+    mov edx, 1
+    ret
+.walk:
     push rbx
     push r12
     mov rbx, rdi
@@ -1020,6 +1042,38 @@ g_text:                         ; textContent e simili
     pop rbx
     ret
 
+; data e nodeValue valgono solo per testo e commenti: su un elemento data e' una proprieta'
+; qualunque (YouTube ci tiene i suoi dati) e nodeValue e' null
+g_cdata:
+    cmp dword [rdi + N_TYPE], NT_TEXT
+    je g_text
+    cmp dword [rdi + N_TYPE], NT_COMMENT
+    je g_text
+    xor edx, edx                ; non gestita: la si cerca fra le proprieta'
+    xor eax, eax
+    ret
+g_nodevalue:
+    cmp dword [rdi + N_TYPE], NT_TEXT
+    je g_text
+    cmp dword [rdi + N_TYPE], NT_COMMENT
+    je g_text
+    mov rax, V_NULL
+    mov edx, 1
+    ret
+s_cdata:
+    cmp dword [rdi + N_TYPE], NT_TEXT
+    je s_text
+    cmp dword [rdi + N_TYPE], NT_COMMENT
+    je s_text
+    xor eax, eax                ; non gestita: diventa una proprieta' dell'oggetto
+    ret
+s_nodevalue:
+    cmp dword [rdi + N_TYPE], NT_TEXT
+    je s_text
+    cmp dword [rdi + N_TYPE], NT_COMMENT
+    je s_text
+    mov eax, 1                  ; su un elemento non fa nulla
+    ret
 s_text:
     mov rsi, rdx
     call set_text
@@ -1854,6 +1908,16 @@ nat_createtext:
     mov rdi, rax
     jmp wrap_node
 
+; createComment(testo): come un nodo di testo, ma di tipo 8 (l'impaginazione e textContent lo saltano)
+nat_createcomment:
+    mov rdi, [rsi]
+    call cs_of
+    mov rsi, rax
+    call text_node_new
+    mov dword [rax + N_TYPE], NT_COMMENT
+    mov rdi, rax
+    jmp wrap_node
+
 ; ---- navigazione ----
 ; __mkfn(codice): una funzione da un attributo onclick="..." (argomento: event)
 nat_mkfn:
@@ -2275,6 +2339,20 @@ nat_scriptstarted:
     ret
 .t:
     mov rax, V_TRUE
+    ret
+
+; __addSheet(el): <style>/<link> inserito da JavaScript: le sue regole si aggiungono (in fondo, quindi
+; piu' importanti) e la pagina si reimpagina
+nat_addsheet:
+    mov rdi, [rsi]
+    call unwrap
+    test rax, rax
+    jz .r
+    mov rdi, rax
+    call css_collect
+    mov byte [dom_dirty], 1
+.r:
+    mov rax, V_UNDEF
     ret
 
 ; __referrer() -> document.referrer (il Referer mandato per la pagina, o "")
@@ -3052,6 +3130,7 @@ js_dom_init:
     DEFN rbx, "getElementById", nat_getbyid
     DEFN rbx, "createElement", nat_createel
     DEFN rbx, "createTextNode", nat_createtext
+    DEFN rbx, "createComment", nat_createcomment
     DEFN [global_obj], "setTimeout", nat_settimeout
     DEFN [global_obj], "setInterval", nat_setinterval
     DEFN [global_obj], "clearTimeout", nat_cleartimer
@@ -3082,6 +3161,7 @@ js_dom_init:
     DEFN [global_obj], "__traceHere", nat_tracehere
     DEFN [global_obj], "__env", nat_env
     DEFN [global_obj], "__referrer", nat_referrer
+    DEFN [global_obj], "__addSheet", nat_addsheet
     DEFN [global_obj], "__runScriptEl", nat_runscriptel
     DEFN [global_obj], "__scriptStarted", nat_scriptstarted
     DEFN [global_obj], "__utf8enc", nat_utf8enc
@@ -3158,8 +3238,8 @@ getter_tab:
     G "className", g_class
     G "textContent", g_text
     G "innerText", g_text
-    G "nodeValue", g_text
-    G "data", g_text
+    G "nodeValue", g_nodevalue
+    G "data", g_cdata
     G "innerHTML", g_innerhtml
     G "outerHTML", g_outerhtml
     G "parentNode", g_parent
@@ -3204,8 +3284,8 @@ setter_tab:
     G "className", s_class
     G "textContent", s_text
     G "innerText", s_text
-    G "nodeValue", s_text
-    G "data", s_text
+    G "nodeValue", s_nodevalue
+    G "data", s_cdata
     G "innerHTML", s_html
     G "style", s_style
     G "href", s_href

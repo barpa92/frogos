@@ -32,6 +32,7 @@ N_SIZEOF    equ 152
 
 NT_ELEMENT  equ 1
 NT_TEXT     equ 3
+NT_COMMENT  equ 8               ; commento (creato da document.createComment; non si disegna)
 NT_DOCUMENT equ 9
 
 A_NEXT      equ 0
@@ -89,7 +90,14 @@ S_TOP       equ 76              ; dword: px, AUTO, percentuale | PCT (come S_WID
 S_RIGHT     equ 80
 S_BOTTOM    equ 84
 S_LEFT      equ 88
-S_SIZEOF    equ 96
+S_BGIMG     equ 96              ; qword: url(...) di background-image (byte, non C) o 0
+S_BGILEN    equ 104             ; dword: lunghezza dell'url
+S_BGSIZE    equ 108             ; byte: background-size: 0 auto, 1 cover, 2 contain, 3 stirata (100%)
+S_BGAX      equ 109             ; byte: background-position x: 0 = px (S_BGPX), 1 centro, 2 fine
+S_BGAY      equ 110             ; byte: lo stesso per y
+S_BGPX      equ 112             ; dword: posizione in px (anche negativa: sprite)
+S_BGPY      equ 116
+S_SIZEOF    equ 120
 POS_STATIC  equ 0
 POS_RELATIVE equ 1
 POS_ABSOLUTE equ 2
@@ -112,6 +120,7 @@ SF_MRAUTO   equ 2
 SF_CENTER   equ 4               ; tabella da centrare
 SF_VHIDDEN  equ 8               ; visibility: hidden/collapse
 SF_OPAC0    equ 32              ; opacity: 0 (conta solo per absolute/fixed: livelli invisibili)
+SF_ANIM     equ 64              ; ha un'animation CSS (opacity: 0 iniziale di un'entrata animata)
 SF_CLIP0    equ 16              ; clip/clip-path che non lascia vedere nulla (testo per i lettori di schermo)
 
 ; --- elemento della lista di disegno -------------------------------------------------
@@ -131,4 +140,5 @@ I_SIZEOF    equ 64
 IT_RECT     equ 1               ; rettangolo pieno
 IT_TEXT     equ 2
 IT_IMAGE    equ 4               ; immagine: I_TEXT = pixel ARGB, I_COLOR = larghezza e I_FLAGS = altezza dell'originale
+                                ; (o del pezzo mostrato), I_TLEN = passo fra le righe in pixel (0 = I_COLOR)
 IT_BORDER   equ 3               ; cornice (spessore in I_FLAGS)

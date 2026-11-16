@@ -696,6 +696,9 @@ fill_rect:
     mov r10d, [win_w]
     shl r10, 2
     mov eax, r8d
+    shr eax, 24                 ; byte alto = trasparenza (rgba): 0 pieno, 255 niente
+    jnz .alpha
+    mov eax, r8d
 .rows:
     mov rdi, r9
     push rcx
@@ -706,6 +709,56 @@ fill_rect:
     dec ecx
     jnz .rows
 .ret:
+    ret
+.alpha:                         ; out = (sotto * t + colore * (255 - t)) / 255, canale per canale
+    cmp eax, 255
+    jae .ret
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r11d, eax               ; t
+    mov r12d, 255
+    sub r12d, eax               ; 255 - t
+.arow:
+    mov rdi, r9
+    mov r13d, edx
+.apx:
+    mov ebx, [rdi]
+    xor r14d, r14d
+    push rcx
+    mov ecx, 16
+.ach:
+    mov eax, ebx
+    shr eax, cl
+    and eax, 0xFF
+    imul eax, r11d
+    mov esi, r8d
+    shr esi, cl
+    and esi, 0xFF
+    imul esi, r12d
+    add eax, esi
+    add eax, 128
+    mov esi, eax
+    shr esi, 8
+    add eax, esi
+    shr eax, 8
+    shl eax, cl
+    or r14d, eax
+    sub ecx, 8
+    jns .ach
+    pop rcx
+    mov [rdi], r14d
+    add rdi, 4
+    dec r13d
+    jnz .apx
+    add r9, r10
+    dec ecx
+    jnz .arow
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 uni_cp:                         ; eax = Unicode -> eax = carattere del font
@@ -2652,7 +2705,11 @@ draw_image:
     mov rax, [rsp + 8]
     imul rax, rbp
     shr rax, 16                 ; riga dell'originale
+    mov ecx, [rbx + I_TLEN]     ; passo fra le righe (0 = la larghezza)
+    test ecx, ecx
+    jnz .stride
     mov ecx, [rbx + I_COLOR]
+.stride:
     imul rax, rcx
     shl rax, 2
     add rax, [rbx + I_TEXT]

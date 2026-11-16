@@ -11,5 +11,9 @@ var g1 = 1;
 var vv = document.createElement('VIDEO'), dv = document.createElement('div'); dv.id = 'a1'; dv.title = 't';
 document.body.appendChild(vv); document.body.appendChild(dv);
 setTimeout(function () { console.log('dom: attributi', [].map.call(dv.attributes, function (a) { return a.name + '=' + a.value; }).join(' ')); }, 0);
+var cm = document.createElement('div'); cm.appendChild(document.createComment('c')); var tn = document.createTextNode('t'); cm.appendChild(tn); tn.data += '!';
+console.log('dom: commento', cm.firstChild.nodeType, cm.firstChild.nodeName, JSON.stringify(cm.textContent), cm.innerHTML, cm.cloneNode(true).firstChild.nodeType);
+var ed = document.createElement('div'); ed.textContent = 'x'; ed.data = { k: 1 };
+console.log('dom: data su elemento', JSON.stringify(ed.textContent), ed.data.k, ed.nodeValue, ed.firstChild.nodeValue);
 console.log('dom: dopo append', 'g1' in window, 'XMLHttpRequest' in window, 'nonCe' in window, 'nodeType' in document.body, 'zzz' in document.body);
 </script>

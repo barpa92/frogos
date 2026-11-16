@@ -1,0 +1,7 @@
+pagina altezza=106 sfondo=#ffffff
+TESTO 8 8 40 16 #ff0000 256 "rosso"
+RETT 8 24 784 10 #0000ff
+TESTO 8 34 41 16 #00ff00 256 "verde"
+TESTO 8 50 32 16 #000000 256 "nero"
+TESTO 8 66 48 16 #ff0000 256 "rosso2"
+TESTO 8 82 70 16 #ff0000 260 "link rosso"
