@@ -477,6 +477,10 @@ parse_var_list:
 .pat:
     call parse_primary          ; il "bersaglio" e' un letterale: [a, b] o {a, b}
     mov [rbx + JN_A], rax
+    test r14d, r14d
+    jnz .init
+    mov rdi, rax                ; var [a, b]: anche a e b sono variabili della funzione
+    call add_pat_vars
     jmp .init
 .id:
     cmp dword [tok_type], TK_IDENT
@@ -529,6 +533,57 @@ parse_var_list:
 .noident:
     lea rdi, [m_ident]
     jmp throw_syntax
+
+; add_pat_vars: rdi = modello di destrutturazione: aggiunge alle var ogni nome che contiene
+add_pat_vars:
+    push rbx
+    mov rbx, rdi
+    mov eax, [rbx]
+    cmp eax, E_IDENT
+    je .id
+    cmp eax, E_ASSIGN
+    je .sub
+    cmp eax, E_SPREAD
+    je .sub
+    cmp eax, E_ARRAY
+    je .arr
+    cmp eax, E_OBJECT
+    je .obj
+    jmp .out
+.id:
+    mov rdi, rbx
+    call add_var
+    jmp .out
+.sub:
+    mov rdi, [rbx + JN_A]
+    test rdi, rdi
+    jz .out
+    call add_pat_vars
+    jmp .out
+.arr:
+    mov rbx, [rbx + JN_A]
+.al:
+    test rbx, rbx
+    jz .out
+    mov rdi, rbx
+    call add_pat_vars
+    mov rbx, [rbx + JN_NEXT]
+    jmp .al
+.obj:
+    mov rbx, [rbx + JN_A]
+.ol:
+    test rbx, rbx
+    jz .out
+    mov rdi, [rbx + JN_B]
+    test rdi, rdi
+    jz .on
+    call add_pat_vars
+.on:
+    mov rbx, [rbx + JN_NEXT]
+    jmp .ol
+.out:
+    pop rbx
+    ret
 
 ; add_var: rdi = nodo E_IDENT -> lo aggiunge alle variabili var della funzione
 add_var:
@@ -921,11 +976,9 @@ parse_for:
     mov [r9 + JN_A], rax
     test r12d, r12d
     jnz .vt
-    cmp qword [rsp + 56], 0
-    jne .vt
-    mov rdi, r8
+    mov rdi, r8                 ; for (var x of ...) / for (var [a, b] of ...)
     push r9
-    call add_var
+    call add_pat_vars
     pop r9
 .vt:
     mov r8, r9

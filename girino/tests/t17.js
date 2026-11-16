@@ -260,3 +260,9 @@ console.log('nt err', new NE('x') instanceof NE, NA.name, (function nome() {}).n
   function* outer() { var r = yield* inner(); console.log('yield* vale', r); yield* [7, 8]; return r; }
   var g = outer(); console.log(JSON.stringify(g.next('x'))); console.log(JSON.stringify(g.next('A'))); console.log(JSON.stringify(g.next('B'))); console.log(JSON.stringify(g.next())); console.log(JSON.stringify(g.next()));
 })();
+// var con destrutturazione: le variabili sono locali alla funzione (anche in chiamate rientranti)
+(function(){
+  function f(n){var {x:d,y:[e,...r]}={x:n,y:[n*2,1,2]}; if(n<2) f(n+1); return d+","+e+","+r.length;}
+  function g(n){for(var [a,b] of [[n,n+1]]){} if(n<1) g(n+1); return a+b;}
+  console.log("vardestr", f(0), g(0), typeof d, typeof a);
+})();

@@ -89,6 +89,7 @@ js_throw:
     mov rsi, [handler_top]
     lea rdx, [m_trthrow]
     call report_prefixed
+    call trace_calls
     pop rdi
     mov byte [js_trace], 1
 .nt:
@@ -379,6 +380,50 @@ throw_not_function_str:
     lea rdi, [msgbuf]
     jmp throw_type
 
+; trace_calls: scrive "  da s<script>:<riga> < ..." con i punti di chiamata (fino a 12 livelli)
+trace_calls:
+    push rbx
+    push r12
+    push r13
+    lea rdi, [msgbuf]
+    mov dword [rdi], '  da'
+    add rdi, 4
+    mov r12, [call_depth]
+    mov r13d, 12
+.l:
+    test r12, r12
+    jz .w
+    dec r13d
+    js .w
+    mov eax, r12d
+    and eax, 255
+    mov ebx, [cs_tab + rax * 4]
+    mov word [rdi], ' s'
+    add rdi, 2
+    mov eax, ebx
+    shr eax, 20
+    call put_dec
+    mov byte [rdi], ':'
+    inc rdi
+    mov eax, ebx
+    and eax, 0xFFFFF
+    call put_dec
+    dec r12
+    jmp .l
+.w:
+    mov byte [rdi], 0
+    lea rdi, [msgbuf]
+    call str_from_c
+    mov rdi, rax
+    mov esi, 2
+    lea rdx, [m_empty_c]
+    call console_write_prefixed
+    pop r13
+    pop r12
+    pop rbx
+    ret
+m_empty_c: db 0
+
 ; script_register: rdi = URL (stringa C) -> script_id = numero nuovo (la stringa si copia)
 script_register:
     push rbx
@@ -408,6 +453,36 @@ script_register:
     mov rsi, rbx
     inc ecx
     rep movsb
+    cmp byte [js_trace], 1      ; GIRINO_TRACE: "SCRIPT n url"
+    jne .nt
+    lea rdi, [msgbuf]
+    mov dword [rdi], 'SCRI'
+    mov dword [rdi + 4], 'PT  '
+    add rdi, 7
+    mov eax, [script_id]
+    call put_dec
+    mov byte [rdi], ' '
+    inc rdi
+    mov rsi, rbx
+    mov ecx, 300
+.cp:
+    mov al, [rsi]
+    test al, al
+    jz .cpe
+    mov [rdi], al
+    inc rsi
+    inc rdi
+    dec ecx
+    jnz .cp
+.cpe:
+    mov byte [rdi], 0
+    lea rdi, [msgbuf]
+    call str_from_c
+    mov rdi, rax
+    mov esi, 0
+    lea rdx, [m_empty_c]
+    call console_write_prefixed
+.nt:
     pop rbx
     ret
 .full:
@@ -938,6 +1013,10 @@ call_function:
     lea rdi, [m_stack]
     call throw_range
 .depthok:
+    mov rax, [call_depth]       ; punto di chiamata, per la traccia degli errori
+    and eax, 255
+    mov ecx, [cur_line]
+    mov [cs_tab + rax * 4], ecx
     mov rbx, [r12 + O_X]        ; nodo
     mov rdi, [r12 + O_SCOPE]
     call scope_new
@@ -1446,6 +1525,7 @@ script_url_c: resq 1            ; URL dello script che si sta leggendo (C), per 
 script_id:  resd 1              ; numero dello script che si sta leggendo (0 = senza nome)
 cur_line:   resd 1              ; riga (e script) dell'ultima istruzione eseguita
 cur_uline:  resd 1              ; la stessa, ma solo negli script della pagina
+cs_tab:     resd 256            ; riga del punto di chiamata per ogni profondita'
 last_value: resq 1              ; valore dell'ultima istruzione-espressione nell'ambito globale
 js_trace:   resb 8              ; 1 = GIRINO_TRACE: ogni throw sulla console
 script_n:   resd 1
@@ -3048,6 +3128,8 @@ ev_member:
     mov rdi, [rbx + JN_A]
     mov rsi, r12
     call eval
+    mov ecx, [rbx + JN_LINE]    ; posizione per i messaggi d'errore
+    mov [cur_line], ecx
     mov rcx, V_SHORT
     test dword [rbx + JN_FLAGS], 4
     jz .c1
@@ -3083,6 +3165,8 @@ ev_index:
     mov rdi, [rbx + JN_A]
     mov rsi, r12
     call eval
+    mov ecx, [rbx + JN_LINE]    ; posizione per i messaggi d'errore
+    mov [cur_line], ecx
     mov rcx, V_SHORT
     test dword [rbx + JN_FLAGS], 4
     jz .c1
