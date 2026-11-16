@@ -1,3 +1,11 @@
+// prototipo degli oggetti el.style: i metodi di CSSStyleDeclaration (le proprieta' le gestisce l'assembly)
+var __styleProto = {
+  getPropertyValue: function (n) { n = String(n); var c = n.indexOf('--') === 0 ? n : n.replace(/-([a-z])/g, function (m, l) { return l.toUpperCase(); }); var v = this[c]; return v === undefined || v === null ? '' : String(v); },
+  setProperty: function (n, v) { n = String(n); var c = n.replace(/-([a-z])/g, function (m, l) { return l.toUpperCase(); }); this[c] = v === null || v === undefined ? '' : String(v); },
+  removeProperty: function (n) { var old = this.getPropertyValue(n); this.setProperty(n, ''); return old; },
+  getPropertyPriority: function () { return ''; },
+  item: function () { return ''; }
+};
 // Girino - dom.js: la parte del DOM scritta in JavaScript (selettori, eventi, innerHTML in lettura...)
 var __EP = __proto_element;
 var __t0 = Date.now();
@@ -424,7 +432,7 @@ function confirm(m) { console.log('[confirm] ' + m); return true; }
 function prompt(m, d) { console.log('[prompt] ' + m); return d === undefined ? null : d; }
 function requestAnimationFrame(f) { return setTimeout(function () { f(performance.now()); }, 16); }
 function cancelAnimationFrame(i) { clearTimeout(i); }
-function getComputedStyle(el) { return el.style; }
+function getComputedStyle(el) { return el && el.style ? el.style : Object.create(__styleProto); }
 function scrollTo() {}
 function scroll() {}
 function open() { return null; }
@@ -1620,6 +1628,8 @@ if (__traceOn()) window.addEventListener('load', function () {
       }
     }
     walk(document.body, 0);
+    var ex = __env('GIRINO_EXEC');
+    if (ex) { try { console.log('EXEC ' + String(eval(ex))); } catch (e) { console.log('EXEC errore ' + e); } }
   }, 3000);
 });
 
@@ -1658,4 +1668,117 @@ if (__traceOn()) window.addEventListener('load', function () {
   Object.defineProperty(__EP, 'text', { configurable: true,
     get: function () { var t = this.tagName; return t === 'SCRIPT' || t === 'A' || t === 'OPTION' || t === 'TITLE' ? this.textContent : undefined; },
     set: function (v) { this.textContent = v; } });
+})();
+
+// ---- API di contorno usate spesso dai siti (semplici, ma con la forma giusta) ----
+(function () {
+  var W = window;
+  W.devicePixelRatio = 1;
+  W.requestIdleCallback = function (f, o) { var t0 = Date.now(); return setTimeout(function () { f({ didTimeout: false, timeRemaining: function () { return Math.max(0, 50 - (Date.now() - t0)); } }); }, 1); };
+  W.cancelIdleCallback = function (id) { clearTimeout(id); };
+  W.CSS = { supports: function (p, v) { return typeof p === 'string' && (v !== undefined || p.indexOf(':') > 0); },
+    escape: function (s) { return String(s).replace(/([^\w-])/g, '\\$1').replace(/^(\d)/, '\\3$1 '); } };
+  W.WeakRef = function (o) { this._o = o; }; W.WeakRef.prototype.deref = function () { return this._o; };
+  W.FinalizationRegistry = function () {}; W.FinalizationRegistry.prototype.register = function () {}; W.FinalizationRegistry.prototype.unregister = function () { return false; };
+  W.DOMRect = function (x, y, w, h) { this.x = this.left = x || 0; this.y = this.top = y || 0; this.width = w || 0; this.height = h || 0; this.right = this.x + this.width; this.bottom = this.y + this.height; };
+  W.DOMRect.fromRect = function (r) { r = r || {}; return new DOMRect(r.x, r.y, r.width, r.height); };
+  W.DOMRectReadOnly = W.DOMRect;
+  W.PromiseRejectionEvent = __evClass('PromiseRejectionEvent', Event, ['promise', null, 'reason', undefined]);
+  W.MessageEvent = W.MessageEvent || __evClass('MessageEvent', Event, ['data', null, 'origin', '', 'lastEventId', '', 'source', null, 'ports', []]);
+  // postMessage e MessageChannel: consegna asincrona (come un task)
+  W.postMessage = function (data, origin) {
+    setTimeout(function () { var e = new MessageEvent('message', { data: data, origin: location.origin, source: W }); W.dispatchEvent ? W.dispatchEvent(e) : (W.onmessage && W.onmessage(e)); }, 0);
+  };
+  function Port() { this._l = []; this.onmessage = null; this._other = null; }
+  Port.prototype.postMessage = function (d) { var o = this._other; setTimeout(function () { var e = new MessageEvent('message', { data: d }); if (typeof o.onmessage === 'function') o.onmessage(e); o._l.forEach(function (f) { f(e); }); }, 0); };
+  Port.prototype.addEventListener = function (t, f) { if (t === 'message') this._l.push(f); };
+  Port.prototype.removeEventListener = function (t, f) { var i = this._l.indexOf(f); if (i >= 0) this._l.splice(i, 1); };
+  Port.prototype.start = function () {}; Port.prototype.close = function () {};
+  W.MessageChannel = function () { this.port1 = new Port(); this.port2 = new Port(); this.port1._other = this.port2; this.port2._other = this.port1; };
+  W.MessagePort = Port;
+  W.BroadcastChannel = function (n) { this.name = n; this.onmessage = null; };
+  W.BroadcastChannel.prototype.postMessage = function () {}; W.BroadcastChannel.prototype.close = function () {};
+  W.BroadcastChannel.prototype.addEventListener = function () {}; W.BroadcastChannel.prototype.removeEventListener = function () {};
+  W.PerformanceObserver = function (cb) { this._cb = cb; };
+  W.PerformanceObserver.prototype.observe = function () {}; W.PerformanceObserver.prototype.disconnect = function () {};
+  W.PerformanceObserver.prototype.takeRecords = function () { return []; };
+  W.PerformanceObserver.supportedEntryTypes = [];
+  // FormData (in memoria)
+  W.FormData = function (form) {
+    this._e = [];
+    if (form && form.querySelectorAll) { var l = form.querySelectorAll('input,select,textarea'); for (var i = 0; i < l.length; i++) if (l[i].name) this._e.push([l[i].name, String(l[i].value || '')]); }
+  };
+  var FP = W.FormData.prototype;
+  FP.append = function (k, v) { this._e.push([String(k), v]); };
+  FP.set = function (k, v) { this['delete'](k); this._e.push([String(k), v]); };
+  FP.get = function (k) { for (var i = 0; i < this._e.length; i++) if (this._e[i][0] === k) return this._e[i][1]; return null; };
+  FP.getAll = function (k) { return this._e.filter(function (e) { return e[0] === k; }).map(function (e) { return e[1]; }); };
+  FP.has = function (k) { return this.get(k) !== null; };
+  FP['delete'] = function (k) { this._e = this._e.filter(function (e) { return e[0] !== k; }); };
+  FP.entries = function () { return this._e.slice()[Symbol.iterator](); };
+  FP[Symbol.iterator] = FP.entries;
+  FP.forEach = function (f, t) { this._e.forEach(function (e) { f.call(t, e[1], e[0], this); }, this); };
+  // DOMParser / XMLSerializer (HTML)
+  W.DOMParser = function () {};
+  W.DOMParser.prototype.parseFromString = function (s) {
+    var d = document.createElement('div'); d.innerHTML = String(s);
+    return { documentElement: d, body: d, head: null, querySelector: function (q) { return d.querySelector(q); },
+      querySelectorAll: function (q) { return d.querySelectorAll(q); }, getElementsByTagName: function (t) { return d.getElementsByTagName(t); },
+      getElementById: function (id) { return d.querySelector('#' + id); } };
+  };
+  W.XMLSerializer = function () {};
+  W.XMLSerializer.prototype.serializeToString = function (n) { return n.outerHTML !== undefined ? n.outerHTML : (n.textContent || ''); };
+  // selezione e intervalli (vuoti)
+  function Range() { this.collapsed = true; this.startOffset = this.endOffset = 0; this.startContainer = this.endContainer = document.body; }
+  ['setStart', 'setEnd', 'setStartBefore', 'setStartAfter', 'setEndBefore', 'setEndAfter', 'selectNode', 'selectNodeContents', 'collapse', 'detach', 'insertNode', 'surroundContents', 'deleteContents'].forEach(function (m) { Range.prototype[m] = function () {}; });
+  Range.prototype.getBoundingClientRect = function () { return new DOMRect(); };
+  Range.prototype.getClientRects = function () { return []; };
+  Range.prototype.cloneRange = function () { return new Range(); };
+  Range.prototype.toString = function () { return ''; };
+  Range.prototype.createContextualFragment = function (h) { var d = document.createElement('div'); d.innerHTML = h; var f = document.createDocumentFragment(); while (d.firstChild) f.appendChild(d.firstChild); return f; };
+  W.Range = Range;
+  var sel = { rangeCount: 0, isCollapsed: true, type: 'None', anchorNode: null, focusNode: null,
+    removeAllRanges: function () {}, addRange: function () {}, getRangeAt: function () { return new Range(); }, collapse: function () {}, toString: function () { return ''; } };
+  W.getSelection = function () { return sel; }; document.getSelection = W.getSelection;
+  document.createRange = function () { return new Range(); };
+  // documento e finestra
+  if (!('visibilityState' in document)) { document.visibilityState = 'visible'; document.hidden = false; }
+  if (!('referrer' in document)) document.referrer = '';
+  document.fullscreenEnabled = false; document.fullscreenElement = null;
+  document.exitFullscreen = function () { return Promise.resolve(); };
+  document.elementFromPoint = function () { return null; };
+  document.elementsFromPoint = function () { return []; };
+  document.fonts = { ready: Promise.resolve(), status: 'loaded', check: function () { return true; }, load: function () { return Promise.resolve([]); },
+    add: function () {}, addEventListener: function () {}, removeEventListener: function () {}, forEach: function () {} };
+  W.visualViewport = { width: W.innerWidth, height: W.innerHeight, scale: 1, offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0,
+    addEventListener: function () {}, removeEventListener: function () {} };
+  // navigator
+  var N = navigator;
+  N.hardwareConcurrency = 1; N.deviceMemory = 1; N.maxTouchPoints = 0; N.webdriver = false; N.pdfViewerEnabled = false;
+  N.connection = { effectiveType: '4g', downlink: 10, rtt: 50, saveData: false, type: 'ethernet', addEventListener: function () {}, removeEventListener: function () {} };
+  N.sendBeacon = function (u, d) { try { setTimeout(function () { fetch(u, { method: 'POST', body: d }).catch(function () {}); }, 0); return true; } catch (e) { return false; } };
+  N.permissions = { query: function (p) { return Promise.resolve({ state: 'prompt', name: p && p.name, addEventListener: function () {} }); } };
+  N.storage = { estimate: function () { return Promise.resolve({ quota: 1 << 28, usage: 0 }); }, persisted: function () { return Promise.resolve(false); } };
+  N.vibrate = function () { return false; };
+  // capacita' dei media: quello che girino decodifica davvero
+  N.mediaCapabilities = { decodingInfo: function (c) {
+    var t = c && (c.video ? c.video.contentType : c.audio ? c.audio.contentType : '');
+    var ok = !!t && typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported(t);
+    if (ok && c.video && (c.video.width > 1920 || c.video.height > 1080)) ok = false;
+    return Promise.resolve({ supported: ok, smooth: ok, powerEfficient: false });
+  }, encodingInfo: function () { return Promise.resolve({ supported: false, smooth: false, powerEfficient: false }); } };
+  // elementi
+  __EP.getClientRects = function () { var r = this.getBoundingClientRect(); return r.width || r.height ? [r] : []; };
+  __EP.requestFullscreen = function () { return Promise.reject(new TypeError('Fullscreen non disponibile')); };
+  __EP.animate = function (kf, o) {
+    var a = { playState: 'finished', currentTime: 0, effect: null, id: '', onfinish: null, oncancel: null,
+      play: function () {}, pause: function () {}, cancel: function () {}, finish: function () {}, reverse: function () {},
+      addEventListener: function () {}, removeEventListener: function () {}, commitStyles: function () {}, persist: function () {} };
+    a.finished = Promise.resolve(a); a.ready = Promise.resolve(a);
+    return a;
+  };
+  __EP.getAnimations = function () { return []; };
+  __EP.checkVisibility = function () { var r = this.getBoundingClientRect(); return r.width > 0 || r.height > 0; };
+  __EP.setPointerCapture = __EP.releasePointerCapture = function () {};
+  __EP.hasPointerCapture = function () { return false; };
 })();

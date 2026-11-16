@@ -13,6 +13,10 @@ bits 64
 extern galloc, galloc_str, palloc, str_new, str_from_c, str_concat, intern_c, obj_new, arr_new, arr_push, obj_put
 extern obj_find, to_string, to_number, to_bool, key_from_value, call_function, js_call_safe
 extern script_url_c, script_register, script_id, js_trace
+global env_ptr
+section .bss
+env_ptr: resq 1
+section .text
 extern js_run_script, global_obj, proto_object, str_empty, hook_get, hook_set, throw_type
 extern node_new, node_append, node_remove, get_attr, set_attr, tag_lookup, text_node_new, html_parse
 extern lower_buf, str_eq_c, mem_eq, cstr_len, def_native, global_def, console_write
@@ -57,6 +61,7 @@ mapcall: db "__addImportMap(__modsrc, __modurl);"
 mapcall_len equ $ - mapcall
 c_type: db "type", 0
 c_style: db "style", 0
+c_styleproto: db "__styleProto", 0
 c_id: db "id", 0
 c_class: db "class", 0
 c_empty: db 0
@@ -1104,7 +1109,20 @@ g_style:                        ; el.style: un oggetto che scrive nell'attributo
     test rax, rax
     jnz .have
     push rdi
+    push rdi
+    lea rdi, [c_styleproto]     ; prototipo con getPropertyValue & co. (dom.js)
+    call find_global
     mov rdi, [proto_object]
+    test edx, edx
+    jz .np
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .np
+    mov rdi, PTR_MASK
+    and rdi, rax
+.np:
+    pop rcx
     call obj_new
     mov dword [rax + O_CLASS], C_ELEMENT
     mov qword [rax + O_Y], 1
@@ -1239,6 +1257,14 @@ dom_hook_get:
     pop rbx
     ret
 .style:
+    mov rdi, [rbx + O_PROTO]    ; metodi del prototipo (getPropertyValue...): non sono proprieta' CSS
+    test rdi, rdi
+    jz .st1
+    mov rsi, r12
+    call obj_find
+    test rax, rax
+    jnz .no
+.st1:
     mov rdi, r12
     mov rax, STR_TAG
     or rdi, rax
@@ -2250,6 +2276,44 @@ nat_scriptstarted:
     mov rax, V_TRUE
     ret
 
+; __env(nome) -> valore della variabile d'ambiente (stringa) o null
+nat_env:
+    push rbx
+    push r12
+    push r13
+    mov rdi, [rsi]
+    call cs_of
+    mov r12, rax                ; nome
+    mov r13, rdx
+    mov rbx, [env_ptr]
+    test rbx, rbx
+    jz .no
+.l:
+    mov rdi, [rbx]
+    test rdi, rdi
+    jz .no
+    mov rsi, r12
+    mov rcx, r13
+    repe cmpsb
+    jne .n
+    cmp byte [rdi], '='
+    jne .n
+    inc rdi
+    call str_from_c
+    mov rcx, STR_TAG
+    or rax, rcx
+    jmp .r
+.n:
+    add rbx, 8
+    jmp .l
+.no:
+    mov rax, V_NULL
+.r:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 ; __traceOn() -> true se GIRINO_TRACE e' attivo
 nat_traceon:
     mov rax, V_FALSE
@@ -2993,6 +3057,7 @@ js_dom_init:
     DEFN [global_obj], "__fetchMeta", nat_fetchmeta
     DEFN [global_obj], "__utf8dec", nat_utf8dec
     DEFN [global_obj], "__traceOn", nat_traceon
+    DEFN [global_obj], "__env", nat_env
     DEFN [global_obj], "__runScriptEl", nat_runscriptel
     DEFN [global_obj], "__scriptStarted", nat_scriptstarted
     DEFN [global_obj], "__utf8enc", nat_utf8enc

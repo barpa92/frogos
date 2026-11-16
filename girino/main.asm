@@ -39,7 +39,7 @@ s_text:     db "#text ", 0
 
 section .text
 extern vp8_ivf, vp8_webm, opus_webm, img_decode, ui_shot, font_load, x509_set_ca, tls_insecure
-extern js_trace
+extern js_trace, env_ptr
 extern net_msg, fetch, cur_url, copy_cstr, has_scheme, final_url
 global _start
 extern os_stack_top
@@ -82,6 +82,7 @@ _start:
     jmp .tenv
 .tdone:
     lea rdi, [r13 + r12 * 8 + 8]
+    mov [env_ptr], rdi
     call env_tls
     xor edi, edi                ; senza argomenti: la finestra, pagina iniziale
     cmp r12, 1

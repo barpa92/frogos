@@ -255,3 +255,8 @@ console.log('nt err', new NE('x') instanceof NE, NA.name, (function nome() {}).n
   var f = function (K) { return eval(K); }; console.log(f("[1,2].map(function (x) { return x + 1 }).join()"));
   console.log(eval("({a: 1}).a"), eval(""), eval("if (true) { 3 }"));
 })();
+(function () { // yield* con valore di ritorno e next(v)
+  function* inner() { var a = yield 1; console.log('inner riceve', a); var b = yield 2; console.log('inner riceve', b); return 'fine-' + a + b; }
+  function* outer() { var r = yield* inner(); console.log('yield* vale', r); yield* [7, 8]; return r; }
+  var g = outer(); console.log(JSON.stringify(g.next('x'))); console.log(JSON.stringify(g.next('A'))); console.log(JSON.stringify(g.next('B'))); console.log(JSON.stringify(g.next())); console.log(JSON.stringify(g.next()));
+})();

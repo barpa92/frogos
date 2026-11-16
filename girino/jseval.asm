@@ -4488,20 +4488,41 @@ ev_yield:
     call gen_yield
     pop r13
     jmp ev_ret
-.deleg:                         ; yield* : si ripassano tutti i valori di un iterabile
+.deleg:                         ; yield*: next(v) passa all'iterabile interno, il valore e' il suo ritorno
     mov rdi, rax
     call get_iterator
     mov r13, rax
+    mov rax, V_UNDEF
+    push rax                    ; [rsp] = valore da mandare all'interno
+    push rax
 .dl:
     mov rdi, r13
-    call iter_step
-    test edx, edx
-    jz .dd
+    mov rsi, [k_next]
+    call get_member
+    mov rdi, rax
+    mov rsi, r13
+    lea rdx, [rsp]
+    mov ecx, 1
+    call call_function
+    mov [rsp + 8], rax          ; risultato del passo
+    mov rdi, rax
+    mov rsi, [k_done]
+    call get_member
+    mov rdi, rax
+    call to_bool
+    push rax
+    mov rdi, [rsp + 16]
+    mov rsi, [k_value]
+    call get_member
+    pop rcx
+    test ecx, ecx
+    jnz .dd
     mov rdi, rax
     call gen_yield
+    mov [rsp], rax
     jmp .dl
 .dd:
-    mov rax, V_UNDEF
+    add rsp, 16
     pop r13
     jmp ev_ret
 
