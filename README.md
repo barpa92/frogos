@@ -251,24 +251,30 @@ sulla leggerezza.
 
 ## Stagno: il file manager
 `stagno [cartella]` (`user/stagno.asm`): file manager tutto in assembly, senza librerie, come girino
-(solo chiamate di sistema e protocollo Wayland parlato a mano). ~11 KiB di codice.
+(solo chiamate di sistema e protocollo Wayland parlato a mano). ~15 KiB di codice.
+Disposizione alla Nautilus, coi colori di Frog: in alto indietro/avanti, il percorso a pezzi
+cliccabili e il bottone griglia/elenco; a sinistra i luoghi (Home = `$HOME`, Radice, Programmi,
+Temporanei, Disco, Condivisi); al centro una griglia di icone o un elenco con le dimensioni;
+in basso il numero di voci e la voce selezionata.
 
 - font e tastiera del kernel (`/proc/font`, `/proc/keymap`, anche AltGr e lettere accentate);
-  fuori da Frog il font si indica con `STAGNO_FONT=file`;
+  il font 8x16 diventa proporzionale come in girino (margine e avanzamento ricavati da ogni
+  glifo); fuori da Frog il font si indica con `STAGNO_FONT=file`;
+- le icone sono solo rettangoli pieni (nessuna immagine, nessuna trasparenza): cartella,
+  foglio con un'etichetta colorata per l'estensione (pagine, immagini, eseguibili), link;
 - un solo pool di memoria condivisa grande quanto lo schermo, creato all'avvio: ridimensionare
   la finestra crea solo un `wl_buffer` nuovo; si ridisegnano solo le righe cambiate, al ritmo
   dei frame callback;
 - una cartella costa un `getdents64` ogni 32 KiB e un `fstatat` per voce (due per i link);
   cartelle prima, poi nomi senza badare alle maiuscole (ordinamento Shell); fino a 16384 voci;
-- la cartella del processo e' quella mostrata (`chdir`): un terminale aperto da li' parte li';
-- i programmi si staccano con un doppio `fork` (niente processi zombie).
+- cronologia di 16 cartelle; la cartella del processo e' quella mostrata (`chdir`): un
+  terminale aperto da li' parte li'; i programmi si staccano con un doppio `fork`.
 
-Tasti: frecce, PagSu/PagGiu, Inizio/Fine; Invio, freccia destra o doppio clic aprono;
-Backspace o freccia sinistra salgono (selezionando la cartella da cui si viene); una lettera
-salta al nome seguente che comincia cosi'; F2 rinomina, F7 o Ctrl-N nuova cartella, Canc
-elimina (chiede conferma; `rmdir` per le cartelle, `unlink` per file e link), F4 apre `vi`,
-F5 o Ctrl-R ricarica, Ctrl-H mostra i file nascosti, Ctrl-T apre `frogterm` nella cartella,
-Ctrl-Q esce, F1 aiuto. Il clic sul percorso in alto porta a quella cartella; la rotella scorre.
+Tasti: frecce, PagSu/PagGiu, Inizio/Fine; Invio o doppio clic aprono; Backspace o Alt-Su salgono
+(selezionando la cartella da cui si viene); Alt-Sinistra/Destra indietro e avanti; una lettera
+salta al nome seguente che comincia cosi'; Ctrl-1/Ctrl-2 elenco/griglia; F2 rinomina, F7 o
+Ctrl-N nuova cartella, Canc elimina (chiede conferma), F4 apre `vi`, F5 o Ctrl-R ricarica,
+Ctrl-H file nascosti, Ctrl-T `frogterm` nella cartella, Ctrl-Q esce, F1 aiuto; la rotella scorre.
 Aprire: le cartelle si visitano, pagine e immagini (`.html`, `.png`, `.jpg`...) vanno a girino,
 gli eseguibili a `frogterm -e`, il resto a `frogterm -e less`.
 
