@@ -58,6 +58,11 @@ pmm_free_frames:    resq 1
 pmm_reserved_frames: resq 1             ; kernel, bitmap, primo MiB
 pmm_hint:           resq 1              ; nessun bit libero prima di questa qword
 heap_brk:           resq 1              ; fine dell'ultimo blocco
+heap_rover:         resq 1              ; next-fit: la ricerca parte dall'ultimo blocco preso
+heap_maxfree:       resq 1              ; il libero piu' grande visto nell'ultimo giro completo
+heap_freed:         resq 1              ; byte liberati da allora
+walk_end:           resq 1              ; heap_scan: dove fermarsi
+walk_max:           resq 1              ; heap_scan: il libero piu' grande incontrato
 heap_mapped:        resq 1              ; fine della zona già mappata
 heap_in_use:        resq 1              ; byte in blocchi allocati (header compresi)
 mt_ptrs:            resq 1              ; usato da memtest
@@ -822,6 +827,7 @@ heap_init:
     mov [rdx + rcx + ((HEAP_BASE >> 39) & 511) * 8], rax
     mov rax, HEAP_BASE
     mov [heap_brk], rax
+    mov [heap_rover], rax
     mov [heap_mapped], rax
     mov qword [heap_in_use], 0
     ret
@@ -859,6 +865,12 @@ kmalloc:
     popfq
     ret
 
+; kmalloc_raw: next-fit. Si cerca dal rover (l'ultimo blocco preso) alla fine;
+; dall'inizio al rover solo se da quando un giro completo e' fallito si e'
+; liberato abbastanza, altrimenti l'heap cresce. Con la cache dei blocchi piena
+; (decine di migliaia di blocchi) partire sempre da HEAP_BASE costava quasi
+; tutto il tempo di un avvio di Firefox. Un giro completo si fa comunque prima
+; di arrendersi al limite dell'heap.
 kmalloc_raw:
     test rdi, rdi
     jz .fail
@@ -866,44 +878,47 @@ kmalloc_raw:
     ja .fail
     add rdi, HDR + 15
     and rdi, -16                ; rdi = dimensione del blocco
-    mov rsi, HEAP_BASE
-    xor r10d, r10d              ; blocco libero finale, se c'è
-.walk:
+    mov qword [walk_max], 0
+    mov rsi, [heap_rover]
     cmp rsi, [heap_brk]
-    jae .grow
-    mov rax, [rsi + 8]
-    mov r9, MAGIC_USED
-    cmp rax, r9
-    je .next
-    mov r9, MAGIC_CACHED        ; in una lista per misura: occupato per l'heap
-    cmp rax, r9
-    je .next
-    mov r9, MAGIC_FREE
-    cmp rax, r9
-    jne .corrupt
-.coalesce:                      ; unisci i liberi che seguono
-    mov r8, rsi
-    add r8, [rsi]
-    cmp r8, [heap_brk]
-    jae .fit
-    cmp [r8 + 8], r9
-    jne .fit
-    mov rax, [r8]
-    add [rsi], rax
-    mov qword [r8 + 8], 0
-    jmp .coalesce
-.fit:
+    jbe .r
+    mov rsi, [heap_brk]
+.r:
+    mov rax, [heap_brk]
+    mov [walk_end], rax
+    push rsi
+    xor r10d, r10d              ; blocco libero finale, se c'è
+    call heap_scan
+    pop r9
+    test rax, rax
+    jnz .got
+    mov rax, HEAP_BASE
+    cmp r9, rax
+    je .full                    ; partito dall'inizio: giro completo
+    mov rax, [heap_maxfree]
+    add rax, [heap_freed]
+    cmp rdi, rax
+    ja .grow                    ; prima del rover non c'e' posto, quasi certo
+    push r10
+    mov [walk_end], r9
+    mov rsi, HEAP_BASE
+    xor r10d, r10d
+    call heap_scan
+    pop rcx
+    test r10, r10               ; unito a quello in coda: vale il nuovo
+    jnz .tail
+    mov r10, rcx
+.tail:
+    test rax, rax
+    jnz .got
+.full:
+    mov rax, [walk_max]
+    mov [heap_maxfree], rax
+    mov qword [heap_freed], 0
+    jmp .grow
+.got:
+    mov rsi, rax
     mov rax, [rsi]
-    cmp rax, rdi
-    jae .take
-    lea r8, [rsi + rax]
-    cmp r8, [heap_brk]
-    jne .next
-    mov r10, rsi                ; libero ma piccolo, ed è l'ultimo
-.next:
-    add rsi, [rsi]
-    jmp .walk
-
 .take:
     mov rcx, rax
     sub rcx, rdi
@@ -917,20 +932,22 @@ kmalloc_raw:
 .mark:
     mov r9, MAGIC_USED
     mov [rsi + 8], r9
+    mov [heap_rover], rsi
     mov rax, [rsi]
     add [heap_in_use], rax
     lea rax, [rsi + HDR]
     ret
 
 .grow:
-    test r10, r10               ; riusa il blocco libero in coda, se c'è
+    mov rsi, [heap_brk]         ; in fondo...
+    test r10, r10               ; ...o nel blocco libero in coda, se c'è
     jz .append
     mov rsi, r10
 .append:
     lea r8, [rsi + rdi]
     mov rax, HEAP_BASE + HEAP_MAX
     cmp r8, rax
-    ja .fail
+    ja .last
 .map:
     cmp [heap_mapped], r8
     jae .mapped
@@ -962,6 +979,72 @@ kmalloc_raw:
 .fail:
     xor eax, eax
     ret
+.last:                          ; heap al limite: un giro completo, senza stime
+    mov rax, [heap_brk]
+    mov [walk_end], rax
+    mov rsi, HEAP_BASE
+    xor r10d, r10d
+    call heap_scan
+    test rax, rax
+    jz .fail
+    mov rsi, rax
+    mov rax, [rsi]
+    jmp .take
+
+; heap_scan: rsi = primo blocco, [walk_end] = limite, rdi = dimensione ->
+; rax = blocco libero che basta (0 = nessuno); r10 = libero in coda, se
+; raggiunto; [walk_max] = il libero piu' grande visto. Unisce i liberi vicini.
+heap_scan:
+.walk:
+    cmp rsi, [walk_end]
+    jae .none
+    mov rax, [rsi + 8]
+    mov r9, MAGIC_USED
+    cmp rax, r9
+    je .next
+    mov r9, MAGIC_CACHED        ; in una lista per misura: occupato per l'heap
+    cmp rax, r9
+    je .next
+    mov r9, MAGIC_FREE
+    cmp rax, r9
+    jne .corrupt
+.coalesce:                      ; unisci i liberi che seguono
+    mov r8, rsi
+    add r8, [rsi]
+    cmp r8, [heap_brk]
+    jae .fit
+    cmp [r8 + 8], r9
+    jne .fit
+    cmp r8, [heap_rover]        ; il rover non resta dentro un blocco unito
+    jne .nr
+    mov [heap_rover], rsi
+.nr:
+    mov rax, [r8]
+    add [rsi], rax
+    mov qword [r8 + 8], 0
+    jmp .coalesce
+.fit:
+    mov rax, [rsi]
+    cmp rax, [walk_max]
+    jbe .m
+    mov [walk_max], rax
+.m:
+    cmp rax, rdi
+    jae .found
+    lea r8, [rsi + rax]
+    cmp r8, [heap_brk]
+    jne .next
+    mov r10, rsi                ; libero ma piccolo, ed è l'ultimo
+.next:
+    add rsi, [rsi]
+    jmp .walk
+.found:
+    mov rax, rsi
+    ret
+.none:
+    xor eax, eax
+    ret
+
 .corrupt:
     mov rdi, rsi
     mov rsi, msg_corrupt
@@ -1025,6 +1108,7 @@ kfree_raw:
     jne .bad
     mov rax, [rsi]
     sub [heap_in_use], rax
+    add [heap_freed], rax
     mov rdx, MAGIC_FREE
     mov [rsi + 8], rdx
     add rax, rsi
