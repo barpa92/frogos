@@ -15,6 +15,8 @@ global emit_str, emit_dec
 extern nic_present, nic_rx_bytes, nic_rx_packets, nic_tx_bytes, nic_tx_packets, nic_tx_drops
 extern kmalloc, kfree, inode_new, inode_put, dir_add, dir_remove, mknode_path
 extern namei, root_inode, task_list, ticks, proc_pid, cur_task
+extern heap_mapped, heap_in_use, kc_bytes, bh_bytes
+HEAP_BASE_P equ 0xFFFFC00000000000    ; come HEAP_BASE in memory.asm
 extern pmm_usable_frames, pmm_free_frames, sys_counts, sys_errs, se_ring, se_head, shm_pages, pc_live, pc_whois
 
 ; tipi di file di /proc (I_RDEV degli inode con I_DEV = DEV_PROC)
@@ -98,6 +100,8 @@ t_memrest:  db " kB", 10, "Buffers:               0 kB", 10, "Cached:           
             db "SwapFree:              0 kB", 10, 0
 t_shmem:    db "Shmem:          ", 0
 t_cached:   db "MapCache:       ", 0
+t_kheap:    db "KernelHeap:     ", 0
+t_bcache:   db "BlockCache:     ", 0
 t_kb:       db " kB", 10, 0
 t_cpu:      db "cpu  ", 0
 t_cpu0:     db "cpu0 ", 0
@@ -917,6 +921,30 @@ proc_generate:
     call emit_str
     mov rax, [pc_live]
     shl rax, 2
+    call emit_dec
+    mov rsi, t_kb
+    call emit_str
+    mov rsi, t_kheap            ; heap del kernel: mappato, in uso, nelle liste
+    call emit_str
+    mov rax, [heap_mapped]
+    mov rcx, HEAP_BASE_P
+    sub rax, rcx
+    shr rax, 10
+    call emit_dec
+    call emit_sp
+    mov rax, [heap_in_use]
+    shr rax, 10
+    call emit_dec
+    call emit_sp
+    mov rax, [kc_bytes]
+    shr rax, 10
+    call emit_dec
+    mov rsi, t_kb
+    call emit_str
+    mov rsi, t_bcache           ; cache dei blocchi ext2
+    call emit_str
+    mov rax, [bh_bytes]
+    shr rax, 10
     call emit_dec
     mov rsi, t_kb
     call emit_str

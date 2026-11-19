@@ -13,7 +13,8 @@ bits 64
 
 extern mb_info_ptr, _kernel_end
 extern putc, puts, put_dec, put_dec_w, put_hex, nx_mask, pc_shrink
-extern _text_start, _rodata_start, _data_start
+extern _text_start, _rodata_start, _data_start, ticks
+global kc_idle
 
 HHDM        equ 0xFFFF800000000000
 KERNEL_VMA  equ 0xFFFFFFFF80000000
@@ -40,7 +41,7 @@ KC_LIMIT    equ 32 << 20                ; byte al massimo nelle liste
 section .bss
 global mmap_table, mmap_count
 global pmm_total_frames, pmm_usable_frames, pmm_free_frames, pmm_reserved_frames
-global heap_in_use, initrd_phys, initrd_size, kernel_cr3
+global heap_in_use, heap_mapped, kc_bytes, initrd_phys, initrd_size, kernel_cr3
 global boot_cmdline
 boot_cmdline:       resb 256            ; riga di comando del kernel (Multiboot)
 initrd_phys:        resq 1              ; primo modulo Multiboot (initramfs)
@@ -68,6 +69,8 @@ heap_in_use:        resq 1              ; byte in blocchi allocati (header compr
 mt_ptrs:            resq 1              ; usato da memtest
 kc_lists:           resq KC_MAX / 16 + 1  ; blocchi liberi per misura esatta (misura / 16)
 kc_bytes:           resq 1
+kc_last:            resq 1              ; tick dell'ultimo svuotamento delle liste
+trim_pending:       resq 1              ; kfree_raw da allora: heap_trim_full al prossimo idle
 pmm_reclaim:        resb 1              ; pmm_alloc sta gia' chiedendo frame alla cache
 
 section .rodata
@@ -925,6 +928,8 @@ kmalloc_raw:
     mov rsi, rax
     mov rax, [rsi]
 .take:
+    call heap_fill              ; le pagine restituite da heap_release tornano
+    jc .fail
     mov rcx, rax
     sub rcx, rdi
     cmp rcx, 32
@@ -974,6 +979,8 @@ kmalloc_raw:
     pop rsi
     jmp .map
 .mapped:
+    call heap_fill              ; il libero in coda puo' avere buchi
+    jc .fail
     mov [heap_brk], r8
     mov [rsi], rdi
     jmp .mark
@@ -1114,8 +1121,14 @@ kfree_raw:
     mov rax, [rsi]
     sub [heap_in_use], rax
     add [heap_freed], rax
+    mov qword [trim_pending], 1
     mov rdx, MAGIC_FREE
     mov [rsi + 8], rdx
+    push rax
+    push rsi
+    call heap_release
+    pop rsi
+    pop rax
     add rax, rsi
     cmp rax, [heap_brk]         ; era l'ultimo blocco? restituisci le pagine
     je heap_trim
@@ -1130,10 +1143,177 @@ kfree_raw:
     mov rsi, msg_nl
     jmp puts
 
-; ----------------------------------------------------------------------------
-; heap_trim: abbassa heap_brk alla fine dell'ultimo blocco in uso e restituisce
-; al pmm le pagine che restano sopra. Così l'heap non trattiene RAM inutile.
-heap_trim:
+; heap_release: rsi = blocco appena liberato, rax = dimensione -> le pagine
+; tutte interne tornano al pmm (restano mappate quella dell'intestazione e
+; quella dove comincia il blocco dopo). Senza, un blocco grande liberato in
+; mezzo all'heap (la coda da 256 KiB di un programma Wayland) teneva la sua
+; RAM per sempre: heap_trim restituisce solo la coda.
+heap_release:
+    cmp rax, 3 * PAGE_SIZE
+    jb .ret
+    push rbx
+    push r12
+    push rcx
+    push rdx
+    push rdi
+    push r8
+    push r9
+    push r10
+    lea rbx, [rsi + HDR + PAGE_SIZE - 1]
+    and rbx, -PAGE_SIZE
+    lea r12, [rsi + rax]
+    and r12, -PAGE_SIZE
+.l:
+    cmp rbx, r12
+    jae .out
+    mov rdi, rbx
+    call vmm_unmap
+    test rax, rax
+    jz .n
+    mov rdi, rax
+    call pmm_free
+.n:
+    add rbx, PAGE_SIZE
+    jmp .l
+.out:
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rdx
+    pop rcx
+    pop r12
+    pop rbx
+.ret:
+    ret
+
+; heap_fill: rsi = blocco, rdi = dimensione che si sta per usare -> le pagine
+; di [rsi, rsi + rdi + HDR) mancanti si mappano di nuovo (l'HDR in piu': il
+; resto di una divisione comincia li'). CF = 1 senza memoria. Non tocca i
+; registri.
+heap_fill:
+    push rax
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push rbx
+    push r12
+    mov rbx, rsi
+    and rbx, -PAGE_SIZE
+    lea r12, [rsi + rdi + HDR]
+.l:
+    cmp rbx, r12
+    jae .ok
+    mov rdi, rbx
+    call vmm_pte
+    test rax, rax
+    jz .map
+    test byte [rax], PTE_P
+    jnz .n
+.map:
+    call pmm_alloc
+    test rax, rax
+    jz .fail
+    mov rsi, rax
+    mov rdi, rbx
+    mov edx, PTE_W
+    call vmm_map
+    test rax, rax
+    jnz .fail
+.n:
+    add rbx, PAGE_SIZE
+    jmp .l
+.ok:
+    clc
+    jmp .out
+.fail:
+    stc
+.out:
+    pop r12
+    pop rbx
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    ret
+
+; kc_idle: dal ciclo idle, al massimo ogni 200 ms:
+; i blocchi delle liste per misura tornano all'heap (e le pagine grandi al
+; pmm). Sotto carico le liste evitano la ricerca; a CPU ferma sarebbero solo
+; RAM trattenuta (fino a KC_LIMIT). Non tocca i registri.
+kc_idle:
+    cmp qword [kc_bytes], 0
+    jne .go
+    cmp qword [trim_pending], 0
+    je .ret
+.go:
+    pushfq
+    cli
+    push rax
+    mov rax, [ticks]
+    sub rax, [kc_last]
+    cmp rax, 20
+    jb .early
+    mov rax, [ticks]
+    mov [kc_last], rax
+    push rbx
+    push rcx
+    push rdx
+    push rsi
+    push rdi
+    push r8
+    push r9
+    push r10
+    push r11
+    xor ebx, ebx
+.c:
+    cmp rbx, KC_MAX / 16 + 1
+    jae .done
+    mov rsi, [kc_lists + rbx*8]
+    test rsi, rsi
+    jz .nc
+    mov rax, [rsi + HDR]
+    mov [kc_lists + rbx*8], rax
+    mov rax, MAGIC_USED         ; di nuovo "in uso", poi kfree_raw normale
+    mov [rsi + 8], rax
+    mov rax, [rsi]
+    add [heap_in_use], rax
+    sub [kc_bytes], rax
+    lea rdi, [rsi + HDR]
+    call kfree_raw
+    jmp .c
+.nc:
+    inc rbx
+    jmp .c
+.done:
+    mov qword [trim_pending], 0
+    call heap_trim_full         ; anche i liberi prima della coda
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdi
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rbx
+.early:
+    pop rax
+    popfq
+.ret:
+    ret
+
+; heap_trim_full: abbassa heap_brk alla fine dell'ultimo blocco in uso (scorre
+; tutto l'heap: solo dal ciclo idle) e restituisce le pagine sopra
+heap_trim_full:
     push rbx
     mov rsi, HEAP_BASE
     mov rbx, rsi                ; nuova fine
@@ -1152,6 +1332,16 @@ heap_trim:
 .skip:
     add rsi, rax
     jmp .walk
+.found:
+    jmp heap_trim.found
+
+; ----------------------------------------------------------------------------
+; heap_trim: rsi = blocco libero che finisce a heap_brk -> heap_brk scende al
+; suo inizio e le pagine sopra tornano al pmm. Niente scansione dell'heap: i
+; liberi subito prima restano un libero in coda, che kmalloc riusa per primo.
+heap_trim:
+    push rbx
+    mov rbx, rsi
 .found:
     mov [heap_brk], rbx
     add rbx, PAGE_SIZE - 1

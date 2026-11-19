@@ -320,7 +320,9 @@ IntelliMouse, `wl_pointer.axis`). Per indagare: `/proc/tasks` (per ogni
 thread: stato, attesa, syscall in corso con i primi argomenti e `@` il RIP
 utente da cui e' partita), `/proc/ustack` (gli indirizzi di ritorno sullo
 stack utente: "tid inode offset" per i file mappati, "tid 0 indirizzo" per il
-resto), `/proc/syscalls`, `/proc/syserr`, `/proc/gui` (anche
+resto), `/proc/syscalls`, `/proc/syserr`, `/proc/meminfo` (anche
+`KernelHeap`: heap del kernel mappato, in uso e nelle liste per misura; e
+`BlockCache`: la cache dei blocchi ext2), `/proc/gui` (anche
 `puntatore sulla finestra N` e `input N x0 y0 x1 y1`, la regione di input) e
 la riga `frog: segfault ...` sulla console, con file e offset dell'istruzione.
 

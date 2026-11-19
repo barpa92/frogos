@@ -16,7 +16,7 @@ bits 64
 
 extern kmalloc, kfree, pmm_alloc, pmm_alloc_zero, pmm_free, file_put, inode_put, pmm_share
 extern vmm_pte
-extern copy_to_user, copy_from_user, putc, puts, ext2_idle
+extern copy_to_user, copy_from_user, putc, puts, ext2_idle, kc_idle
 extern proc_cr3, proc_pid, proc_brk_start, proc_brk, proc_brk_mapped, proc_mmap_next
 extern cwd_inode, umask_val, fd_table, fd_cloexec, kernel_cr3, fd_hi
 extern tss_rsp0, kstack_top, proc_free_space, free_table, ticks
@@ -267,6 +267,7 @@ schedule:
     push rax
     push rdi
     call ext2_idle              ; CPU libera: il disco si mette in pari
+    call kc_idle                ; e l'heap restituisce cio' che tiene da parte
     pop rdi
     pop rax
     sti
