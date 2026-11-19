@@ -279,8 +279,17 @@ Aprire: le cartelle si visitano, pagine e immagini (`.html`, `.png`, `.jpg`...) 
 gli eseguibili a `frogterm -e`, il resto a `frogterm -e less`.
 `stagno FILE` apre la sua cartella con il file selezionato.
 
-**Ricerca** (il tasto **Super** da qualunque finestra, Ctrl-F in Stagno, o `stagno --cerca`): una finestra piccola con un campo; scrivendo
-si filtrano programmi, cartelle e file di tutto il sistema (prima i programmi, poi le cartelle,
+**Applicazioni e ricerca** (il tasto **Super** da qualunque finestra, Ctrl-F in Stagno, o
+`stagno --cerca`): come il menu di GNOME, si apre con la griglia delle applicazioni installate.
+Le native di Frog (File, Girino, Terminale, Processi, Editor vi: solo se il programma c'e') e le
+applicazioni Linux con un file `.desktop` in `/usr/share/applications` o
+`/usr/local/share/applications` (`Name[it]`, `Exec` senza i codici `%u %f...`, `Terminal`,
+`NoDisplay`/`Hidden`, `Type=Application`); in ordine di nome, con un clic si avviano. Le icone
+sono disegnate (una tessera colorata con l'iniziale, o un disegno per le native): leggere i PNG
+delle applicazioni chiederebbe inflate e PNG, decine di KiB. Il disco `run-desktop` ha i
+`.desktop` dei suoi programmi di prova (`desktop/usr/share/applications`). Scrivendo nel campo
+la griglia diventa un elenco: prima le applicazioni che corrispondono, poi si filtrano programmi,
+cartelle e file di tutto il sistema (prima i programmi, poi le cartelle,
 poi i file; in ognuno prima i nomi che cominciano con cio' che si e' scritto). Invio apre
 (i programmi con una finestra loro da soli, gli altri in `frogterm`; cartelle e file come in
 Stagno), Alt-Invio mostra la voce in Stagno, Esc chiude. L'indice si costruisce all'apertura,

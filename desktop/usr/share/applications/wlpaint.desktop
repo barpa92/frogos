@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Disegno
+Comment=libwayland: si disegna trascinando, il tasto destro cambia colore
+Exec=/opt/host/bin/wlpaint

@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Demo SDL
+Comment=SDL 2 con OpenGL ES (Mesa)
+Exec=env SDL_VIDEODRIVER=wayland /opt/host/bin/sdldemo

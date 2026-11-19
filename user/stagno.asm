@@ -9,7 +9,8 @@
 ; Tasti: frecce, PagSu/PagGiu, Inizio/Fine, Invio apre, Backspace sale,
 ; F2 rinomina, F7 nuova cartella, Canc elimina, F4 vi, F5 ricarica,
 ; Ctrl-H nascosti, Ctrl-T terminale, Ctrl-Q esce, F1 aiuto; lettere: salta.
-; Ctrl-F (o stagno --cerca): finestra di ricerca di programmi, file e cartelle.
+; Super, Ctrl-F (o stagno --cerca): la griglia delle applicazioni (native e .desktop)
+; con un campo che cerca anche programmi, file e cartelle.
 bits 64
 default rel
 
@@ -33,8 +34,18 @@ NAMEX   equ 32                  ; dove inizia il nome
 MAXE    equ 16384               ; voci al massimo in una cartella
 MAXI    equ 131072              ; voci al massimo nell'indice della ricerca
 NAMESZ  equ 8 << 20             ; byte per i nomi (la memoria si usa solo se serve)
-SW_W    equ 560                 ; finestra di ricerca
-SW_H    equ 400
+SW_W    equ 720                 ; finestra delle applicazioni e della ricerca
+SW_H    equ 520
+MAXAPP  equ 128
+APOOLSZ equ 16384
+DFILESZ equ 16384
+APPBIT  equ 0x40000000          ; item_get: e' un'applicazione
+ACELLH  equ 100                 ; cella della griglia delle applicazioni (nome su due righe)
+IK_LETTER equ 0                 ; disegni delle icone delle applicazioni
+IK_FOLDER equ 1
+IK_TERM equ 2
+IK_BARS equ 3
+IK_PAGE equ 4
 RROWH   equ 24
 RMAX    equ 1000                ; risultati al massimo per elenco
 NLIST   equ 6                   ; programmi, cartelle, file; ognuno: inizio del nome, altrove
@@ -152,8 +163,39 @@ s_cerca_arg: db "--cerca", 0
 s_super_arg: db "--super", 0
 s_frogkey: db "/dev/frogkey", 0
 s_xdgdef: db "XDG_RUNTIME_DIR=/tmp", 0
-s_cerca_t: db "Cerca", 0
-s_ph:     db "Cerca programmi, file e cartelle", 0
+s_cerca_t: db "Applicazioni", 0
+s_napps:  db " applicazioni", 0
+s_napp1:  db " applicazione", 0
+s_akeys:  db "Scrivi per cercare   Esc chiudi", 0
+s_akeys_n equ $ - s_akeys - 1
+s_appk:   db "applicazione", 0
+s_apps1:  db "/usr/share/applications", 0
+s_apps2:  db "/usr/local/share/applications", 0
+s_dotdesk: db ".desktop", 0
+s_dent:   db "[Desktop Entry]", 0
+k_name:   db "Name=", 0
+k_nameit: db "Name[it]=", 0
+k_exec:   db "Exec=", 0
+k_term:   db "Terminal=true", 0
+k_nodisp: db "NoDisplay=true", 0
+k_hidden: db "Hidden=true", 0
+k_type:   db "Type=", 0
+s_appl:   db "Application", 0
+bn_file:  db "File", 0
+bn_gir:   db "Girino", 0
+bn_term:  db "Terminale", 0
+bn_top:   db "Processi", 0
+bn_vi:    db "Editor vi", 0
+be_top:   db "top", 0
+; native: nome, comando, opzioni (1 = da terminale) | disegno << 8, colore
+builtins: dq bn_file, s_stagno, IK_FOLDER << 8, 0
+          dq bn_gir, s_girino, IK_LETTER << 8, 0x2E8B57
+          dq bn_term, s_term, IK_TERM << 8, 0
+          dq bn_top, be_top, 1 | IK_BARS << 8, 0
+          dq bn_vi, s_vi, 1 | IK_PAGE << 8, 0
+          dq 0
+tilecol:  dd 0xE66100, 0x9141AC, 0x1C71D8, 0x2E8B57, 0xC64600, 0x613583, 0x26A269, 0xA51D2D
+s_ph:     db "Cerca applicazioni, programmi, file e cartelle", 0
 s_idx:    db "Indicizzo... ", 0
 s_voci:   db " voci", 0
 s_ris:    db " risultati", 0
@@ -169,7 +211,7 @@ s_ffsh:   db "/root/firefox.sh", 0   ; Firefox su Frog parte dal suo script (amb
 s_sh:     db "/bin/sh", 0
 s_c:      db "-c", 0
 ; un programma da terminale: alla fine il terminale aspetta Invio (si vede cosa ha scritto)
-s_hold:   db '"$0"; printf "\n[fine di %s: Invio chiude]" "$0"; read x', 0
+s_hold:   db '"$0" "$@"; printf "\n[fine di %s: Invio chiude]" "$0"; read x', 0
 s_pathdef: db "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", 0
 s_wld:    db "WAYLAND_DISPLAY=", 0
 s_wlddef: db "WAYLAND_DISPLAY=wayland-0", 0
@@ -246,7 +288,8 @@ statb:    resb 256
 sun:      resb 112              ; sockaddr_un
 pfd:      resq 1                ; pollfd
 ts:       resq 2
-argv:     resq 8
+argv:     resq 16
+tokp:     resq 8
 tment:    resq 2
 gname:    resd 8                ; nomi globali del registro
 dbuf:     resb 32768            ; getdents64
@@ -282,6 +325,15 @@ qlow:     resb 256
 xpath:    resb 512              ; programma cercato nelle cartelle (nel figlio)
 senv:     resq 66               ; ambiente per i figli del servizio
 spid:     resd 1                ; la finestra di ricerca aperta dal servizio
+apps:     resb MAXAPP * 32      ; +0 nome, +4 comando (in apool), +8 opzioni, +9 disegno, +12 colore
+atmp:     resb 32
+apool:    resb APOOLSZ
+dfile:    resb DFILESZ
+abuf:     resb 512
+amatch:   resd MAXAPP
+apooln:   resd 1
+napps:    resd 1
+nam:      resd 1                ; applicazioni che corrispondono alla ricerca
 smode:    resb 1                ; 1 = finestra di ricerca
 indexing: resb 1
 view:     resb 1                ; 0 griglia, 1 elenco
@@ -1318,6 +1370,10 @@ layout:
     cmp byte [smode], 0
     je .fm
     mov [sbw], eax
+    mov byte [view], 0          ; campo vuoto: la griglia delle applicazioni
+    cmp dword [inpn], 0
+    je .s
+    mov byte [view], 1
     mov dword [per], 1
     mov dword [rowh], RROWH
     ret
@@ -1345,7 +1401,10 @@ layout:
     add edx, 4
     mov [cellx0], edx
     mov dword [rowh], CELLH
-    ret
+    cmp byte [smode], 0
+    je .gr
+    mov dword [rowh], ACELLH
+.gr: ret
 .list: mov dword [per], 1
     mov dword [rowh], ROWH
     ret
@@ -3458,6 +3517,8 @@ click:
     sub ecx, FTR
     cmp eax, ecx
     jge .r
+    cmp byte [view], 0
+    je .body                    ; la griglia: come quella delle cartelle
     sub eax, HB
     xor edx, edx
     div dword [rowh]
@@ -3469,7 +3530,7 @@ click:
     sub ecx, FTR
     cmp eax, ecx
     jge .r
-    mov ecx, [ptr_x]
+.body: mov ecx, [ptr_x]
     cmp ecx, [sbw]
     jl .side
     sub eax, HB
@@ -3493,7 +3554,15 @@ click:
     add eax, ecx
 .hit: cmp eax, [nitems]
     jae .r
-    mov ebx, eax
+    cmp byte [smode], 0         ; applicazioni: basta un clic
+    je .h1
+    cmp byte [view], 0
+    jne .h1
+    mov [sel], eax
+    xor edi, edi
+    call s_launch
+    jmp .r
+.h1: mov ebx, eax
     call now_ms
     mov rcx, rax
     sub rcx, [click_at]
@@ -3922,13 +3991,14 @@ idx_step:
 ; match: r13 = voce -> eax = 2 se il nome comincia con la ricerca, 1 se la contiene,
 ;        0 se no (senza badare alle maiuscole)
 match:
-    mov ecx, [qlen]
+    mov esi, [r13]
+    add rsi, [p_names]
     movzx r8d, word [r13 + 4]
+; match_str: rsi = nome, r8d = lunghezza -> come match
+match_str:
+    mov ecx, [qlen]
     sub r8d, ecx
     js .no
-    mov esi, [r13]
-    mov rax, [p_names]
-    add rsi, rax
     mov r11, rsi
     lea r9, [qlow]
     movzx r10d, byte [r9]
@@ -4014,6 +4084,7 @@ refilter:
     cmp ecx, NLIST
     jb .sum
     mov [nres], eax
+    add eax, [nam]
     mov [nitems], eax
     pop r13
     pop r12
@@ -4063,13 +4134,40 @@ q_changed:
     jmp .l
 .d: xor eax, eax
     mov [nres], eax
-    mov [nitems], eax
+    mov [nam], eax
     call clear_res
+    mov eax, [napps]            ; campo vuoto: tutte le applicazioni
+    mov [nitems], eax
     cmp dword [inpn], 0
     je .z
+    push rbx                    ; le applicazioni che corrispondono, prima di tutto
+    xor ebx, ebx
+.am: cmp ebx, [napps]
+    jae .amd
+    mov eax, ebx
+    shl rax, 5
+    lea rcx, [apps]
+    mov eax, [rcx + rax]
+    lea rsi, [apool + rax]
+    mov rdi, rsi
+    push rsi
+    call strlen
+    pop rsi
+    mov r8d, eax
+    call match_str
+    test eax, eax
+    jz .an
+    mov eax, [nam]
+    lea rcx, [amatch]
+    mov [rcx + rax * 4], ebx
+    inc dword [nam]
+.an: inc ebx
+    jmp .am
+.amd: pop rbx
     xor edi, edi
     call refilter
-.z: mov dword [sel], 0
+.z: call layout
+    mov dword [sel], 0
     mov dword [top], 0
     or dword [dirt], D_ALL | D_HDR | D_FTR
     ret
@@ -4132,12 +4230,17 @@ s_launch:
     push r12
     mov r12d, edi
     mov eax, [sel]
-    cmp eax, [nres]
+    cmp eax, [nitems]
     jae .r
-    call res_get
+    call item_get
     cmp eax, -1
     je .r
-    mov ebx, eax
+    test eax, APPBIT
+    jz .ent
+    and eax, ~APPBIT
+    call app_launch
+    jmp .r
+.ent: mov ebx, eax
     mov edi, eax
     call build_path
     shl rbx, 4
@@ -4200,6 +4303,10 @@ s_key:
     je .up
     cmp ebx, 108
     je .down
+    cmp ebx, 105
+    je .left
+    cmp ebx, 106
+    je .right
     cmp ebx, 104
     je .pgup
     cmp ebx, 109
@@ -4219,16 +4326,28 @@ s_key:
     and edi, 1
     jmp s_launch
 .up: mov edi, [sel]
-    dec edi
+    sub edi, [per]
     jmp set_sel
 .down: mov edi, [sel]
+    add edi, [per]
+    jmp set_sel
+.left: cmp byte [view], 0       ; nella griglia: la voce prima, quella dopo
+    jne .r
+    mov edi, [sel]
+    dec edi
+    jmp set_sel
+.right: cmp byte [view], 0
+    jne .r
+    mov edi, [sel]
     inc edi
     jmp set_sel
 .pgup: call rows_full
+    imul eax, [per]
     mov edi, [sel]
     sub edi, eax
     jmp set_sel
 .pgdn: call rows_full
+    imul eax, [per]
     mov edi, [sel]
     add edi, eax
     jmp set_sel
@@ -4266,6 +4385,8 @@ s_header:
 
 ; s_row: edi = riga dei risultati
 s_row:
+    cmp byte [view], 0
+    je s_grow
     push rbx
     push rbp
     push r12
@@ -4277,7 +4398,7 @@ s_row:
     add ebx, edi
     mov r12d, C_TEXT
     mov r8d, 0xFFFFFF
-    cmp ebx, [nres]
+    cmp ebx, [nitems]
     jae .bg
     cmp ebx, [sel]
     jne .bg
@@ -4291,13 +4412,47 @@ s_row:
     mov edx, [winw]
     mov ecx, RROWH
     call fill
-    cmp ebx, [nres]
+    cmp ebx, [nitems]
     jae .r
     mov eax, ebx
-    call res_get
+    call item_get
     cmp eax, -1
     je .r
+    test eax, APPBIT
+    jz .ent
+    and eax, ~APPBIT            ; un'applicazione: tessera, nome, "applicazione"
     mov ebp, eax
+    shl rbp, 5
+    lea rax, [apps]
+    add rbp, rax
+    mov edi, 10
+    lea esi, [r13 + 2]
+    mov rdx, rbp
+    mov ecx, 1
+    call app_icon
+    mov eax, [rbp]
+    lea rdi, [apool + rax]
+    push rdi
+    call strlen
+    mov ecx, eax
+    pop rdx
+    mov edi, 34
+    lea esi, [r13 + 4]
+    mov r8d, r12d
+    mov r9d, [winw]
+    shr r9d, 1
+    xor r10d, r10d
+    call draw_fit
+    lea edi, [rax + 12]
+    lea esi, [r13 + 4]
+    lea rdx, [s_appk]
+    mov r8d, C_DIM
+    cmp r12d, C_TEXT
+    je .ak
+    mov r8d, 0xD8ECDC
+.ak: call textz
+    jmp .r
+.ent: mov ebp, eax
     shl rbp, 4
     mov rax, [p_ents]
     add rbp, rax
@@ -4353,6 +4508,8 @@ s_footer:
     call sb_reset
     cmp byte [indexing], 0
     je .ni
+    cmp dword [inpn], 0
+    je .apps
     lea rsi, [s_idx]
     call sb_str
     mov eax, [nent]
@@ -4362,10 +4519,15 @@ s_footer:
     jmp .left
 .ni: cmp dword [inpn], 0
     jne .res
-    mov eax, [nent]
+.apps: mov eax, [napps]
+    push rax
     call sb_num
-    lea rsi, [s_voci]
-    call sb_str
+    pop rax
+    lea rsi, [s_napps]
+    cmp eax, 1
+    jne .ap1
+    lea rsi, [s_napp1]
+.ap1: call sb_str
     jmp .left
 .res: mov eax, [nres]
     test eax, eax
@@ -4391,12 +4553,17 @@ s_footer:
     jl .r
     lea rdx, [s_keys]
     mov ecx, s_keys_n
+    cmp dword [inpn], 0
+    jne .kk
+    lea rdx, [s_akeys]
+    mov ecx, s_akeys_n
+.kk: push rdx
     call tw
+    pop rdx
     mov edi, [winw]
     sub edi, 8
     sub edi, eax
     mov esi, ebx
-    lea rdx, [s_keys]
     mov r8d, C_DIM
     call textz
 .r: pop rbx
@@ -4517,6 +4684,10 @@ start_view:
     lea rsi, [s_cerca_t]
     call w_str
     call w_end
+    call apps_load
+    mov eax, [napps]
+    mov [nitems], eax
+    call layout
     mov word [path], '/'
     mov edi, -1
     xor esi, esi
@@ -4576,6 +4747,850 @@ start_arg:
     mov dword [winw], SW_W
     mov dword [winh], SW_H
 .r: pop rbx
+    ret
+
+; ================================================================ applicazioni
+; La griglia di Super, come il menu di GNOME: le applicazioni native di Frog
+; (se il programma c'e') e quelle Linux con un file .desktop. Icone disegnate:
+; una tessera colorata con l'iniziale, o un disegno per le native.
+
+; pfx: rdi = riga, rsi = prefisso -> zf = 1 se comincia cosi', rax = dopo il prefisso
+pfx:
+.l: mov al, [rsi]
+    test al, al
+    jz .yes
+    cmp al, [rdi]
+    jne .no
+    inc rsi
+    inc rdi
+    jmp .l
+.yes: mov rax, rdi
+    cmp eax, eax
+    ret
+.no: test rsp, rsp
+    ret
+
+; prog_exists: rdi = comando (la prima parola conta) -> zf = 1 se il programma c'e'
+prog_exists:
+    push rbx
+    lea rbx, [abuf]
+    mov rsi, rdi
+    mov rdi, rbx
+    xor edx, edx                ; c'e' una "/"?
+.c: lodsb
+    cmp al, ' '
+    je .e
+    test al, al
+    jz .e
+    cmp al, '/'
+    jne .s
+    inc edx
+.s: stosb
+    jmp .c
+.e: mov byte [rdi], 0
+    test edx, edx
+    jz .look
+    mov rdi, rbx
+    mov esi, 1                  ; X_OK
+    mov eax, 21
+    syscall
+    test eax, eax
+    jmp .r
+.look: lea rsi, [progdirs]
+.d: cmp byte [rsi], 0
+    je .no
+    lea rdi, [xpath]
+.dc: lodsb
+    test al, al
+    jz .dn
+    stosb
+    jmp .dc
+.dn: mov al, '/'
+    stosb
+    push rsi
+    mov rsi, rbx
+.m: lodsb
+    stosb
+    test al, al
+    jnz .m
+    lea rdi, [xpath]
+    mov esi, 1
+    mov eax, 21
+    syscall
+    pop rsi
+    test eax, eax
+    jz .r
+    jmp .d
+.no: test rsp, rsp
+.r: pop rbx
+    ret
+
+; apool_put: rsi = stringa -> eax = posizione in apool (-1 se piena)
+apool_put:
+    mov rdi, rsi
+    call strlen
+    mov ecx, [apooln]
+    lea edx, [rcx + rax + 1]
+    cmp edx, APOOLSZ
+    ja .full
+    mov [apooln], edx
+    lea rdi, [apool]
+    add rdi, rcx
+    push rcx
+    lea ecx, [rax + 1]
+    rep movsb
+    pop rax
+    ret
+.full: mov eax, -1
+    ret
+
+; app_add: rsi = nome, rdx = comando, ecx = opzioni | icona << 8, r9d = colore
+app_add:
+    mov eax, [napps]
+    cmp eax, MAXAPP
+    jae .r
+    push rbx
+    push r12
+    push r13
+    mov r12, rsi
+    mov r13, rdx
+    mov ebx, eax
+    shl rbx, 5
+    lea rax, [apps]
+    add rbx, rax
+    mov [rbx + 8], ecx
+    mov [rbx + 12], r9d
+    mov rsi, r12
+    call apool_put
+    test eax, eax
+    js .x
+    mov [rbx], eax
+    mov rsi, r13
+    call apool_put
+    test eax, eax
+    js .x
+    mov [rbx + 4], eax
+    inc dword [napps]
+.x: pop r13
+    pop r12
+    pop rbx
+.r: ret
+
+; name_color: rsi = nome -> eax = colore della tessera (dalla somma dei byte)
+name_color:
+    xor eax, eax
+    xor ecx, ecx
+.l: mov cl, [rsi]
+    test cl, cl
+    jz .d
+    add eax, ecx
+    inc rsi
+    jmp .l
+.d: and eax, 7
+    lea rcx, [tilecol]
+    mov eax, [rcx + rax * 4]
+    ret
+
+; parse_desktop: path = file .desktop -> un'applicazione (se e' da mostrare)
+parse_desktop:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov eax, 2
+    lea rdi, [path]
+    mov esi, 0x80000
+    syscall
+    test eax, eax
+    js .r
+    mov ebx, eax
+    xor eax, eax
+    mov edi, ebx
+    lea rsi, [dfile]
+    mov edx, DFILESZ - 1
+    syscall
+    push rax
+    mov edi, ebx
+    mov eax, 3
+    syscall
+    pop rax
+    test eax, eax
+    jle .r
+    lea rbx, [dfile]
+    mov byte [rbx + rax], 0
+    xor r12d, r12d              ; Name=
+    xor r13d, r13d              ; Name[it]=
+    xor r14d, r14d              ; Exec=
+    xor r15d, r15d              ; 1 terminale, 2 da non mostrare
+    xor ebp, ebp                ; dentro [Desktop Entry]
+.line: cmp byte [rbx], 0
+    je .done
+    mov rdi, rbx                ; fine della riga
+.f: mov al, [rdi]
+    test al, al
+    jz .fe
+    cmp al, 10
+    je .fz
+    inc rdi
+    jmp .f
+.fz: mov byte [rdi], 0
+    inc rdi
+.fe: push rdi
+    cmp byte [rbx], '['
+    jne .kv
+    mov rdi, rbx
+    lea rsi, [s_dent]
+    call strcmp
+    sete al
+    movzx ebp, al
+    jmp .nx
+.kv: test ebp, ebp
+    jz .nx
+    mov rdi, rbx
+    lea rsi, [k_name]
+    call pfx
+    jnz .k2
+    test r12, r12
+    jnz .nx
+    mov r12, rax
+    jmp .nx
+.k2: mov rdi, rbx
+    lea rsi, [k_nameit]
+    call pfx
+    jnz .k3
+    mov r13, rax
+    jmp .nx
+.k3: mov rdi, rbx
+    lea rsi, [k_exec]
+    call pfx
+    jnz .k4
+    mov r14, rax
+    jmp .nx
+.k4: mov rdi, rbx
+    lea rsi, [k_term]
+    call strcmp
+    jnz .k5
+    or r15d, 1
+    jmp .nx
+.k5: mov rdi, rbx
+    lea rsi, [k_nodisp]
+    call strcmp
+    jz .hide
+    mov rdi, rbx
+    lea rsi, [k_hidden]
+    call strcmp
+    jz .hide
+    mov rdi, rbx
+    lea rsi, [k_type]
+    call pfx
+    jnz .nx
+    mov rdi, rax
+    lea rsi, [s_appl]
+    call strcmp
+    jz .nx
+.hide: or r15d, 2
+.nx: pop rbx
+    jmp .line
+.done: test r15d, 2
+    jnz .r
+    test r14, r14
+    jz .r
+    test r13, r13
+    jnz .nm
+    mov r13, r12
+.nm: test r13, r13
+    jz .r
+    mov rsi, r13
+    call name_color
+    mov r9d, eax
+    mov rsi, r13
+    mov rdx, r14
+    mov ecx, r15d
+    and ecx, 1
+    or ecx, IK_LETTER << 8
+    call app_add
+.r: pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; load_desktops: rdi = cartella -> le applicazioni dei suoi file .desktop
+load_desktops:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r14, rdi
+    mov eax, 2
+    mov esi, 0x90000
+    syscall
+    test eax, eax
+    js .r
+    mov r12d, eax
+.rd: mov eax, 217
+    mov edi, r12d
+    lea rsi, [dbuf]
+    mov edx, 32768
+    syscall
+    test eax, eax
+    jle .end
+    lea r13, [dbuf]
+    lea rbx, [r13 + rax]
+.e: cmp r13, rbx
+    jae .rd
+    lea rdi, [r13 + 19]
+    call strlen
+    cmp eax, 8
+    jb .n
+    lea rsi, [r13 + 19 + rax - 8]
+    lea rdi, [s_dotdesk]
+    call strcmp
+    jnz .n
+    lea rdi, [path]             ; cartella/nome
+    mov rsi, r14
+.c1: lodsb
+    stosb
+    test al, al
+    jnz .c1
+    mov byte [rdi - 1], '/'
+    lea rsi, [r13 + 19]
+.c2: lodsb
+    stosb
+    test al, al
+    jnz .c2
+    call parse_desktop
+.n: movzx eax, word [r13 + 16]
+    add r13, rax
+    jmp .e
+.end: mov edi, r12d
+    mov eax, 3
+    syscall
+.r: pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; app_cmp: rdi, rsi = applicazioni -> eax < 0 se la prima viene prima (nome, senza maiuscole)
+app_cmp:
+    mov eax, [rdi]
+    lea rdi, [apool + rax]
+    mov eax, [rsi]
+    lea rsi, [apool + rax]
+.l: movzx eax, byte [rdi]
+    movzx ecx, byte [rsi]
+    lea edx, [rax - 'A']
+    cmp edx, 26
+    jae .a
+    or eax, 32
+.a: lea edx, [rcx - 'A']
+    cmp edx, 26
+    jae .b
+    or ecx, 32
+.b: sub eax, ecx
+    jnz .r
+    test ecx, ecx
+    jz .r
+    inc rdi
+    inc rsi
+    jmp .l
+.r: ret
+
+; apps_load: native (se c'e' il programma) + .desktop, in ordine di nome
+apps_load:
+    push rbx
+    push r12
+    push r13
+    lea rbx, [builtins]
+.b: mov rsi, [rbx]
+    test rsi, rsi
+    jz .desk
+    mov rdi, [rbx + 8]
+    call prog_exists
+    jnz .bn
+    mov rsi, [rbx]
+    mov rdx, [rbx + 8]
+    mov ecx, [rbx + 16]
+    mov r9d, [rbx + 24]
+    call app_add
+.bn: add rbx, 32
+    jmp .b
+.desk: lea rdi, [s_apps1]
+    call load_desktops
+    lea rdi, [s_apps2]
+    call load_desktops
+    mov r12d, 1                 ; ordinamento per inserzione (sono poche)
+.i: cmp r12d, [napps]
+    jae .r
+    mov eax, r12d
+    shl rax, 5
+    lea rsi, [apps + rax]
+    lea rdi, [atmp]
+    mov ecx, 32
+    rep movsb
+    mov r13d, r12d
+.j: test r13d, r13d
+    jz .put
+    lea eax, [r13 - 1]
+    shl rax, 5
+    lea rdi, [apps + rax]
+    lea rsi, [atmp]
+    call app_cmp
+    jle .put
+    lea eax, [r13 - 1]
+    shl rax, 5
+    lea rsi, [apps + rax]
+    lea rdi, [rsi + 32]
+    mov ecx, 32
+    rep movsb
+    dec r13d
+    jmp .j
+.put: mov eax, r13d
+    shl rax, 5
+    lea rdi, [apps + rax]
+    lea rsi, [atmp]
+    mov ecx, 32
+    rep movsb
+    inc r12d
+    jmp .i
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+
+; glyph2x: edi = x, esi = y, edx = carattere, ecx = colore -> il glifo a misura doppia
+glyph2x:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12d, edi
+    mov r13d, esi
+    movzx edx, dl
+    shl edx, 4
+    lea rbx, [font + rdx]
+    mov r14d, ecx
+    xor r15d, r15d
+.row: cmp r15d, 16
+    jae .r
+    movzx ebp, byte [rbx + r15]
+    mov edi, r12d
+.bit: test ebp, ebp
+    jz .nr
+    test ebp, 0x80
+    jz .nb
+    push rdi
+    lea esi, [r13 + r15 * 2]
+    mov edx, 2
+    mov ecx, 2
+    mov r8d, r14d
+    call fill
+    pop rdi
+.nb: add edi, 2
+    shl ebp, 1
+    and ebp, 0xFF
+    jmp .bit
+.nr: inc r15d
+    jmp .row
+.r: pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; app_letter: rbx = applicazione -> eax = iniziale (maiuscola) del nome
+app_letter:
+    mov eax, [rbx]
+    movzx eax, byte [apool + rax]
+    lea ecx, [rax - 'a']
+    cmp ecx, 26
+    jae .r
+    sub eax, 32
+.r: cmp eax, 0x80
+    jb .ok
+    mov eax, '?'
+.ok: ret
+
+; app_icon: edi = x, esi = y, rdx = applicazione, ecx = 1 per la piccola (16)
+app_icon:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12d, edi
+    mov r13d, esi
+    mov rbx, rdx
+    movzx r14d, byte [rbx + 9]  ; disegno
+    test ecx, ecx
+    jnz .small
+    cmp r14d, IK_FOLDER
+    je .folder
+    cmp r14d, IK_PAGE
+    je .page
+    mov r8d, [rbx + 12]
+    cmp r14d, IK_TERM
+    jne .t1
+    mov r8d, 0x263238
+.t1: cmp r14d, IK_BARS
+    jne .t2
+    mov r8d, C_HDR
+.t2: lea edi, [r12 + 2]
+    lea esi, [r13 + 2]
+    mov edx, 44
+    mov ecx, 44
+    call fill
+    cmp r14d, IK_TERM
+    je .term
+    cmp r14d, IK_BARS
+    je .bars
+    call app_letter
+    lea edi, [r12 + 16]
+    lea esi, [r13 + 8]
+    mov edx, eax
+    mov ecx, 0xFFFFFF
+    call glyph2x
+    jmp .r
+.term: lea edi, [r12 + 8]
+    lea esi, [r13 + 8]
+    mov edx, '>'
+    mov ecx, 0x7DCB82
+    call glyph2x
+    lea edi, [r12 + 24]
+    lea esi, [r13 + 8]
+    mov edx, '_'
+    mov ecx, 0x7DCB82
+    call glyph2x
+    jmp .r
+.bars: lea eax, [r12 + 10]
+    lea ecx, [r13 + 28]
+    FILL eax, ecx, 7, 12, 0xFFFFFF
+    lea eax, [r12 + 20]
+    lea ecx, [r13 + 14]
+    FILL eax, ecx, 7, 26, 0xFFFFFF
+    lea eax, [r12 + 30]
+    lea ecx, [r13 + 22]
+    FILL eax, ecx, 7, 18, 0xFFFFFF
+    jmp .r
+.page: lea eax, [r12 + 9]
+    lea ecx, [r13 + 2]
+    FILL eax, ecx, 30, 44, 0x88929C
+    lea eax, [r12 + 10]
+    lea ecx, [r13 + 3]
+    FILL eax, ecx, 28, 42, 0xFFFFFF
+%assign k 0
+%rep 5
+    lea eax, [r12 + 14]
+    lea ecx, [r13 + 10 + k * 6]
+    FILL eax, ecx, 20, 2, 0x88929C
+%assign k k + 1
+%endrep
+    lea eax, [r12 + 14]          ; il cursore
+    lea ecx, [r13 + 38]
+    FILL eax, ecx, 2, 6, C_SEL
+    jmp .r
+.folder: lea eax, [r12 + 3]
+    lea ecx, [r13 + 6]
+    FILL eax, ecx, 18, 6, 0xD39A22
+    lea eax, [r12 + 3]
+    lea ecx, [r13 + 10]
+    FILL eax, ecx, 42, 32, 0xD39A22
+    lea eax, [r12 + 3]
+    lea ecx, [r13 + 16]
+    FILL eax, ecx, 42, 26, 0xF2C75C
+    lea eax, [r12 + 3]
+    lea ecx, [r13 + 16]
+    FILL eax, ecx, 42, 2, 0xF8DC8E
+    jmp .r
+.small: cmp r14d, IK_FOLDER
+    jne .s1
+    mov edi, r12d
+    mov esi, r13d
+    mov edx, T_DIR
+    call icon_small
+    jmp .r
+.s1: mov r8d, [rbx + 12]
+    cmp r14d, IK_LETTER
+    je .s2
+    mov r8d, 0x263238
+    cmp r14d, IK_TERM
+    je .s2
+    mov r8d, C_HDR
+    cmp r14d, IK_BARS
+    je .s2
+    mov r8d, 0x6E7880
+.s2: mov edi, r12d
+    lea esi, [r13 + 2]
+    mov edx, 16
+    mov ecx, 16
+    call fill
+    call app_letter
+    cmp r14d, IK_TERM
+    jne .s3
+    mov eax, '>'
+.s3: lea edi, [r12 + 4]
+    lea esi, [r13 + 2]
+    mov edx, eax
+    mov ecx, 0xFFFFFF
+    call glyph
+.r: pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; s_grow: edi = riga della griglia delle applicazioni
+s_grow:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8
+    imul r13d, edi, ACELLH
+    add r13d, HB
+    mov eax, [top]
+    add eax, edi
+    imul eax, [per]
+    mov r14d, eax
+    xor edi, edi
+    mov esi, r13d
+    mov edx, [winw]
+    mov ecx, ACELLH
+    mov r8d, 0xFFFFFF
+    call fill
+    xor r15d, r15d
+.g: cmp r15d, [per]
+    jae .r
+    lea ebx, [r14 + r15]
+    cmp ebx, [napps]
+    jae .r
+    mov ebp, ebx
+    shl rbp, 5
+    lea rax, [apps]
+    add rbp, rax
+    imul eax, r15d, CELLW
+    add eax, [cellx0]
+    mov [rsp], eax
+    mov dword [rsp + 4], C_TEXT
+    cmp ebx, [sel]
+    jne .ic
+    lea edi, [rax + 2]
+    lea esi, [r13 + 2]
+    mov edx, CELLW - 4
+    mov ecx, ACELLH - 4
+    mov r8d, C_SEL
+    cmp byte [focused], 0
+    jne .sf
+    mov r8d, C_SELNF
+.sf: call fill
+    mov dword [rsp + 4], 0xFFFFFF
+.ic: mov edi, [rsp]
+    add edi, (CELLW - 48) / 2
+    lea esi, [r13 + 6]
+    mov rdx, rbp
+    xor ecx, ecx
+    call app_icon
+    mov eax, [rbp]
+    lea rdi, [apool + rax]
+    push rdi
+    call strlen
+    mov ecx, eax
+    pop rdx
+    mov edi, [rsp]
+    add edi, 4
+    lea esi, [r13 + 58]
+    mov r8d, [rsp + 4]
+    mov r9d, CELLW - 8
+    call draw_two
+    inc r15d
+    jmp .g
+.r: add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; draw_two: edi = x, esi = y, rdx = byte, ecx = quanti, r8d = colore, r9d = larghezza:
+;   centrato; se non ci sta, va a capo all'ultimo spazio utile (la seconda riga si taglia)
+draw_two:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12d, edi
+    mov r13d, esi
+    mov rbx, rdx
+    mov r14d, ecx
+    mov r15d, r8d
+    mov ebp, r9d
+    call tw
+    cmp eax, ebp
+    jle .one
+    mov ecx, r14d               ; l'ultimo spazio dopo cui la prima riga ci sta
+.sp: dec ecx
+    jle .one
+    cmp byte [rbx + rcx], ' '
+    jne .sp
+    push rcx
+    mov rdx, rbx
+    call tw
+    pop rcx
+    cmp eax, ebp
+    jg .sp
+    push rcx
+    mov edi, r12d
+    mov esi, r13d
+    mov rdx, rbx
+    mov r8d, r15d
+    mov r9d, ebp
+    mov r10d, 1
+    call draw_fit
+    pop rcx
+    lea rdx, [rbx + rcx + 1]
+    sub r14d, ecx
+    dec r14d
+    mov ecx, r14d
+    mov edi, r12d
+    lea esi, [r13 + 16]
+    jmp .fit
+.one: mov edi, r12d
+    mov esi, r13d
+    mov rdx, rbx
+    mov ecx, r14d
+.fit: mov r8d, r15d
+    mov r9d, ebp
+    mov r10d, 1
+    call draw_fit
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; item_get: eax = posizione -> eax = voce dell'indice, o APPBIT | applicazione (-1 se nessuna)
+item_get:
+    cmp dword [inpn], 0
+    jne .l
+    cmp eax, [napps]
+    jae .none
+    or eax, APPBIT
+    ret
+.l: cmp eax, [nam]
+    jae .idx
+    lea rcx, [amatch]
+    mov eax, [rcx + rax * 4]
+    or eax, APPBIT
+    ret
+.idx: sub eax, [nam]
+    jmp res_get
+.none: mov eax, -1
+    ret
+
+; app_launch: eax = applicazione -> la avvia (dal suo comando, senza i codici %f %u...)
+app_launch:
+    push rbx
+    push r12
+    mov ebx, eax
+    shl rbx, 5
+    lea rax, [apps]
+    add rbx, rax
+    mov eax, [rbx + 4]
+    lea rsi, [apool + rax]
+    lea rdi, [abuf]
+    mov ecx, 500
+.cp: lodsb
+    stosb
+    test al, al
+    jz .tk
+    loop .cp
+    mov byte [rdi], 0
+.tk: lea rsi, [abuf]            ; in parole
+    xor r12d, r12d
+.w: cmp byte [rsi], ' '
+    jne .w1
+    mov byte [rsi], 0
+    inc rsi
+    jmp .w
+.w1: cmp byte [rsi], 0
+    je .go
+    mov al, ' '                 ; fine della parola: spazio (o virgolette)
+    cmp byte [rsi], '"'
+    jne .w2
+    inc rsi
+    mov al, '"'
+.w2: cmp byte [rsi], '%'        ; %f %u %F %U ...: via
+    je .skip
+    cmp r12d, 8
+    jae .skip
+    lea rdx, [tokp]
+    mov [rdx + r12 * 8], rsi
+    inc r12d
+.skip: cmp byte [rsi], 0
+    je .go
+    cmp [rsi], al
+    je .we
+    inc rsi
+    jmp .skip
+.we: mov byte [rsi], 0
+    inc rsi
+    jmp .w
+.go: test r12d, r12d
+    jz .r
+    mov rdi, [tokp]             ; Firefox: col suo script di avvio, se c'e'
+    lea rsi, [s_firefox]
+    call strcmp
+    jnz .nf
+    mov eax, 21
+    lea rdi, [s_ffsh]
+    mov esi, 4
+    syscall
+    test eax, eax
+    jnz .nf
+    lea rax, [s_sh]
+    mov [argv], rax
+    lea rax, [s_ffsh]
+    mov [argv + 8], rax
+    mov qword [argv + 16], 0
+    jmp .spawn
+.nf: lea rdi, [argv]
+    test byte [rbx + 8], 1      ; da terminale: frogterm -e sh -c "...; read" comando...
+    jz .args
+    lea rax, [s_term]
+    mov [rdi], rax
+    lea rax, [s_e]
+    mov [rdi + 8], rax
+    lea rax, [s_sh]
+    mov [rdi + 16], rax
+    lea rax, [s_c]
+    mov [rdi + 24], rax
+    lea rax, [s_hold]
+    mov [rdi + 32], rax
+    add rdi, 40
+.args: lea rsi, [tokp]
+    mov ecx, r12d
+    rep movsq
+    mov qword [rdi], 0
+.spawn: call spawn
+    mov byte [running], 0
+.r: pop r12
+    pop rbx
     ret
 
 ; ---------------------------------------------------------------- avvio

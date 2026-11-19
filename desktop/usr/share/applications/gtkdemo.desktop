@@ -1,0 +1,5 @@
+[Desktop Entry]
+Type=Application
+Name=Demo GTK
+Comment=GTK 3: casella, bottone, lista, menu
+Exec=/opt/host/bin/gtkdemo
