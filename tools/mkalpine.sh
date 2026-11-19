@@ -15,5 +15,7 @@ rm -rf "$root" && mkdir -p "$root"
 tar -xzf $dl/x86_64/alpine-minirootfs-*.tar.gz -C "$root"
 cp -a alpine/. "$root"/
 [ -d build/alpine-extra ] && cp -a build/alpine-extra/. "$root"/
+mkdir -p "$root/usr/local/bin"           # i programmi di Frog (stagno: tasto Super, da inittab)
+for p in stagno frogterm girino; do cp build/rootfs/bin/$p "$root/usr/local/bin/"; done
 rm -f "$out"
 mke2fs -q -t ext2 -b 4096 -L alpine -d "$root" "$out" 96M

@@ -49,7 +49,7 @@ for so in $L/gdk-pixbuf-2.0/*/loaders/*.so $L/libdecor-0.so.0 $L/libwayland-curs
     done
 done
 mkdir -p "$root/var/cache/fontconfig" "$root/root/.cache" "$root/usr/local/bin"
-for p in frogterm kbd wlraw girino; do cp build/rootfs/bin/$p "$root/usr/local/bin/"; done
+for p in frogterm kbd wlraw girino stagno; do cp build/rootfs/bin/$p "$root/usr/local/bin/"; done
 rm -f "$out"
 size=$(( $(du -sm "$root" | cut -f1) * 115 / 100 + 48 ))
 mke2fs -q -t ext2 -b 4096 -L scrivania -d "$root" "$out" ${size}M

@@ -139,7 +139,7 @@ build/alpine-extra: build/dyn/threads-dyn $(WLDYN) tools/mkapk.py tools/addhost.
 	sh tools/addhost.sh $@ $(HOSTPROGS)
 	sh tools/addhost.sh $@ build/dyn/threads-dyn $(WLDYN)
 
-$(ALPINE): build/alpine-extra tools/mkalpine.sh $(shell find alpine -type f)
+$(ALPINE): build/alpine-extra build/rootfs/bin/stagno build/rootfs/bin/frogterm build/rootfs/bin/girino tools/mkalpine.sh $(shell find alpine -type f)
 	sh tools/mkalpine.sh $@
 
 alpine: $(ALPINE)

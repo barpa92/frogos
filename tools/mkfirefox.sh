@@ -17,6 +17,6 @@ rm -rf "$root" && mkdir -p "$root"
 tar -xzf $dl/x86_64/alpine-minirootfs-*.tar.gz -C "$root"
 cp -a alpine/. alpine-firefox/. "$root"/
 mkdir -p "$root/usr/local/bin"
-for p in frogterm kbd girino; do cp build/rootfs/bin/$p "$root/usr/local/bin/"; done
+for p in frogterm kbd girino stagno; do cp build/rootfs/bin/$p "$root/usr/local/bin/"; done
 rm -f "$out"
 mke2fs -q -t ext2 -b 4096 -L firefox -d "$root" "$out" ${FIREFOX_DISK:-3G}

@@ -106,11 +106,11 @@ s_memfd:  db "stagno", 0
 s_title:  db "Stagno - ", 0
 s_dot:    db ".", 0
 s_dotdot: db "..", 0
-s_term:   db "/bin/frogterm", 0
+s_term:   db "frogterm", 0       ; senza cartella: si cerca in progdirs
 s_e:      db "-e", 0
-s_less:   db "/bin/less", 0
-s_vi:     db "/bin/vi", 0
-s_girino: db "/bin/girino", 0
+s_less:   db "less", 0
+s_vi:     db "vi", 0
+s_girino: db "girino", 0
 s_nofont: db "stagno: manca /proc/font", 10
 nofont_n  equ $ - s_nofont
 s_nowl:   db "stagno: nessun compositore Wayland", 10
@@ -161,7 +161,18 @@ s_ris1:   db " risultato", 0
 s_none:   db "Nessun risultato", 0
 s_keys:   db "Invio apri   Alt-Invio mostra   Esc chiudi", 0
 s_keys_n  equ $ - s_keys - 1
-s_stagno: db "/bin/stagno", 0
+s_stagno: db "stagno", 0
+; dove si cercano i programmi di Frog (sull'initramfs in /bin, su Alpine in /usr/local/bin)
+progdirs: db "/usr/local/bin", 0, "/bin", 0, "/usr/bin", 0, "/sbin", 0, "/usr/sbin", 0, 0
+s_firefox: db "firefox", 0
+s_ffsh:   db "/root/firefox.sh", 0   ; Firefox su Frog parte dal suo script (ambiente, profilo)
+s_sh:     db "/bin/sh", 0
+s_c:      db "-c", 0
+; un programma da terminale: alla fine il terminale aspetta Invio (si vede cosa ha scritto)
+s_hold:   db '"$0"; printf "\n[fine di %s: Invio chiude]" "$0"; read x', 0
+s_pathdef: db "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", 0
+s_wld:    db "WAYLAND_DISPLAY=", 0
+s_wlddef: db "WAYLAND_DISPLAY=wayland-0", 0
 pathdirs: db "/bin", 0, "/sbin", 0, "/usr/bin", 0, "/usr/sbin", 0, "/usr/local/bin", 0, 0
 skiproot: db "proc", 0, "sys", 0, "dev", 0, 0
 guiapps:  db "girino", 0, "stagno", 0, "frogterm", 0, "wlraw", 0, "firefox", 0
@@ -268,6 +279,7 @@ qlen:     resd 1
 pstack:   resd 128
 res:      resd NLIST * RMAX
 qlow:     resb 256
+xpath:    resb 512              ; programma cercato nelle cartelle (nel figlio)
 senv:     resq 66               ; ambiente per i figli del servizio
 spid:     resd 1                ; la finestra di ricerca aperta dal servizio
 smode:    resb 1                ; 1 = finestra di ricerca
@@ -2877,11 +2889,7 @@ spawn:
     jnz .quit
     mov eax, 112                ; setsid
     syscall
-    lea rsi, [argv]
-    mov rdi, [rsi]
-    mov rdx, [envp]
-    mov eax, 59                 ; execve
-    syscall
+    call exec_argv
     mov edi, 127
     mov eax, 231
     syscall
@@ -2895,6 +2903,50 @@ spawn:
     mov eax, 61                 ; wait4
     syscall
 .r: ret
+
+; exec_argv: execve di argv; un nome senza "/" si cerca in progdirs (torna solo se fallisce)
+exec_argv:
+    push rbx
+    mov rbx, [argv]
+    mov rdi, rbx
+.s: mov al, [rdi]
+    test al, al
+    jz .look
+    inc rdi
+    cmp al, '/'
+    jne .s
+    mov rdi, rbx                ; percorso: cosi' com'e'
+    lea rsi, [argv]
+    mov rdx, [envp]
+    mov eax, 59
+    syscall
+    jmp .r
+.look: lea rsi, [progdirs]
+.d: cmp byte [rsi], 0
+    je .r
+    lea rdi, [xpath]
+.c: lodsb                       ; cartella
+    test al, al
+    jz .n
+    stosb
+    jmp .c
+.n: mov al, '/'
+    stosb
+    push rsi
+    mov rsi, rbx
+.m: lodsb                       ; + nome
+    stosb
+    test al, al
+    jnz .m
+    lea rdi, [xpath]
+    lea rsi, [argv]
+    mov rdx, [envp]
+    mov eax, 59
+    syscall
+    pop rsi
+    jmp .d
+.r: pop rbx
+    ret
 
 ; open_sel: apre la voce selezionata
 open_sel:
@@ -3554,10 +3606,37 @@ open_file:
     cmp eax, T_EXEC
     jne .less
     call is_gui                 ; programma con una finestra sua: da solo
-    jnz spawn
-    lea rax, [path]
+    jnz .term
+    mov edi, [rbx]              ; Firefox: col suo script di avvio, se c'e'
+    add rdi, [p_names]
+    lea rsi, [s_firefox]
+    call strcmp
+    jnz .plain
+    mov eax, 21                 ; access(script, R_OK)
+    lea rdi, [s_ffsh]
+    mov esi, 4
+    syscall
+    test eax, eax
+    jnz .plain
+    lea rax, [s_sh]
+    mov [argv], rax
+    lea rax, [s_ffsh]
+    mov [argv + 8], rax
+    mov qword [argv + 16], 0
+    jmp spawn
+.plain: lea rax, [path]
     mov [argv], rax
     mov qword [argv + 8], 0
+    jmp spawn
+.term: lea rax, [s_sh]          ; frogterm -e sh -c "...; read" programma
+    mov [argv + 16], rax
+    lea rax, [s_c]
+    mov [argv + 24], rax
+    lea rax, [s_hold]
+    mov [argv + 32], rax
+    lea rax, [path]
+    mov [argv + 40], rax
+    mov qword [argv + 48], 0
     jmp spawn
 .less: lea rax, [s_less]        ; frogterm -e less file
     mov [argv + 16], rax
@@ -4327,26 +4406,46 @@ s_footer:
 ; Dorme in read su /dev/frogkey (nessun consumo); a ogni Super premuto da solo
 ; apre la finestra di ricerca, o la chiude se e' gia' aperta. Non torna.
 super_main:
-    lea rdi, [s_xdg]            ; i figli devono trovare il compositore
-    call getenv
-    test rax, rax
-    jnz .env
-    lea rdi, [senv]
-    lea rax, [s_xdgdef]
-    mov [rdi], rax
-    mov rsi, [envp]
+    ; i figli hanno un ambiente completo anche se init ne da' poco (Alpine):
+    ; PATH con /usr/local/bin, il compositore (XDG_RUNTIME_DIR, WAYLAND_DISPLAY)
+    lea rbx, [senv]
+    lea rax, [s_pathdef]
+    mov [rbx], rax
     mov ecx, 1
+    push rcx
+    lea rdi, [s_xdg]
+    call getenv
+    pop rcx
+    test rax, rax
+    jnz .e1
+    lea rax, [s_xdgdef]
+    mov [rbx + rcx * 8], rax
+    inc ecx
+.e1: push rcx
+    lea rdi, [s_wld]
+    call getenv
+    pop rcx
+    test rax, rax
+    jnz .e2
+    lea rax, [s_wlddef]
+    mov [rbx + rcx * 8], rax
+    inc ecx
+.e2: mov rsi, [envp]            ; il resto, tranne il vecchio PATH
 .ce: mov rax, [rsi]
     test rax, rax
     jz .ced
+    add rsi, 8
     cmp ecx, 64
     jae .ced
-    mov [rdi + rcx * 8], rax
-    add rsi, 8
+    cmp dword [rax], 'PATH'
+    jne .keep
+    cmp byte [rax + 4], '='
+    je .ce
+.keep: mov [rbx + rcx * 8], rax
     inc ecx
     jmp .ce
-.ced: mov qword [rdi + rcx * 8], 0
-    mov [envp], rdi
+.ced: mov qword [rbx + rcx * 8], 0
+    mov [envp], rbx
 .env: mov eax, 2
     lea rdi, [s_frogkey]
     mov esi, 0x80000            ; O_RDONLY | O_CLOEXEC
@@ -4398,11 +4497,7 @@ super_main:
     lea rax, [s_cerca_arg]
     mov [argv + 8], rax
     mov qword [argv + 16], 0
-    lea rsi, [argv]
-    mov rdi, [rsi]
-    mov rdx, [envp]
-    mov eax, 59
-    syscall
+    call exec_argv
     mov edi, 127
     mov eax, 231
     syscall

@@ -296,6 +296,13 @@ dispositivo che si legge come un `eventfd` (read bloccante di 8 byte, poll). Lo 
 `stagno --super`, avviato da `/etc/inittab`: dorme in `read` senza consumare nulla e a ogni
 tocco apre la finestra di ricerca, o la chiude se e' gia' aperta. Il kernel non avvia
 processi dall'interrupt: riconosce il tasto e basta, il resto lo fa il programma.
+Vale anche con Alpine come radice (`run-alpine`, `run-desktop`, il disco di Firefox): gli script
+dei dischi copiano `stagno`, `frogterm` e `girino` in `/usr/local/bin` e l'`inittab` di Alpine
+avvia `/usr/local/bin/stagno --super`. Stagno cerca i suoi programmi in `/usr/local/bin`, `/bin`,
+`/usr/bin`, `/sbin`, `/usr/sbin`; il servizio da' ai figli PATH, `XDG_RUNTIME_DIR` e
+`WAYLAND_DISPLAY` anche se init non li ha. Firefox, se c'e' `/root/firefox.sh`, parte da li'.
+I programmi da terminale aperti da Stagno o dalla ricerca girano in `frogterm` e alla fine
+aspettano Invio, cosi' si vede cosa hanno scritto.
 
 ## Firefox
 
