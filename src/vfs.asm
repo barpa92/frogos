@@ -40,6 +40,7 @@ cwd_buf:        resb PATH_MAX
 statbuf:        resb 144
 section .bss
 zero_buf:       resb 512            ; resta sempre a zero
+frogkey_inode:  resq 1
 fd_cloexec:     resb FD_MAX
 
 section .rodata
@@ -55,6 +56,7 @@ s_shm:      db "dev/shm", 0
 s_random:   db "dev/random", 0
 s_urandom:  db "dev/urandom", 0
 s_dsp:      db "dev/dsp", 0
+s_frogkey:  db "dev/frogkey", 0
 s_dot:      db ".", 0
 s_bin:      db "/bin/", 0
 s_arrow:    db " -> ", 0
@@ -82,7 +84,8 @@ e_other:    db "errore", 10, 0
 
 ; ============================================================================
 section .text
-global vfs_init, namei, now_sec, strlen, is_dot, mknode_path
+global vfs_init, namei, now_sec, strlen, is_dot, mknode_path, frogkey_fire
+extern wakeup, poll_chan
 global inode_new, inode_put, dir_lookup, dir_add, dir_remove, dir_link_mem, dir_ready
 global inode_data, inode_data_done, inode_pread, inode_perm, inode_owner, sticky_check
 extern cur_task
@@ -1215,6 +1218,9 @@ vfs_init:
     MKNODE s_console, S_IFCHR | 0o600, DEV_CONSOLE, 0x501
     MKNODE s_tty, S_IFCHR | 0o666, DEV_CONSOLE, 0x500
     MKNODE s_ptmx, S_IFCHR | 0o666, DEV_PTMX, 0x502
+    ; /dev/frogkey: i tasti globali del compositore (Super da solo), letti come un eventfd
+    MKNODE s_frogkey, S_IFCHR | 0o644, DEV_EVENTFD, 0
+    mov [frogkey_inode], rax
     MKNODE s_pts, S_IFDIR | 0o755, 0, 0
     MKNODE s_shm, S_IFDIR | 0o1777, 0, 0
     call proc_init
@@ -1559,3 +1565,18 @@ cmd_pwd:
     jmp putc
 .out:
     ret
+
+; frogkey_fire: un tasto globale (dall'IRQ della tastiera): +1 sul contatore di
+; /dev/frogkey e sveglia chi lo legge o lo sorveglia (come una write su un eventfd)
+section .text
+frogkey_fire:
+    mov rax, [frogkey_inode]
+    test rax, rax
+    jz .r
+    inc qword [rax + I_DATA]
+    inc qword [rax + I_GEN]
+    mov rdi, rax
+    call wakeup
+    mov rdi, poll_chan
+    call wakeup
+.r: ret

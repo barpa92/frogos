@@ -279,7 +279,7 @@ Aprire: le cartelle si visitano, pagine e immagini (`.html`, `.png`, `.jpg`...) 
 gli eseguibili a `frogterm -e`, il resto a `frogterm -e less`.
 `stagno FILE` apre la sua cartella con il file selezionato.
 
-**Ricerca** (Ctrl-F in Stagno, o `stagno --cerca`): una finestra piccola con un campo; scrivendo
+**Ricerca** (il tasto **Super** da qualunque finestra, Ctrl-F in Stagno, o `stagno --cerca`): una finestra piccola con un campo; scrivendo
 si filtrano programmi, cartelle e file di tutto il sistema (prima i programmi, poi le cartelle,
 poi i file; in ognuno prima i nomi che cominciano con cio' che si e' scritto). Invio apre
 (i programmi con una finestra loro da soli, gli altri in `frogterm`; cartelle e file come in
@@ -289,6 +289,13 @@ kernel, nessuno `stat` per file; salta `/proc`, `/sys`, `/dev` e i nomi nascosti
 voci in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`. Fino a 131072 voci: indice e
 nomi stanno in una `mmap` anonima, le cui pagine arrivano solo quando servono (la bss di un
 programma, su Frog, si alloca tutta subito).
+
+Il tasto Super e' globale: quando lo si preme e lascia **da solo** (Super con altri tasti resta
+ai programmi, come prima) il compositore aggiunge 1 al contatore di `/dev/frogkey`, un
+dispositivo che si legge come un `eventfd` (read bloccante di 8 byte, poll). Lo legge
+`stagno --super`, avviato da `/etc/inittab`: dorme in `read` senza consumare nulla e a ogni
+tocco apre la finestra di ricerca, o la chiude se e' gia' aperta. Il kernel non avvia
+processi dall'interrupt: riconosce il tasto e basta, il resto lo fa il programma.
 
 ## Firefox
 

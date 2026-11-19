@@ -1,5 +1,6 @@
 # /etc/inittab di Frog OS (formato di BusyBox init)
 ::sysinit:/etc/init.d/rcS
 ::respawn:-/bin/sh
+::respawn:/bin/stagno --super
 ::ctrlaltdel:/bin/reboot
 ::shutdown:/bin/echo "Frog OS si spegne. Ciao!"

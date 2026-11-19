@@ -149,6 +149,9 @@ s_cart:   db "cartella", 0
 s_f1:     db "F1 aiuto", 0
 s_home:   db "HOME=", 0
 s_cerca_arg: db "--cerca", 0
+s_super_arg: db "--super", 0
+s_frogkey: db "/dev/frogkey", 0
+s_xdgdef: db "XDG_RUNTIME_DIR=/tmp", 0
 s_cerca_t: db "Cerca", 0
 s_ph:     db "Cerca programmi, file e cartelle", 0
 s_idx:    db "Indicizzo... ", 0
@@ -265,6 +268,8 @@ qlen:     resd 1
 pstack:   resd 128
 res:      resd NLIST * RMAX
 qlow:     resb 256
+senv:     resq 66               ; ambiente per i figli del servizio
+spid:     resd 1                ; la finestra di ricerca aperta dal servizio
 smode:    resb 1                ; 1 = finestra di ricerca
 indexing: resb 1
 view:     resb 1                ; 0 griglia, 1 elenco
@@ -4318,6 +4323,95 @@ s_footer:
 .r: pop rbx
     ret
 
+; super_main: stagno --super, il servizio del tasto Super (da /etc/inittab).
+; Dorme in read su /dev/frogkey (nessun consumo); a ogni Super premuto da solo
+; apre la finestra di ricerca, o la chiude se e' gia' aperta. Non torna.
+super_main:
+    lea rdi, [s_xdg]            ; i figli devono trovare il compositore
+    call getenv
+    test rax, rax
+    jnz .env
+    lea rdi, [senv]
+    lea rax, [s_xdgdef]
+    mov [rdi], rax
+    mov rsi, [envp]
+    mov ecx, 1
+.ce: mov rax, [rsi]
+    test rax, rax
+    jz .ced
+    cmp ecx, 64
+    jae .ced
+    mov [rdi + rcx * 8], rax
+    add rsi, 8
+    inc ecx
+    jmp .ce
+.ced: mov qword [rdi + rcx * 8], 0
+    mov [envp], rdi
+.env: mov eax, 2
+    lea rdi, [s_frogkey]
+    mov esi, 0x80000            ; O_RDONLY | O_CLOEXEC
+    syscall
+    test eax, eax
+    js .idle                    ; kernel senza /dev/frogkey: si aspetta e basta
+    mov ebx, eax
+.l: xor eax, eax                ; read: blocca fino al prossimo Super
+    mov edi, ebx
+    lea rsi, [tment]
+    mov edx, 8
+    syscall
+    cmp eax, -4                 ; EINTR
+    je .l
+    cmp eax, 8
+    jne .idle
+    mov edi, [spid]
+    test edi, edi
+    jz .new
+    mov eax, 61                 ; wait4(spid, WNOHANG): ancora aperta?
+    xor esi, esi
+    mov edx, 1
+    xor r10d, r10d
+    syscall
+    test eax, eax
+    jnz .new                    ; chiusa (o sparita): se ne apre una
+    mov edi, [spid]             ; aperta: Super la chiude
+    mov esi, 15                 ; SIGTERM
+    mov eax, 62
+    syscall
+    mov edi, [spid]
+    xor esi, esi
+    xor edx, edx
+    xor r10d, r10d
+    mov eax, 61
+    syscall
+    mov dword [spid], 0
+    jmp .l
+.new: mov dword [spid], 0
+    mov eax, 57                 ; fork
+    syscall
+    test eax, eax
+    js .l
+    jnz .par
+    mov eax, 112                ; setsid
+    syscall
+    lea rax, [s_stagno]
+    mov [argv], rax
+    lea rax, [s_cerca_arg]
+    mov [argv + 8], rax
+    mov qword [argv + 16], 0
+    lea rsi, [argv]
+    mov rdi, [rsi]
+    mov rdx, [envp]
+    mov eax, 59
+    syscall
+    mov edi, 127
+    mov eax, 231
+    syscall
+.par: mov [spid], eax
+    jmp .l
+.idle: mov eax, 34              ; pause
+    syscall
+    jmp .idle
+
 ; start_view: la prima cosa da mostrare (la cartella, o l'indice per la ricerca)
 start_view:
     cmp byte [smode], 0
@@ -4344,6 +4438,10 @@ start_arg:
     lea rsi, [s_cerca_arg]
     call strcmp
     jz .cerca
+    mov rdi, rbx
+    lea rsi, [s_super_arg]
+    call strcmp
+    jz super_main
     mov rdi, rbx
     mov eax, 80
     syscall

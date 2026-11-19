@@ -23,6 +23,7 @@ extern vga_base, cur_x, cur_y, con_dirty, kbd_altgr
 extern wl_ptr_enter, wl_ptr_leave, wl_ptr_motion, wl_ptr_button, wl_ptr_axis
 extern wl_kbd_enter, wl_kbd_leave, wl_kbd_key, wl_kbd_mods, wl_close
 extern wl_frame_tick, emit_str, emit_dec, wl_configure, wl_popup_done, wl_toggle_max, shm_kcopy
+extern frogkey_fire
 
 DMG_MAX     equ 16
 CON_W       equ 640
@@ -80,6 +81,7 @@ seen_cy:    dq 0
 mpkt_n:     db 0
 mpkt_len:   db 3                ; 4 se il mouse ha la rotella (IntelliMouse)
 ge0:        db 0
+super_only: db 0                ; Super premuto e nessun altro tasto da allora
 
 section .rodata
 %include "cursor.inc"
@@ -2095,9 +2097,31 @@ gui_key:
     movzx eax, byte [rsi + 1]
     test edx, edx
     jz .mrel
+    mov byte [super_only], 0    ; Super da solo, premuto e lasciato: tasto globale
+    cmp eax, 64
+    jne .mon
+    mov byte [super_only], 1
+.mon:
     or [kheld], eax
     jmp .mset
 .mrel:
+    cmp eax, 64
+    jne .moff
+    cmp byte [super_only], 0
+    je .moff
+    mov byte [super_only], 0
+    push rax
+    push rcx
+    push rdx
+    push r8
+    push r9
+    call frogkey_fire
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    pop rax
+.moff:
     not eax
     and [kheld], eax
 .mset:
@@ -2129,6 +2153,10 @@ gui_key:
     mov [kmods], ebx
     jmp .send
 .caps:
+    test edx, edx               ; un altro tasto premuto: Super non e' piu' da solo
+    jz .c0
+    mov byte [super_only], 0
+.c0:
     cmp ecx, 58
     jne .send
     test edx, edx
