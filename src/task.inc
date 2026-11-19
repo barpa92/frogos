@@ -66,7 +66,12 @@ T_EXE       equ 3648        ; (capogruppo) percorso assoluto del programma, per 
 T_FDS       equ 3904        ; FD_MAX (1024) puntatori a file
 T_CLOEXEC   equ 12096       ; FD_MAX byte
 T_FDHI      equ 13120
-T_SIZEOF    equ 13128
+T_SYSNO     equ 13128       ; syscall in corso (per /proc/tasks)
+; --- (capogruppo) riserve di mmap senza PTE (PROT_NONE anonime): (inizio, fine)
+RSV_N       equ 128
+T_RSV       equ 13136
+T_NRSV      equ T_RSV + RSV_N * 16
+T_SIZEOF    equ T_NRSV + 8
 
 TS_READY    equ 1
 TS_BLOCKED  equ 2

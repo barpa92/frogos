@@ -14,12 +14,13 @@
 bits 64
 %include "smap.inc"
 %include "vfs.inc"
+%include "task.inc"
 
 extern putc, puts, put_dec, put_hex, getc
 extern pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap
 extern cur_kstack_top, uaccess_fixup, ticks, cur_task, timer_chan, tty_fg_pgrp
 extern do_exit, getc, kbd_avail, sleep_on, wakeup, signal_pending, signal_deliver, isr_return
-extern sys_alarm, sys_setitimer, sys_getitimer, sys_memfd_create, shm_frame, shm_convert, pmm_share
+extern sys_alarm, sys_setitimer, sys_getitimer, sys_memfd_create, shm_frame, shm_convert, pmm_share, pc_mmap
 extern sys_epoll_create, sys_epoll_create1, sys_epoll_ctl, sys_epoll_wait, sys_epoll_pwait, sys_eventfd, sys_eventfd2
 extern ux_socketpair, sys_mknod, sys_mknodat, kbd_set_layout, sys_fallocate
 extern sys_exit_thread, sys_futex, sys_set_tid_address, sys_gettid, sys_sched_yield
@@ -95,8 +96,12 @@ mmap_prot:      resq 1
 section .bss
 tty_len:        resq 1
 tty_pos:        resq 1
-global strace_on, tty_lflag
+global strace_on, tty_lflag, sys_counts, sys_errs, se_ring, se_head
 tty_lflag:      resd 1
+sys_counts:     resq NR_MAX         ; /proc/syscalls: chiamate per numero
+se_ring:        resq 256 * 8        ; /proc/syserr: le ultime 256 fallite (pid, nr, errore, 5 argomenti)
+se_head:        resq 1
+sys_errs:       resq NR_MAX         ; ...e quante fallite
 strace_on:      resb 1              ; i byte singoli in fondo: niente disallineamenti
 tty_eof:        resb 1
 
@@ -597,6 +602,8 @@ syscall_entry:
     push r9
     sti
     mov [cur_sysno], rax
+    mov rcx, [cur_task]
+    mov [rcx + 13128], rax      ; T_SYSNO
     cmp byte [strace_on], 1
     jne .call
     cmp rax, 60                 ; exit non ritorna: strace la stampa prima
@@ -618,7 +625,39 @@ syscall_entry:
     mov rcx, r10
     cmp rax, NR_MAX
     jae .nosys
+    inc qword [sys_counts + rax*8]
     call [syscall_table + rax*8]
+    cmp rax, -4095
+    jb .done
+    mov rcx, [cur_task]         ; il numero del task: cur_sysno l'ha cambiato
+    mov rcx, [rcx + 13128]      ; chi ha girato mentre questo dormiva (T_SYSNO)
+    inc qword [sys_errs + rcx*8]
+    cmp rax, -11                ; EAGAIN e ETIMEDOUT sono la normalita':
+    je .done                    ; non si registrano
+    cmp rax, -110
+    je .done
+    cmp rax, -2                 ; ENOENT: le ricerche dei file, troppe
+    je .done
+    mov rdx, [se_head]          ; registro delle ultime chiamate fallite
+    inc qword [se_head]
+    and edx, 255
+    shl edx, 6
+    add rdx, se_ring
+    mov [rdx + 8], rcx
+    mov [rdx + 16], rax
+    mov rcx, [cur_task]
+    mov rcx, [rcx + 8]          ; T_PID
+    mov [rdx], rcx
+    mov rcx, [rsp + 40]         ; argomenti salvati in ingresso
+    mov [rdx + 24], rcx
+    mov rcx, [rsp + 32]
+    mov [rdx + 32], rcx
+    mov rcx, [rsp + 24]
+    mov [rdx + 40], rcx
+    mov rcx, [rsp + 16]
+    mov [rdx + 48], rcx
+    mov rcx, [rsp + 8]
+    mov [rdx + 56], rcx
     jmp .done
 .nosys:
     mov rax, -ENOSYS
@@ -1199,18 +1238,42 @@ sys_mmap:
     call sys_munmap
     jmp .map
 .pick:
-    mov rbx, [proc_mmap_next]
-    lea rax, [rbx + r13]
-    mov rdx, MMAP_LIMIT
-    cmp rax, rdx
-    ja .nomem_pop
-    mov [proc_mmap_next], rax
+    mov rdi, r13
+    call mmap_pick
+    test rax, rax
+    jz .nomem_pop
+    mov rbx, rax
 .map:
     xor r12d, r12d              ; byte mappati
     test r14, r14
-    jz .page
+    jnz .file
+    cmp qword [mmap_prot], 0    ; riserva anonima PROT_NONE (i motori JavaScript
+    jne .page                   ; ne fanno anche di 16 GiB): nessuna PTE, le
+    mov rdi, rbx                ; crea mprotect quando servono. Si annota fra
+    lea rsi, [rbx + r13]        ; le riserve, perche' mmap non la riusi
+    call rsv_add
+    jc .page                    ; elenco pieno: PTE pigre come una volta
+    mov rax, rbx
+    jmp .out
+.file:
     test qword [mmap_flags], MAP_SHARED
-    jz .page
+    jnz .shared_file
+    cmp qword [r14 + I_EINO], 0 ; file ext2 privato: pagine condivise della
+    je .page                    ; cache (pcache.asm), niente copia
+    mov rdi, r14
+    mov rsi, rbx
+    mov rdx, r15
+    mov rcx, r13
+    call pc_mmap
+    test rax, rax
+    jz .done
+    push rax
+    mov rdi, rbx
+    mov rsi, r13
+    call sys_munmap
+    pop rax
+    jmp .out
+.shared_file:
     cmp qword [r14 + I_EINO], 0 ; MAP_SHARED di un file in RAM: le pagine
     jne .page                   ; del file stesso, non una copia
     cmp qword [r14 + I_DEV], DEV_SHM
@@ -1357,13 +1420,16 @@ apply_prot:
     mov rdi, r12
     call vmm_pte
     test rax, rax
-    jz .next
+    jz .notab
     mov rcx, [rax]
     test cl, 1
     jnz .have
+    test rcx, rcx               ; nessuna PTE: riserva PROT_NONE di mmap
+    jz .reserved
     test ecx, PTE_LAZY          ; pagina pigra: cambiano i permessi futuri
     jz .next
     mov ecx, PTE_LAZY
+.lazy_perm:
     test ebx, ebx
     jz .store
     or rcx, PTE_U
@@ -1409,6 +1475,33 @@ apply_prot:
 .next:
     add r12, PAGE_SIZE
     jmp .page
+.reserved:                      ; resa accessibile: diventa memoria pigra
+    test ebx, ebx
+    jz .next
+    mov ecx, PTE_LAZY
+    jmp .lazy_perm
+.notab:                         ; nessuna tabella: PROT_NONE salta la zona,
+    test ebx, ebx               ; altrimenti si crea la PTE (pigra)
+    jnz .mktab
+    mov eax, 1
+    shl rax, cl
+    dec rax
+    or r12, rax
+    inc r12
+    jmp .page
+.mktab:
+    mov rdi, r12
+    xor esi, esi
+    mov edx, PTE_LAZY | PTE_U   ; U serve alle tabelle intermedie; la foglia
+    call vmm_map                ; la riscrive .lazy_perm
+    test rax, rax
+    jnz .next                   ; senza memoria per le tabelle: resta com'e'
+    mov rdi, r12
+    call vmm_pte
+    test rax, rax
+    jz .next
+    mov ecx, PTE_LAZY
+    jmp .lazy_perm
 .out:
     pop r13
     pop r12
@@ -1439,6 +1532,19 @@ sys_mremap:
     mov rax, MMAP_LIMIT
     cmp r13, rax
     ja .nomem
+    xor r15d, r15d              ; la zona vecchia dev'essere tutta mappata,
+.chk:                           ; altrimenti EFAULT (musl ci misura lo stack)
+    cmp r15, r12
+    jae .checked
+    lea rdi, [rbx + r15]
+    call vmm_pte
+    test rax, rax
+    jz .fault
+    cmp qword [rax], 0
+    je .fault
+    add r15, PAGE_SIZE
+    jmp .chk
+.checked:
     cmp r13, r12
     ja .grow
     lea rdi, [rbx + r13]        ; piu' piccola: la coda torna libera
@@ -1449,26 +1555,26 @@ sys_mremap:
 .same:
     mov rax, rbx
     jmp .out
-.grow:
-    lea rax, [rbx + r12]
-    cmp rax, [proc_mmap_next]   ; e' l'ultima zona: cresce dov'e'
-    jne .move
+.grow:                          ; cresce dov'e' se dopo e' tutto libero
+    lea rdi, [rbx + r12]
+    lea rsi, [rbx + r13]
+    call range_free
+    jc .move
     lea rax, [rbx + r13]
-    mov rdx, MMAP_LIMIT
-    cmp rax, rdx
-    ja .nomem
+    cmp rax, [proc_mmap_next]
+    jbe .in_place
     mov [proc_mmap_next], rax
+.in_place:
     mov r15, rbx
     jmp .tail
 .move:
     test r14d, 1
     jz .nomem
-    mov r15, [proc_mmap_next]
-    lea rax, [r15 + r13]
-    mov rdx, MMAP_LIMIT
-    cmp rax, rdx
-    ja .nomem
-    mov [proc_mmap_next], rax
+    mov rdi, r13
+    call mmap_pick
+    test rax, rax
+    jz .nomem
+    mov r15, rax
     xor r14d, r14d
 .pg:
     cmp r14, r12
@@ -1521,6 +1627,9 @@ sys_mremap:
     jmp .out
 .nomem:
     mov rax, -ENOMEM
+    jmp .out
+.fault:
+    mov rax, -EFAULT
     jmp .out
 .inval_pop:
     mov rax, -EINVAL
@@ -1626,6 +1735,184 @@ sys_clock_getres:
     ret
 
 ; munmap(addr, len)
+; ----------------------------------------------------------------------------
+;  Scelta degli indirizzi di mmap: next-fit su [MMAP_BASE, MMAP_LIMIT). Una
+;  zona e' libera se non ha PTE e non tocca una riserva PROT_NONE (che PTE non
+;  ne ha). Cosi' lo spazio liberato da munmap si riusa: Firefox ne consuma
+;  anche 1 TB in pochi minuti, e col solo puntatore che cresce finiva.
+MMAP_BASE_S equ 0x00007F0000000000
+
+; range_free: rdi = inizio, rsi = fine -> CF=0 libera; CF=1 occupata e
+; rax = un indirizzo dopo l'ostacolo da cui riprovare
+range_free:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rsi
+    mov rax, MMAP_LIMIT
+    cmp r12, rax
+    ja .end
+    mov rcx, [cur_task]
+    mov rcx, [rcx + T_LEADER]
+    mov rdx, [rcx + T_NRSV]
+    lea r8, [rcx + T_RSV]
+.r:
+    test rdx, rdx
+    jz .ptes
+    cmp rbx, [r8 + 8]
+    jae .rn
+    cmp [r8], r12
+    jae .rn
+    mov rax, [r8 + 8]           ; dentro una riserva: si riprova dopo
+    jmp .busy
+.rn:
+    add r8, 16
+    dec rdx
+    jmp .r
+.ptes:
+    mov rdi, rbx
+.p:
+    cmp rdi, r12
+    jae .free
+    push rdi
+    call vmm_pte
+    pop rdi
+    test rax, rax
+    jz .skip
+    cmp qword [rax], 0
+    jne .used
+    add rdi, PAGE_SIZE
+    jmp .p
+.skip:                          ; nessuna tabella per 1 << cl byte
+    mov eax, 1
+    shl rax, cl
+    dec rax
+    or rdi, rax
+    inc rdi
+    jmp .p
+.used:
+    lea rax, [rdi + PAGE_SIZE]
+    jmp .busy
+.end:
+    mov rax, MMAP_LIMIT
+.busy:
+    stc
+    jmp .out
+.free:
+    clc
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; mmap_pick: rdi = byte (pagine intere) -> rax = indirizzo libero o 0.
+; Da proc_mmap_next in su; finito lo spazio, un giro dal fondo.
+mmap_pick:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov rbx, [proc_mmap_next]
+    xor r13d, r13d
+.try:
+    lea rsi, [rbx + r12]
+    mov rax, MMAP_LIMIT
+    cmp rsi, rax
+    ja .wrap
+    mov rdi, rbx
+    call range_free
+    jnc .found
+    mov rbx, rax
+    jmp .try
+.wrap:
+    test r13, r13
+    jnz .fail
+    inc r13
+    mov rbx, MMAP_BASE_S
+    jmp .try
+.found:
+    lea rax, [rbx + r12]
+    mov [proc_mmap_next], rax
+    mov rax, rbx
+    jmp .out
+.fail:
+    xor eax, eax
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; rsv_add: rdi = inizio, rsi = fine -> annotata fra le riserve; CF=1 se l'elenco e' pieno
+rsv_add:
+    mov rcx, [cur_task]
+    mov rcx, [rcx + T_LEADER]
+    mov rax, [rcx + T_NRSV]
+    cmp rax, RSV_N
+    jae .full
+    shl rax, 4
+    mov [rcx + T_RSV + rax], rdi
+    mov [rcx + T_RSV + rax + 8], rsi
+    inc qword [rcx + T_NRSV]
+    clc
+    ret
+.full:
+    stc
+    ret
+
+; rsv_cut: rdi = inizio, rsi = fine -> le riserve perdono questa parte
+; (accorciate, tolte o spezzate in due)
+rsv_cut:
+    push rbx
+    mov rcx, [cur_task]
+    mov rcx, [rcx + T_LEADER]
+    xor edx, edx                ; indice
+.l:
+    cmp rdx, [rcx + T_NRSV]
+    jae .out
+    mov rax, rdx
+    shl rax, 4
+    lea r8, [rcx + T_RSV + rax]
+    cmp rdi, [r8 + 8]           ; nessuna sovrapposizione
+    jae .next
+    cmp [r8], rsi
+    jae .next
+    mov r9, [r8]
+    mov r10, [r8 + 8]
+    cmp r9, rdi
+    jb .left
+    cmp r10, rsi
+    ja .right_only
+    ; tutta dentro: al suo posto l'ultima
+    dec qword [rcx + T_NRSV]
+    mov rax, [rcx + T_NRSV]
+    shl rax, 4
+    mov rbx, [rcx + T_RSV + rax]
+    mov [r8], rbx
+    mov rbx, [rcx + T_RSV + rax + 8]
+    mov [r8 + 8], rbx
+    jmp .l                      ; stesso indice: c'e' una voce nuova
+.right_only:                    ; resta la parte dopo
+    mov [r8], rsi
+    jmp .next
+.left:
+    mov [r8 + 8], rdi           ; resta la parte prima...
+    cmp r10, rsi
+    jbe .next
+    mov rax, [rcx + T_NRSV]     ; ...e anche quella dopo: una voce in piu'
+    cmp rax, RSV_N
+    jae .next                   ; elenco pieno: la coda si perde
+    shl rax, 4
+    mov [rcx + T_RSV + rax], rsi
+    mov [rcx + T_RSV + rax + 8], r10
+    inc qword [rcx + T_NRSV]
+.next:
+    inc rdx
+    jmp .l
+.out:
+    pop rbx
+    ret
+
 sys_munmap:
     test rdi, PAGE_SIZE - 1
     jnz .inval
@@ -1638,9 +1925,18 @@ sys_munmap:
     call user_range
     jc .inval_pop
     add r12, rbx                ; fine
+    mov rdi, rbx
+    mov rsi, r12
+    call rsv_cut
 .page:
     cmp rbx, r12
     jae .ok
+    mov rdi, rbx
+    call vmm_pte
+    test rax, rax
+    jz .skip
+    cmp qword [rax], 0
+    je .next
     mov rdi, rbx
     call vmm_unmap
     test rax, rax
@@ -1649,6 +1945,13 @@ sys_munmap:
     call pmm_free
 .next:
     add rbx, PAGE_SIZE
+    jmp .page
+.skip:                          ; nessuna tabella per 1 << cl byte: si salta
+    mov eax, 1
+    shl rax, cl
+    dec rax
+    or rbx, rax
+    inc rbx
     jmp .page
 .ok:
     xor eax, eax

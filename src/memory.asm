@@ -12,7 +12,7 @@
 bits 64
 
 extern mb_info_ptr, _kernel_end
-extern putc, puts, put_dec, put_dec_w, put_hex, nx_mask
+extern putc, puts, put_dec, put_dec_w, put_hex, nx_mask, pc_shrink
 extern _text_start, _rodata_start, _data_start
 
 HHDM        equ 0xFFFF800000000000
@@ -32,6 +32,9 @@ PTE_PS      equ 0x80
 HDR         equ 16                      ; header di un blocco dell'heap
 MAGIC_FREE  equ 0x4545524647_4F5246     ; "FROGFREE"
 MAGIC_USED  equ 0x4445535547_4F5246     ; "FROGUSED"
+MAGIC_CACHED equ 0x4843414347_4F5246    ; "FROGCACH": libero, in una lista per misura
+KC_MAX      equ 16400                   ; blocchi (header compreso) tenuti nelle liste
+KC_LIMIT    equ 32 << 20                ; byte al massimo nelle liste
 
 ; ----------------------------------------------------------------------------
 section .bss
@@ -58,6 +61,9 @@ heap_brk:           resq 1              ; fine dell'ultimo blocco
 heap_mapped:        resq 1              ; fine della zona già mappata
 heap_in_use:        resq 1              ; byte in blocchi allocati (header compresi)
 mt_ptrs:            resq 1              ; usato da memtest
+kc_lists:           resq KC_MAX / 16 + 1  ; blocchi liberi per misura esatta (misura / 16)
+kc_bytes:           resq 1
+pmm_reclaim:        resb 1              ; pmm_alloc sta gia' chiedendo frame alla cache
 
 section .rodata
 msg_no_mmap:    db "Frog: il bootloader non ha fornito la mappa della memoria.", 10, 0
@@ -302,8 +308,21 @@ pmm_alloc:
     dec qword [pmm_free_frames]
     shl rax, 12
     ret
-.none:
-    mov [pmm_hint], rcx
+.none:                          ; finiti: la cache dei file mappati restituisce
+    mov [pmm_hint], rcx         ; i frame che nessuno usa, e si riprova una volta
+    cmp byte [pmm_reclaim], 0
+    jne .fail
+    mov byte [pmm_reclaim], 1
+    call pc_shrink
+    mov byte [pmm_reclaim], 0
+    cmp qword [pmm_free_frames], 0
+    je .fail
+    mov qword [pmm_hint], 0
+    mov byte [pmm_reclaim], 1   ; il secondo giro non richiama pc_shrink
+    call pmm_alloc
+    mov byte [pmm_reclaim], 0
+    ret
+.fail:
     xor eax, eax
     ret
 
@@ -368,7 +387,8 @@ pmm_share:
     ret
 
 ; vmm_pte: rdi = virtuale -> rax = puntatore (virtuale) alla PTE da 4 KiB
-; nelle tabelle correnti, 0 se le tabelle non ci sono
+; nelle tabelle correnti, 0 se le tabelle non ci sono: allora ecx = 21, 30 o
+; 39, e tutta la zona allineata di 1 << ecx byte attorno a rdi e' senza tabelle
 vmm_pte:
     mov rdx, cr3
     and rdx, ~0xFFF
@@ -809,9 +829,32 @@ heap_init:
 ; kmalloc: rdi = byte richiesti -> rax = puntatore (allineato a 16) o 0
 ; (kmalloc e kfree si possono chiamare anche da un interrupt - lo fa la rete -
 ; percio' lavorano a interrupt disabilitati)
+; kmalloc: rdi = byte -> rax = puntatore o 0. Prima le liste per misura
+; esatta (O(1)), poi la scansione dell'heap.
 kmalloc:
     pushfq
     cli
+    test rdi, rdi
+    jz .raw
+    lea rax, [rdi + HDR + 15]
+    and rax, -16
+    cmp rax, KC_MAX
+    ja .raw
+    shr rax, 4
+    mov rsi, [kc_lists + rax*8]
+    test rsi, rsi
+    jz .raw
+    mov rdx, [rsi + HDR]        ; il prossimo della lista sta nel contenuto
+    mov [kc_lists + rax*8], rdx
+    mov rax, MAGIC_USED
+    mov [rsi + 8], rax
+    mov rax, [rsi]
+    add [heap_in_use], rax
+    sub [kc_bytes], rax
+    lea rax, [rsi + HDR]
+    popfq
+    ret
+.raw:
     call kmalloc_raw
     popfq
     ret
@@ -830,6 +873,9 @@ kmalloc_raw:
     jae .grow
     mov rax, [rsi + 8]
     mov r9, MAGIC_USED
+    cmp rax, r9
+    je .next
+    mov r9, MAGIC_CACHED        ; in una lista per misura: occupato per l'heap
     cmp rax, r9
     je .next
     mov r9, MAGIC_FREE
@@ -932,6 +978,35 @@ kmalloc_raw:
 kfree:
     pushfq
     cli
+    test rdi, rdi
+    jz .raw
+    lea rsi, [rdi - HDR]        ; un blocco valido e piccolo va nella lista
+    mov rax, HEAP_BASE          ; della sua misura (i controlli veri e i
+    cmp rsi, rax                ; messaggi d'errore restano in kfree_raw)
+    jb .raw
+    cmp rsi, [heap_brk]
+    jae .raw
+    mov rax, MAGIC_USED
+    cmp [rsi + 8], rax
+    jne .raw
+    mov rax, [rsi]
+    cmp rax, KC_MAX
+    ja .raw
+    mov rdx, [kc_bytes]
+    add rdx, rax
+    cmp rdx, KC_LIMIT
+    ja .raw
+    mov [kc_bytes], rdx
+    sub [heap_in_use], rax
+    mov rdx, MAGIC_CACHED
+    mov [rsi + 8], rdx
+    shr rax, 4
+    mov rdx, [kc_lists + rax*8]
+    mov [rsi + HDR], rdx
+    mov [kc_lists + rax*8], rsi
+    popfq
+    ret
+.raw:
     call kfree_raw
     popfq
     ret
@@ -979,7 +1054,11 @@ heap_trim:
     jae .found
     mov rax, [rsi]
     cmp [rsi + 8], r9
+    je .used
+    mov r10, MAGIC_CACHED
+    cmp [rsi + 8], r10
     jne .skip
+.used:
     lea rbx, [rsi + rax]
 .skip:
     add rsi, rax

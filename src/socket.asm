@@ -134,6 +134,7 @@ sock_free:
 
 ; sock_wake: rdi = socket -> sveglia chi dorme su di lui e chi fa poll
 sock_wake:
+    inc qword [rdi + S_GEN]     ; nuova attivita' (EPOLLET la segnala di nuovo)
     call wakeup
     mov rdi, poll_chan
     jmp wakeup

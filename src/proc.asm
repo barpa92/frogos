@@ -15,7 +15,7 @@ global emit_str, emit_dec
 extern nic_present, nic_rx_bytes, nic_rx_packets, nic_tx_bytes, nic_tx_packets, nic_tx_drops
 extern kmalloc, kfree, inode_new, inode_put, dir_add, dir_remove, mknode_path
 extern namei, root_inode, task_list, ticks, proc_pid
-extern pmm_usable_frames, pmm_free_frames
+extern pmm_usable_frames, pmm_free_frames, sys_counts, sys_errs, se_ring, se_head, shm_pages, pc_live, pc_whois
 
 ; tipi di file di /proc (I_RDEV degli inode con I_DEV = DEV_PROC)
 PK_STAT     equ 1
@@ -34,7 +34,11 @@ PK_KBD      equ 13
 PK_KEYMAP   equ 14
 PK_FONT     equ 15
 PK_EXE      equ 16              ; link /proc/<pid>/exe
-GEN_SIZE    equ 4096
+PK_SYSCALLS equ 17              ; chiamate di sistema: numero, chiamate, fallite
+PK_TASKS    equ 18              ; tutti i task, thread compresi
+PK_SYSERR   equ 19              ; le ultime chiamate di sistema fallite
+PK_USTACK   equ 20              ; indirizzi di ritorno sullo stack dei thread principali (diagnosi)
+GEN_SIZE    equ 16384
 
 section .bss
 global cpu_user, cpu_sys, cpu_idle
@@ -52,10 +56,14 @@ s_cmdline:  db "cmdline", 0
 s_exe:      db "exe", 0
 align 8
 globals:    dq g1, PK_MEMINFO, g2, PK_CPUSTAT, g3, PK_UPTIME, g4, PK_LOADAVG
-            dq g5, PK_VERSION, g6, PK_MOUNTS, g7, PK_NETDEV, g8, PK_CPUINFO, g9, PK_GUI, g10, PK_KBD, g11, PK_KEYMAP, g12, PK_FONT, 0
+            dq g5, PK_VERSION, g6, PK_MOUNTS, g7, PK_NETDEV, g8, PK_CPUINFO, g9, PK_GUI, g10, PK_KBD, g11, PK_KEYMAP, g12, PK_FONT, g13, PK_SYSCALLS, g14, PK_TASKS, g15, PK_SYSERR, g16, PK_USTACK, 0
 g10: db "proc/kbd", 0
 g11: db "proc/keymap", 0
 g12: db "proc/font", 0
+g13: db "proc/syscalls", 0
+g14: db "proc/tasks", 0
+g15: db "proc/syserr", 0
+g16: db "proc/ustack", 0
 g9: db "proc/gui", 0
 g7: db "proc/net/dev", 0
 g8: db "proc/cpuinfo", 0
@@ -86,7 +94,10 @@ t_memfree:  db " kB", 10, "MemFree:        ", 0
 t_memavail: db " kB", 10, "MemAvailable:   ", 0
 t_memrest:  db " kB", 10, "Buffers:               0 kB", 10, "Cached:                0 kB", 10
             db "SwapCached:            0 kB", 10, "SwapTotal:             0 kB", 10
-            db "SwapFree:              0 kB", 10, "Shmem:                 0 kB", 10, 0
+            db "SwapFree:              0 kB", 10, 0
+t_shmem:    db "Shmem:          ", 0
+t_cached:   db "MapCache:       ", 0
+t_kb:       db " kB", 10, 0
 t_cpu:      db "cpu  ", 0
 t_cpu0:     db "cpu0 ", 0
 t_btime:    db "btime 0", 10, "processes ", 0
@@ -155,6 +166,75 @@ emit_dec:                       ; rax = numero
 emit_sp:
     mov al, ' '
     stosb
+    ret
+
+; ut_pte: r9 = PML4 (fisico) di un processo, rsi = indirizzo utente -> rax =
+; la sua PTE presente (CF=0) o CF=1. Usa rcx, rdx, rax.
+ut_pte:
+    mov rax, 0x00007FFFFFFFFFFF ; solo la meta' utente
+    cmp rsi, rax
+    ja .no
+    mov rdx, r9
+    mov ecx, 39
+.l:
+    mov rax, rsi
+    shr rax, cl
+    and eax, 511
+    shl rax, 3
+    add rax, rdx
+    mov rdx, HHDM
+    mov rax, [rax + rdx]
+    test al, 1
+    jz .no
+    cmp ecx, 12
+    je .yes
+    test al, 0x80               ; pagina grande: non e' dell'utente
+    jnz .no
+    mov rdx, 0x000FFFFFFFFFF000
+    and rdx, rax
+    sub ecx, 9
+    jmp .l
+.yes:
+    clc
+    ret
+.no:
+    stc
+    ret
+
+; ut_read: r9 = PML4 (fisico), rsi = indirizzo utente (allineato a 8) ->
+; rax = la parola (CF=0) o CF=1
+ut_read:
+    call ut_pte
+    jc .no
+    mov rdx, 0x000FFFFFFFFFF000
+    and rax, rdx
+    mov rdx, rsi
+    and edx, 0xFFF
+    add rax, rdx
+    mov rdx, HHDM
+    mov rax, [rax + rdx]
+    clc
+.no:
+    ret
+
+emit_hex:                       ; rax = numero -> esadecimale, senza zeri in testa
+    mov rdx, rax
+    mov ecx, 64
+.skip:
+    sub ecx, 4
+    jz .dig
+    mov rax, rdx
+    shr rax, cl
+    test al, 0xF
+    jz .skip
+.dig:
+    mov rax, rdx
+    shr rax, cl
+    and eax, 0xF
+    mov al, [hexdig + rax]
+    stosb
+    sub ecx, 4
+    jns .dig
     ret
 
 ; emit_hundredths: rax = tick (centesimi di secondo) -> "S.CC"
@@ -430,7 +510,7 @@ count_pages:
     inc r8
 .n1:
     inc r13d
-    cmp r13d, 512
+    cmp r13d, 440                ; NR_MAX
     jne .l1
 .n2:
     inc r12d
@@ -492,6 +572,14 @@ proc_generate:
     je .keymap
     cmp eax, PK_FONT
     je .font
+    cmp eax, PK_SYSCALLS
+    je .syscalls
+    cmp eax, PK_TASKS
+    je .tasks
+    cmp eax, PK_SYSERR
+    je .syserr
+    cmp eax, PK_USTACK
+    je .ustack
     test r12, r12               ; processo gia' raccolto: file vuoto
     jz .done
     cmp eax, PK_STAT
@@ -502,6 +590,217 @@ proc_generate:
     je .cmdline
     jmp .done
 
+.syscalls:                      ; "nr chiamate fallite", solo quelle usate
+    xor r13d, r13d
+.sc:
+    cmp r13d, 440                ; NR_MAX
+    jae .done
+    mov rax, [rbx + F_DATA]
+    add rax, GEN_SIZE - 64
+    cmp rdi, rax
+    jae .done
+    mov rax, [sys_counts + r13*8]
+    test rax, rax
+    jz .scn
+    mov rax, r13
+    call emit_dec
+    call emit_sp
+    mov rax, [sys_counts + r13*8]
+    call emit_dec
+    call emit_sp
+    mov rax, [sys_errs + r13*8]
+    call emit_dec
+    mov al, 10
+    stosb
+.scn:
+    inc r13d
+    jmp .sc
+.ustack:                        ; per ogni capogruppo bloccato: "tid inode offset" dei
+    pushfq                      ; valori del suo stack utente che puntano a codice
+    cli                         ; di un file mappato (indirizzi di ritorno)
+    mov r13, [task_list]
+.us_t:
+    test r13, r13
+    jz .us_end
+    cmp [r13 + T_LEADER], r13
+    jne .us_next
+    cmp dword [r13 + T_STATE], TS_BLOCKED
+    jne .us_next
+    mov rax, [r13 + T_KTOP]
+    test rax, rax
+    jz .us_next
+    mov r8, [rax - 8]           ; rsp utente all'ingresso della syscall
+    mov r9, [r13 + T_CR3]
+    test r9, r9
+    jz .us_next
+    mov ecx, 1024               ; parole dello stack da guardare
+.us_w:
+    push rcx
+    push r8
+    push r9
+    mov rax, [rbx + F_DATA]
+    add rax, GEN_SIZE - 100
+    cmp rdi, rax
+    jae .us_skip
+    mov rsi, r8                 ; la parola in [r8]
+    call ut_read
+    jc .us_skip
+    mov rsi, rax                ; punta a una pagina presente ed eseguibile?
+    mov r9, [rsp]
+    call ut_pte
+    jc .us_skip
+    bt rax, 63                  ; NX
+    jc .us_skip
+    mov r10, rsi                ; il valore
+    push rdi
+    mov rdi, rax
+    mov rax, 0x000FFFFFFFFFF000
+    and rdi, rax
+    call pc_whois
+    pop rdi
+    test rax, rax
+    jz .us_skip
+    push rdx
+    push rax
+    push r10
+    mov rax, [r13 + T_PID]
+    call emit_dec
+    call emit_sp
+    mov rax, [rsp + 8]
+    mov eax, [rax + I_EINO]
+    call emit_dec
+    call emit_sp
+    pop r10
+    pop rax
+    pop rdx
+    shl rdx, 12
+    and r10d, 0xFFF
+    lea rax, [rdx + r10]
+    call emit_hex
+    mov al, 10
+    stosb
+.us_skip:
+    pop r9
+    pop r8
+    pop rcx
+    add r8, 8
+    dec ecx
+    jnz .us_w
+.us_next:
+    mov r13, [r13 + T_NEXT]
+    jmp .us_t
+.us_end:
+    popfq
+    jmp .done
+.syserr:                        ; "pid nr -errno a1 a2 a3 a4 a5", dalla piu' vecchia
+    pushfq
+    cli
+    mov r13, [se_head]
+    sub r13, 256
+    jns .se
+    xor r13d, r13d
+.se:
+    cmp r13, [se_head]
+    jae .seend
+    mov rdx, r13
+    and edx, 255
+    shl edx, 6
+    lea rsi, [se_ring + rdx]
+    push rsi
+    mov rax, [rsi]
+    call emit_dec
+    call emit_sp
+    mov rsi, [rsp]
+    mov rax, [rsi + 8]
+    call emit_dec
+    call emit_sp
+    mov rsi, [rsp]
+    mov rax, [rsi + 16]
+    neg rax
+    call emit_dec
+    call emit_sp
+    mov rsi, [rsp]
+    mov rax, [rsi + 24]
+    call emit_hex
+    call emit_sp
+    mov rsi, [rsp]
+    mov rax, [rsi + 32]
+    call emit_hex
+    call emit_sp
+    mov rsi, [rsp]
+    mov rax, [rsi + 40]
+    call emit_hex
+    call emit_sp
+    mov rsi, [rsp]
+    mov rax, [rsi + 48]
+    call emit_hex
+    call emit_sp
+    mov rsi, [rsp]
+    mov rax, [rsi + 56]
+    call emit_hex
+    pop rsi
+    mov al, 10
+    stosb
+    inc r13
+    jmp .se
+.seend:
+    popfq
+    jmp .done
+.tasks:                         ; "pid tgid stato canale nome", come la lista dello scheduler
+    pushfq
+    cli
+    mov r13, [task_list]
+.tk:
+    test r13, r13
+    jz .tkend
+    mov rax, [rbx + F_DATA]
+    add rax, GEN_SIZE - 80
+    cmp rdi, rax
+    jae .tkend
+    mov rax, [r13 + T_PID]
+    call emit_dec
+    call emit_sp
+    mov rax, [r13 + T_TGID]
+    call emit_dec
+    call emit_sp
+    mov eax, [r13 + T_STATE]
+    call emit_dec
+    call emit_sp
+    mov rax, [r13 + T_WCHAN]
+    call emit_hex
+    call emit_sp
+    mov rax, [r13 + T_SYSNO]    ; syscall in corso e i suoi primi argomenti
+    call emit_dec
+    mov rcx, [r13 + T_KTOP]
+    test rcx, rcx
+    jz .tkname
+    mov al, '('
+    stosb
+    mov rax, [rcx - 32]         ; rdi (cornice di syscall_entry)
+    call emit_hex
+    mov al, ','
+    stosb
+    mov rcx, [r13 + T_KTOP]
+    mov rax, [rcx - 40]         ; rsi
+    call emit_hex
+    mov al, ','
+    stosb
+    mov rcx, [r13 + T_KTOP]
+    mov rax, [rcx - 48]         ; rdx
+    call emit_hex
+    mov al, ')'
+    stosb
+.tkname:
+    call emit_sp
+    lea rsi, [r13 + T_NAME]
+    call emit_str
+    mov al, 10
+    stosb
+    mov r13, [r13 + T_NEXT]
+    jmp .tk
+.tkend:
+    popfq
+    jmp .done
 .version:
     mov rsi, t_version
     call emit_str
@@ -583,6 +882,20 @@ proc_generate:
     shl rax, 2
     call emit_dec
     mov rsi, t_memrest
+    call emit_str
+    mov rsi, t_shmem            ; memoria condivisa (memfd, /dev/shm)
+    call emit_str
+    mov rax, [shm_pages]
+    shl rax, 2
+    call emit_dec
+    mov rsi, t_kb
+    call emit_str
+    mov rsi, t_cached           ; pagine dei file mappati (pcache.asm)
+    call emit_str
+    mov rax, [pc_live]
+    shl rax, 2
+    call emit_dec
+    mov rsi, t_kb
     call emit_str
     jmp .done
 .uptime:
@@ -781,3 +1094,4 @@ count_tasks:
 
 section .rodata
 t_nice: db " 0 ", 0
+hexdig: db "0123456789abcdef"

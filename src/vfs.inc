@@ -21,12 +21,14 @@ I_EFLAGS    equ 108         ; ext2: dword, EF_*
 I_HNEXT     equ 112         ; ext2: catena della tabella degli inode caricati
 I_EBLOCKS   equ 120         ; ext2: settori da 512 byte occupati (i_blocks)
 I_EMNT      equ 128         ; ext2: il mount a cui appartiene (0 = solo in RAM)
+I_GEN       equ 136         ; attivita' (eventfd...): epoll EPOLLET la confronta
 I_UID       equ 144         ; dword: proprietario
 I_GID       equ 148         ; dword: gruppo
 I_SIZEOF    equ 152
 
 EF_LOADED   equ 1           ; cartella ext2 gia' letta dal disco
 EF_MNTROOT  equ 2           ; radice di un mount (copre la cartella di sotto)
+EF_PCACHE   equ 4           ; file con pagine nella cache delle mappature (pcache.asm)
 
 ; --- intestazione di un mount ext2 (poi la copia delle sue variabili) --------
 M_RO        equ 0

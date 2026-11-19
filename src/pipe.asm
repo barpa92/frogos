@@ -22,7 +22,8 @@ P_READERS   equ 16
 P_WRITERS   equ 24
 P_BUF       equ 32
 PIPE_SIZE   equ 4096
-P_SIZEOF    equ P_BUF + PIPE_SIZE
+P_GEN       equ P_BUF + PIPE_SIZE   ; attivita': epoll EPOLLET la confronta
+P_SIZEOF    equ P_GEN + 8
 
 EAGAIN      equ 11
 EINTR       equ 4
@@ -143,6 +144,7 @@ pipe_release:
 .writer:
     dec qword [rax + P_WRITERS]
 .wake:
+    inc qword [rax + P_GEN]
     mov rdi, rax
     call wakeup
     mov rdi, poll_chan
@@ -220,6 +222,7 @@ pipe_read:
     and rax, PIPE_SIZE - 1
     mov [r14 + P_HEAD], rax
     sub [r14 + P_COUNT], r13
+    inc qword [r14 + P_GEN]
     mov rdi, r14
     call wakeup                 ; c'e' spazio per gli scrittori
     mov rdi, poll_chan
@@ -310,6 +313,7 @@ pipe_write:
 .advance:
     add [r14 + P_COUNT], rcx
     add r15, rcx
+    inc qword [r14 + P_GEN]
     mov rdi, r14
     call wakeup                 ; dati per i lettori
     mov rdi, poll_chan
@@ -398,6 +402,29 @@ file_poll:
     mov edx, POLLOUT
 .r3:
     mov eax, edx
+    ret
+
+; file_gen: rdi = file -> rax = contatore di attivita' del suo oggetto (cresce
+; a ogni dato, scrittura o chiusura): per EPOLLET, che come Linux segnala ogni
+; nuova attivita' anche se il file era gia' pronto
+global file_gen
+file_gen:
+    mov rax, [rdi + F_INODE]
+    mov ecx, [rax + I_MODE]
+    and ecx, S_IFMT
+    cmp ecx, S_IFIFO
+    je .pipe
+    cmp ecx, 0xC000             ; S_IFSOCK
+    je .sock
+    mov rax, [rax + I_GEN]
+    ret
+.pipe:
+    mov rax, [rax + I_DATA]
+    mov rax, [rax + P_GEN]
+    ret
+.sock:
+    mov rax, [rax + I_DATA]
+    mov rax, [rax + 216]        ; S_GEN
     ret
 
 ; ppoll(fds, nfds, timespec, sigmask, size)

@@ -13,7 +13,8 @@ bits 64
 %include "smap.inc"
 %include "task.inc"
 
-extern putc, puts, put_dec, put_dec_w, put_hex
+extern putc, puts, put_dec, put_dec_w, put_hex, signal_deliver
+extern flt_sig, flt_code, flt_addr, flt_err, flt_trap, pc_whois
 extern inode_data, inode_data_done, inode_put, inode_perm
 extern pmm_alloc_zero, pmm_free, vmm_map, vmm_lookup
 extern initrd_phys, initrd_size, kernel_cr3, tty_reset
@@ -35,7 +36,9 @@ USER_LOAD_MAX equ 0x00007F0000000000    ; sopra: mmap e stack
 MMAP_BASE   equ 0x00007F0000000000
 DYN_BASE    equ 0x0000555555554000      ; static-pie: stessa base di Linux
 STACK_TOP   equ 0x00007FFFFFFFF000
-STACK_SIZE  equ 128 * 1024
+STACK_SIZE  equ 128 * 1024           ; in cima, mappati subito (argv, ambiente)
+STACK_MAX   equ 8 * 1024 * 1024       ; tutto lo stack, come RLIMIT_STACK: il resto e' pigro
+PTE_LAZY_P  equ 1 << 10
 MAX_ARGS    equ 256
 STRINGS_MAX equ 65536
 
@@ -414,7 +417,21 @@ load_image:
 .no_interp:
 
     ; --- stack ---------------------------------------------------------------
-    mov r12, STACK_TOP - STACK_SIZE
+    ; 8 MiB come Linux (musl misura lo stack del thread principale e i motori
+    ; JavaScript ci regolano la ricorsione): la parte bassa e' memoria pigra
+    mov r12, STACK_TOP - STACK_MAX
+.lazy:
+    mov rdi, r12
+    xor esi, esi
+    mov rdx, [nx_mask]
+    or rdx, PTE_LAZY_P | PTE_W | PTE_U
+    call vmm_map
+    test rax, rax
+    jnz .nomem
+    add r12, PAGE_SIZE
+    mov rax, STACK_TOP - STACK_SIZE
+    cmp r12, rax
+    jb .lazy
 .stk:
     call pmm_alloc_zero
     test rax, rax
@@ -1270,6 +1287,9 @@ sys_execve:
     mov [proc_brk_mapped], rax
     mov rax, MMAP_BASE
     mov [proc_mmap_next], rax
+    mov rax, [cur_task]                 ; le riserve di mmap erano dell'immagine vecchia
+    mov rax, [rax + T_LEADER]
+    mov qword [rax + T_NRSV], 0
     xor ebx, ebx                        ; chiude i file con FD_CLOEXEC
 .cloexec:
     cmp byte [fd_cloexec + rbx], 0
@@ -1518,6 +1538,83 @@ free_table:
 ; Messaggio stile shell Unix, poi il processo muore con il segnale.
 F_VEC equ 120
 F_RIP equ 136
+F_ERR equ 128
+
+section .rodata
+segv_msg:   db "frog: segfault pid ", 0
+segv_at:    db " at ", 0
+segv_ip:    db " ip ", 0
+segv_err:   db " error ", 0
+segv_pte:   db " pte ", 0
+segv_nl:    db 10, 0
+segv_ino:   db " file inode ", 0
+segv_off:   db " offset ", 0
+section .text
+section .text
+; segv_log: rbx = cornice di un'eccezione dal ring 3 -> se e' un page fault,
+; una riga come il dmesg di Linux: pid, indirizzo, RIP, errore, PTE e, se il
+; codice viene da un file mappato, il suo inode e l'offset
+segv_log:
+    cmp qword [rbx + F_VEC], 14 ; come il dmesg di Linux: dove e perche'
+    jne .out
+    mov rsi, segv_msg
+    call puts
+    mov rax, [cur_task]
+    mov rax, [rax + T_PID]
+    mov rdi, rax
+    call put_hex
+    mov rsi, segv_at
+    call puts
+    mov rdi, cr2
+    call put_hex
+    mov rsi, segv_ip
+    call puts
+    mov rdi, [rbx + F_RIP]
+    call put_hex
+    mov rsi, segv_err
+    call puts
+    mov rdi, [rbx + F_ERR]
+    call put_hex
+    mov rsi, segv_pte
+    call puts
+    mov rdi, cr2
+    call vmm_pte
+    xor edi, edi
+    test rax, rax
+    jz .np
+    mov rdi, [rax]
+.np:
+    call put_hex
+    mov rdi, [rbx + F_RIP]      ; il codice del RIP sta in un file mappato?
+    call vmm_pte
+    test rax, rax
+    jz .nf
+    mov rdi, [rax]
+    mov rax, 0x000FFFFFFFFFF000
+    and rdi, rax
+    call pc_whois
+    test rax, rax
+    jz .nf
+    push rdx
+    push rax
+    mov rsi, segv_ino
+    call puts
+    pop rax
+    mov edi, [rax + I_EINO]
+    call put_dec
+    mov rsi, segv_off
+    call puts
+    pop rdi
+    shl rdi, 12
+    mov rax, [rbx + F_RIP]
+    and eax, 0xFFF
+    add rdi, rax
+    call put_hex
+.nf:
+    mov rsi, segv_nl
+    call puts
+.out:
+    ret
 
 proc_fault:
     sti
@@ -1540,9 +1637,50 @@ proc_fault:
     mov r12, sig_trap
     mov r13d, 5                         ; SIGTRAP
 .f3:
+    ; un gestore installato e il segnale non bloccato: lo si consegna (i
+    ; motori JavaScript li usano per WebAssembly e per il JIT). Altrimenti
+    ; il processo finisce.
+    mov rax, [cur_task]
+    lea ecx, [r13d - 1]
+    bt [rax + T_SIGMASK], rcx
+    jc .kill
+    mov rdx, [rax + T_LEADER]
+    mov rcx, r13
+    shl rcx, 5
+    cmp qword [rdx + T_SIGACT + rcx], 1 ; SIG_DFL (0) o SIG_IGN (1): muore
+    jbe .kill
+    push rax                            ; la riga di diagnosi, anche se
+    call segv_log                       ; il fault va a un gestore
+    pop rax
+    mov [flt_sig], r13
+    mov rcx, [rbx + F_VEC]
+    mov [flt_trap], rcx
+    mov rcx, [rbx + F_ERR]
+    mov [flt_err], rcx
+    mov rdx, [rbx + F_RIP]
+    mov qword [flt_code], 1             ; SEGV_MAPERR / ILL_ILLOPC / FPE_INTDIV...
+    cmp qword [rbx + F_VEC], 14
+    jne .addr
+    mov rdx, cr2
+    test cl, 1                          ; pagina presente: permessi
+    jz .addr
+    mov qword [flt_code], 2             ; SEGV_ACCERR
+.addr:
+    mov [flt_addr], rdx
+    lea ecx, [r13d - 1]
+    bts [rax + T_SIGPEND], rcx
+    mov rdi, rbx
+    call signal_deliver
+    ret                                 ; si torna al programma, nel gestore
+.kill:
+    call segv_log
+.nolog:
     mov rax, [cur_task]         ; il messaggio lo scrive il kernel solo per i
-    mov rax, [rax + T_PARENT]   ; programmi lanciati dalla sua shell; sotto
-    cmp qword [rax + T_PID], 0  ; una shell vera lo fa lei, come su Linux
+    mov rax, [rax + T_LEADER]   ; programmi lanciati dalla sua shell; sotto
+    mov rax, [rax + T_PARENT]   ; una shell vera lo fa lei, come su Linux
+    test rax, rax
+    jz .end_msg
+    cmp qword [rax + T_PID], 0
     jne .end_msg
     mov rsi, [cur_task]
     add rsi, T_NAME

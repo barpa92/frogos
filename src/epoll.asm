@@ -9,7 +9,7 @@
 bits 64
 %include "vfs.inc"
 
-extern kmalloc, inode_new, file_new, file_put, fd_alloc, fd_get, fd_cloexec, file_poll
+extern kmalloc, inode_new, file_new, file_put, fd_alloc, fd_get, fd_cloexec, file_poll, file_gen
 extern copy_to_user, copy_from_user, sleep_on, wakeup, poll_chan, ticks, signal_pending
 
 EP_MAX      equ 128
@@ -18,6 +18,7 @@ E_EVENTS    equ 4               ; dword
 E_DATA      equ 8
 E_FILE      equ 16
 E_LAST      equ 24              ; dword: cio' che e' gia' stato segnalato (EPOLLET)
+E_GEN       equ 28              ; dword: l'attivita' del file a quel momento (file_gen)
 E_SIZE      equ 32
 EPOLLONESHOT equ 1 << 30
 EPOLLET     equ 1 << 31
@@ -251,13 +252,22 @@ ep_scan:
     and eax, ecx
     test dword [r15 + E_EVENTS], EPOLLET
     jz .level
-    mov ecx, eax                ; solo le novita'
-    mov edx, [r15 + E_LAST]
-    not edx
-    and eax, edx
+    push rax                    ; EPOLLET come Linux: tutto cio' che e' pronto se
+    mov rdi, [r15 + E_FILE]     ; c'e' stata attivita' nuova (un'altra scrittura
+    call file_gen               ; su un eventfd gia' leggibile, altri dati...),
+    mov edx, eax                ; altrimenti solo i bit appena diventati pronti
+    pop rax
+    mov ecx, eax
+    cmp edx, [r15 + E_GEN]
+    jne .fresh
+    mov r8d, [r15 + E_LAST]
+    not r8d
+    and eax, r8d
+.fresh:
     test r12, r12
     jz .level
     mov [r15 + E_LAST], ecx
+    mov [r15 + E_GEN], edx
 .level:
     test eax, eax
     jz .n
@@ -464,6 +474,7 @@ efd_write:
     jnz .out
     mov rax, [rsp]
     add [rbx + I_DATA], rax
+    inc qword [rbx + I_GEN]     ; ogni scrittura e' un evento nuovo (come Linux)
     mov rdi, rbx                ; chi dormiva sul contatore, e chi lo sorveglia
     call wakeup
     mov rdi, poll_chan

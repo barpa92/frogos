@@ -20,7 +20,10 @@ extern pmm_alloc_zero, pmm_free, copy_to_user, copy_from_user, now_sec
 SHM_MAX     equ 256 << 20
 MFD_CLOEXEC equ 1
 
+section .bss
+shm_pages:  resq 1                  ; pagine di memoria condivisa vive (Shmem)
 section .text
+global shm_pages
 global sys_memfd_create, shm_resize, shm_frame, shm_read, shm_write, shm_free
 global shm_kcopy, shm_convert, shm_pread
 
@@ -98,6 +101,7 @@ resize:
     call pmm_alloc_zero
     test rax, rax
     jz .nomem_partial
+    inc qword [shm_pages]
     mov rcx, [rbx + I_DATA]
     mov [rcx + r14*8], rax
     inc r14
@@ -109,6 +113,7 @@ resize:
     mov rcx, [rbx + I_DATA]
     mov rdi, [rcx + r14*8]
     mov qword [rcx + r14*8], 0
+    dec qword [shm_pages]
     call pmm_free
     jmp .shrink
 .set:
@@ -153,6 +158,7 @@ free_pages:
     mov rdi, [rax + r12*8]
     test rdi, rdi
     jz .n
+    dec qword [shm_pages]
     call pmm_free
 .n:
     inc r12

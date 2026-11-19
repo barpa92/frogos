@@ -45,6 +45,7 @@ S_RCVTIMEO  equ 192         ; qword: tick (0 = nessun limite)
 S_SNDTIMEO  equ 200
 S_LASTWND   equ 208         ; dword: ultima finestra annunciata
 S_SND_MAX   equ 212         ; dword: il numero di sequenza piu' alto mai spedito
+S_GEN       equ 216         ; attivita' (sock_wake): epoll EPOLLET la confronta
 S_SIZEOF    equ 224
 
 SOCK_STREAM equ 1

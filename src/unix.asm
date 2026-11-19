@@ -30,7 +30,7 @@ AT_FDCWD    equ -100
 UX_CHUNK    equ 4096
 UBUF        equ 32768           ; anello di uno stream
 DGRAM_MAX   equ 65536           ; byte in coda a un socket a messaggi
-NFDQ        equ 16
+NFDQ        equ 64              ; file in viaggio per capo (Firefox ne manda 13 in un messaggio)
 POLLIN      equ 1
 POLLOUT     equ 4
 POLLERR     equ 8
@@ -64,9 +64,9 @@ U_MTAIL     equ 152
 U_MBYTES    equ 160
 U_BNEXT     equ 168             ; lista dei capi con un nome
 U_FDS       equ 176             ; NFDQ x (posizione nello stream, file)
-U_PLEN      equ 432             ; dword: indirizzo dato a bind
-U_PATH      equ 436             ; 110 byte
-U_SIZEOF    equ 552
+U_PLEN      equ U_FDS + NFDQ * 16   ; dword: indirizzo dato a bind
+U_PATH      equ U_PLEN + 4      ; 110 byte
+U_SIZEOF    equ (U_PATH + 110 + 7) & ~7
 
 UK_NONE     equ 0
 UK_WL       equ 1
@@ -1553,6 +1553,7 @@ ux_sendmsg:
     ret
 
 ; recvmsg(fd, msghdr, flags)
+RECV_FRAME equ 96 + 16 + NFDQ * 4 + 8   ; + 8: la pila resta allineata a 16 come prima
 ux_recvmsg:
     push rbx
     push rbp
@@ -1560,7 +1561,7 @@ ux_recvmsg:
     push r13
     push r14
     push r15
-    sub rsp, 184                ; msghdr (56), iovec (16), variabili (24), cmsg (88)
+    sub rsp, RECV_FRAME         ; msghdr (56), iovec (16), variabili (24), cmsg (16 + NFDQ * 4)
     mov [rsp + 72], rsi
     mov r14d, edx
     call fd_socket
@@ -1701,7 +1702,7 @@ ux_recvmsg:
     call file_put
     pop rax
 .out:
-    add rsp, 184
+    add rsp, RECV_FRAME
     pop r15
     pop r14
     pop r13

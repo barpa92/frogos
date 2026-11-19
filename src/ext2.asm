@@ -35,7 +35,7 @@ extern blk_read, blk_write, blk_present, blk_count, blk_dev, disk_lock, disk_unl
 extern disk_owner, kmalloc, kfree, inode_new, puts, dir_link_mem, dir_lookup
 extern now_sec, strlen, get_user_path, resolve_path, build_path, root_inode
 extern copy_to_user, copy_from_user, fd_get, upath, upath2, cwd_buf
-extern pmm_usable_frames, pmm_free_frames, ticks
+extern pmm_usable_frames, pmm_free_frames, ticks, pc_purge
 
 EXT2_MAGIC  equ 0xEF53
 INCOMPAT_OK equ 0x2             ; solo "filetype": niente extent, 64 bit, flex_bg...
@@ -176,7 +176,7 @@ ftype:      db 0, 5, 3, 0, 2, 0, 4, 0, 1, 0, 7, 0, 6, 0, 0, 0
 
 section .text
 global sys_mount, sys_umount2, sys_statfs, sys_fstatfs, sys_sync
-global ext2_load_dir, ext2_link, ext2_unlink, ext2_evict, ext2_read, ext2_write
+global ext2_load_dir, ext2_link, ext2_unlink, ext2_evict, ext2_read, ext2_write, ext2_kpread
 global ext2_truncate, ext2_dirty, ext2_slurp, ext2_check_rm, ext2_check_link
 global ext2_check_write, ext2_shutdown, ext2_idle, ext2_emit_mounts
 global ext2_mount_root, bcache_inval_dev, ext2_pread
@@ -840,6 +840,12 @@ ext2_pread:
     mov r11, [rdi + I_EMNT]
     mov r10, do_pread
     jmp enter
+; ext2_kpread: rdi = inode, rsi = destinazione nel kernel, rdx = offset,
+; rcx = byte (tutti dentro il file) -> 0 o -errno
+ext2_kpread:
+    mov r11, [rdi + I_EMNT]
+    mov r10, do_kpread
+    jmp enter
 ext2_read:
     mov r11, [r8 + F_INODE]
     mov r11, [r11 + I_EMNT]
@@ -1468,21 +1474,27 @@ read_k:
 
 ; do_pread: rdi = inode, rsi = destinazione utente, rdx = offset, rcx = byte
 ; (dentro il file) -> rax = 0 / -errno
+do_kpread:
+    xor eax, eax                ; verso il kernel
+    jmp pread_common
 do_pread:
+    mov eax, 1                  ; verso lo spazio utente
+pread_common:
     push rbx
     push r12
     push r13
+    push rax
     mov r12, rsi
     mov r13, rdx
     mov rbx, rcx
     mov eax, [rdi + I_EINO]
     call iread
+    pop rcx
     test rax, rax
     jnz .out
     mov rdi, r12
     mov rsi, r13
     mov rdx, rbx
-    mov ecx, 1
     call read_range
     cmp rax, rbx
     je .ok
@@ -1554,6 +1566,8 @@ do_write:
     mov r12, rsi
     mov r15, rdx
     mov r13, [rbx + F_INODE]
+    mov rdi, r13                ; il file cambia: via le sue pagine mappate
+    call pc_purge
     mov r14, [rbx + F_POS]
     test dword [rbx + F_FLAGS], O_APPEND
     jz .pos
@@ -2849,6 +2863,7 @@ finish_write:
 
 ; ext2_truncate: rdi = inode del VFS, rsi = nuova dimensione -> 0 / -errno
 do_truncate:
+    call pc_purge
     push rbx
     push r12
     mov rbx, rdi

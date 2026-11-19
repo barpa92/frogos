@@ -272,8 +272,11 @@ isr_dispatch:
 .not_cow:
     test byte [rbx + F_CS], 3   ; dal ring 3? muore solo il processo
     jz .kernel_exc
+.fatal:
     mov rdi, rbx
-    call proc_fault             ; non ritorna
+    call proc_fault             ; ritorna solo se c'e' un gestore del segnale
+    pop rbx
+    ret
 .kernel_exc:
     cmp rax, 14                 ; #PF mentre il kernel legge memoria utente?
     jne .not_uaccess

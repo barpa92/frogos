@@ -15,6 +15,7 @@ bits 64
 %include "task.inc"
 
 extern kmalloc, kfree, pmm_alloc, pmm_alloc_zero, pmm_free, file_put, inode_put, pmm_share
+extern vmm_pte
 extern copy_to_user, copy_from_user, putc, puts, ext2_idle
 extern proc_cr3, proc_pid, proc_brk_start, proc_brk, proc_brk_mapped, proc_mmap_next
 extern cwd_inode, umask_val, fd_table, fd_cloexec, kernel_cr3, fd_hi
@@ -43,7 +44,7 @@ kbd_chan:       resq 1              ; canali: conta solo l'indirizzo
 timer_chan:     resq 1
 poll_chan:      resq 1
 pause_chan:     resq 1
-global in_idle
+global in_idle, yield_disk
 in_idle:        resb 1
 
 section .rodata
@@ -313,6 +314,36 @@ sleep_disk:
     pop rbx
     ret
 
+; yield_disk: cede la CPU a chi e' pronto restando pronto, con i buffer di
+; lavoro salvati come in sleep_disk: per i lavori lunghi dentro il kernel
+yield_disk:
+    push rbx
+    mov rbx, [cur_task]
+    mov rdi, [rbx + T_SCRATCH]
+    test rdi, rdi
+    jnz .have
+    mov rdi, scratch_end
+    sub rdi, scratch_start
+    call kmalloc
+    mov [rbx + T_SCRATCH], rax
+    mov rdi, rax
+    test rax, rax
+    jz .out                     ; senza memoria: niente cessione
+.have:
+    mov rsi, scratch_start
+    mov rcx, scratch_end
+    sub rcx, rsi
+    rep movsb
+    call schedule
+    mov rsi, [rbx + T_SCRATCH]
+    mov rdi, scratch_start
+    mov rcx, scratch_end
+    sub rcx, rdi
+    rep movsb
+.out:
+    pop rbx
+    ret
+
 ; wakeup: rdi = canale. Rende pronti tutti i task che dormono su di esso.
 wakeup:
     mov rax, [task_list]
@@ -523,8 +554,42 @@ reap_dead:
 ; ============================================================================
 ;  futex: le attese dei thread (mutex, condizioni, pthread_join)
 ; ============================================================================
-; futex_wake: rdi = indirizzo utente, esi = quanti al massimo -> eax = svegliati
-; (solo thread dello stesso processo: i futex condivisi tra processi non ci sono)
+; futex_key: rdi = indirizzo utente, esi = operazione -> rax = chiave.
+; Un futex senza FUTEX_PRIVATE_FLAG in una pagina di memoria condivisa
+; (memfd, shm) e' lo stesso per tutti i processi che la mappano: la chiave e'
+; l'indirizzo fisico, visto nella mappa diretta (meta' alta, quindi diverso da
+; ogni indirizzo utente). Altrimenti la chiave e' l'indirizzo virtuale.
+FUTEX_SHPTE equ 1 << 11         ; PTE_SHARED
+futex_key:
+    mov rax, rdi
+    test esi, 128               ; FUTEX_PRIVATE_FLAG
+    jnz .out
+    push rdi
+    call vmm_pte
+    pop rdi
+    test rax, rax
+    jz .virt
+    mov rcx, [rax]
+    test cl, 1
+    jz .virt
+    test ecx, FUTEX_SHPTE
+    jz .virt
+    mov rax, 0x000FFFFFFFFFF000
+    and rax, rcx
+    mov rcx, rdi
+    and ecx, 0xFFF
+    add rax, rcx
+    mov rcx, HHDM
+    add rax, rcx
+    ret
+.virt:
+    mov rax, rdi
+.out:
+    ret
+
+; futex_wake: rdi = chiave (futex_key), esi = quanti al massimo -> eax = svegliati
+; Una chiave privata vale solo per i thread dello stesso processo, una
+; condivisa (negativa: indirizzo fisico) per tutti.
 futex_wake:
     xor eax, eax
     mov rcx, [cur_task]
@@ -539,8 +604,11 @@ futex_wake:
     jne .n
     cmp [rcx + T_WCHAN], rdi
     jne .n
+    test rdi, rdi
+    js .take
     cmp [rcx + T_LEADER], r8
     jne .n
+.take:
     mov dword [rcx + T_STATE], TS_READY
     mov qword [rcx + T_WCHAN], 0
     mov qword [rcx + T_DEADLINE], -2
@@ -765,8 +833,11 @@ sys_futex:
     mov rax, -ENOSYS
     jmp .out
 .wake:
-    cli
     mov rdi, rbx
+    mov esi, r15d
+    call futex_key
+    cli
+    mov rdi, rax
     mov esi, r12d
     call futex_wake
     sti
@@ -786,6 +857,14 @@ sys_futex:
     mov rax, -EAGAIN
     jne .out
 .requeue:                       ; sveglia val, sposta fino a val2 su uaddr2
+    mov rdi, r14
+    mov esi, r15d
+    call futex_key
+    mov r14, rax                ; chiave di uaddr2
+    mov rdi, rbx
+    mov esi, r15d
+    call futex_key
+    mov rbx, rax                ; chiave di uaddr (rbx non serve piu' come indirizzo)
     cli
     mov rdi, rbx
     mov esi, r12d
@@ -803,8 +882,11 @@ sys_futex:
     jne .rq_n
     cmp [rcx + T_WCHAN], rbx
     jne .rq_n
+    test rbx, rbx
+    js .rq_take
     cmp [rcx + T_LEADER], r8
     jne .rq_n
+.rq_take:
     mov [rcx + T_WCHAN], r14
     inc rdx
 .rq_n:
@@ -858,6 +940,10 @@ sys_futex:
     test rax, rax
     mov rax, -EINTR
     jnz .out
+    mov rdi, rbx
+    mov esi, r15d
+    call futex_key
+    mov r13, rax                ; chiave su cui si dorme
     cli                         ; da qui nessun wake puo' andare perso
     sub rsp, 8
     mov rdi, rsp
@@ -872,7 +958,7 @@ sys_futex:
     jne .unlock                 ; il valore e' gia' cambiato: non si dorme
     mov rax, [cur_task]
     mov [rax + T_DEADLINE], r14
-    mov rdi, rbx
+    mov rdi, r13
     call sleep_on
     mov rcx, [cur_task]
     mov rdx, [rcx + T_DEADLINE]
@@ -1748,6 +1834,12 @@ sys_clone:
     lea rsi, [rcx + T_EXE]
     lea rdi, [rbx + T_EXE]
     mov ecx, 256 / 8
+    rep movsq
+    mov rcx, [cur_task]         ; le riserve di mmap (le usa solo il capogruppo)
+    mov rcx, [rcx + T_LEADER]
+    lea rsi, [rcx + T_RSV]
+    lea rdi, [rbx + T_RSV]
+    mov ecx, (RSV_N * 16 + 8) / 8
     rep movsq
     mov rcx, [cur_task]
     lea rsi, [rcx + T_SIGACT]

@@ -10,7 +10,7 @@ bits 64
 %include "task.inc"
 
 extern cur_task, cur_kstack_top, copy_to_user, copy_from_user, do_exit, sleep_on
-extern ticks, timer_chan
+extern ticks, timer_chan, puts, put_dec
 
 USER_TOP    equ 0x0000800000000000
 USER_DS     equ 0x18 | 3
@@ -37,14 +37,23 @@ section .bss nobits alloc noexec write align=16
 fpbuf:      resb 512
 sigbuf:     resb FRAME_SIZE
 pause_ch:   resq 1
+flt_sig:        resq 1          ; fault da consegnare a un gestore (proc_fault):
+flt_code:       resq 1          ; segnale, si_code, indirizzo, errore e vettore
+flt_addr:       resq 1
+flt_err:        resq 1
+flt_trap:       resq 1
 
 section .rodata
+m_sigdie:   db "frog: pid ", 0
+m_sigdie2:  db " terminato dal segnale ", 0
+m_signl:    db 10, 0
 ; per ogni registro di struct sigcontext (r8..r15, rdi, rsi, rbp, rbx, rdx,
 ; rax, rcx, rsp, rip, eflags) la sua posizione nel frame di isr_common
 mc_map: db 56, 48, 40, 32, 24, 16, 8, 0, 72, 80, 64, 104, 88, 112, 96, 160, 136, 152
 
 section .text
 global signal_pending, signal_deliver, sys_rt_sigreturn, sys_rt_sigprocmask
+global flt_sig, flt_code, flt_addr, flt_err, flt_trap
 global sys_rt_sigsuspend, sys_pause, sys_rt_sigtimedwait
 
 ; signal_pending: rax != 0 se il task corrente ha un segnale fatale o
@@ -98,6 +107,25 @@ signal_deliver:
     cmp r13d, 23
     jbe .pick
 .die:
+    cmp r13d, SIGKILL           ; i segnali "di crash" lasciano una riga sulla
+    je .quiet                   ; console (kill e Ctrl-C no)
+    cmp r13d, 2
+    je .quiet
+    cmp r13d, 15
+    je .quiet
+    cmp r13d, 1
+    je .quiet
+    mov rsi, m_sigdie
+    call puts
+    mov rdi, [r12 + T_PID]
+    call put_dec
+    mov rsi, m_sigdie2
+    call puts
+    mov edi, r13d
+    call put_dec
+    mov rsi, m_signl
+    call puts
+.quiet:
     mov edi, r13d
     jmp do_exit
 
@@ -148,6 +176,19 @@ signal_deliver:
     mov [sigbuf + 8 + UC_MASK], rax
     mov [rdi + 184], r15        ; fpstate
     mov [sigbuf + 8 + UC_SIZE], r13d    ; siginfo.si_signo
+    cmp [flt_sig], r13                  ; un fault della CPU: si_code, si_addr,
+    jne .noflt                          ; err, trapno e cr2 come su Linux
+    mov qword [flt_sig], 0
+    mov eax, [flt_code]
+    mov [sigbuf + 8 + UC_SIZE + 8], eax
+    mov rax, [flt_addr]
+    mov [sigbuf + 8 + UC_SIZE + 16], rax
+    mov [sigbuf + 8 + MC + 176], rax    ; cr2
+    mov rax, [flt_err]
+    mov [sigbuf + 8 + MC + 152], rax
+    mov rax, [flt_trap]
+    mov [sigbuf + 8 + MC + 160], rax
+.noflt:
 
     mov rdi, [rsp]
     mov rsi, sigbuf

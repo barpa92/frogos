@@ -14,7 +14,7 @@ bits 64
 %include "vfs.inc"
 %include "smap.inc"
 
-extern kmalloc, kfree, putc, puts, put_dec, put_dec_w, ticks, boot_epoch
+extern kmalloc, kfree, putc, puts, put_dec, put_dec_w, ticks, boot_epoch, pc_purge
 extern sock_release, shm_free, shm_pread, pty_release, dsp_release
 extern cpio_entry, skip_root, initrd_phys, pipe_release, proc_init, proc_self_target
 
@@ -262,6 +262,7 @@ inode_put:
     jne .keep
     cmp rdi, [root_inode]
     je .keep
+    call pc_purge               ; le sue pagine mappate (l'indirizzo si riusa)
     cmp qword [rdi + I_EINO], 0
     je .mem
     push rdi

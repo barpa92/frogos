@@ -22,10 +22,11 @@ extern kmalloc, kfree, ticks, sock_wake, inode_put, inode_new, file_new, file_pu
 extern shm_convert, gfx_enable, kfocus, kmods, klock, kbd_layout
 extern win_create, win_destroy, win_damage, win_damage_rect, gui_start_move, ptr_reenter
 extern gui_cursor_mode, gui_set_cursor, gui_start_resize, win_maximize, win_restore, pfocus
-extern win_place_children
+extern win_place_children, puts, put_dec
 
-NOBJ        equ 512             ; oggetti per programma
-OUTSZ       equ 16384           ; eventi in attesa di essere letti
+NOBJ        equ 4096            ; oggetti per programma (Firefox ne usa piu' di 512)
+OUTSZ       equ 262144          ; eventi in attesa di essere letti (potenza di 2): un
+                                ; programma fermo qualche secondo non va perso
 INSZ        equ 8192            ; richieste arrivate a pezzi
 
 ; --- programma collegato ------------------------------------------------------
@@ -189,6 +190,10 @@ s_seat0:    db "seat0", 0
 s_make:     db "Frog", 0
 s_model:    db "schermo", 0
 e_request:  db "richiesta non valida", 0
+m_err:      db "wayland: errore sull'oggetto ", 0
+m_sep:      db ": ", 0
+m_nl:       db 10, 0
+m_full:     db "wayland: il programma non legge gli eventi da troppo: chiuso", 10, 0
 e_object:   db "oggetto inesistente", 0
 e_memory:   db "memoria esaurita", 0
 e_fd:       db "il file non e' memoria condivisa (serve memfd o un file in RAM)", 0
@@ -295,6 +300,8 @@ ev_end:
     jmp .out
 .full:                          ; non legge da troppo: lo si considera morto
     or dword [rbx + C_FLAGS], CF_DEAD
+    mov rsi, m_full
+    call puts
 .out:
     pop rdi
     pop rsi
@@ -317,6 +324,22 @@ now_ms:
 ; wl_error: esi = oggetto, edx = codice, rcx = testo -> wl_display.error, e
 ; il programma e' fuori
 wl_error:
+    push rsi                    ; anche sulla console: si capisce perche'
+    push rdx                    ; una finestra sparisce
+    push rcx
+    mov rsi, m_err
+    call puts
+    mov edi, [rsp + 16]
+    call put_dec
+    mov rsi, m_sep
+    call puts
+    mov rsi, [rsp]
+    call puts
+    mov rsi, m_nl
+    call puts
+    pop rcx
+    pop rdx
+    pop rsi
     EVENT_BEGIN 1, 0, esi, edx
     mov rsi, rcx
     call ev_str
