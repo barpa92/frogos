@@ -93,6 +93,11 @@ cur_sysno:      resq 1
 kbuf:           resb 512            ; appoggio per i dati copiati da/verso l'utente
 mmap_flags:     resq 1
 mmap_prot:      resq 1
+mm_pte:         resq 1              ; PTE dell'ultima pagina toccata: la
+mm_val:         resq 1              ; successiva, nella stessa tabella, e' 8
+mu_pte:         resq 1              ; byte piu' in la' (il kernel non viene
+rf_pte:         resq 1              ; interrotto e questi cicli non dormono)
+ap_pte:         resq 1
 section .bss
 tty_len:        resq 1
 tty_pos:        resq 1
@@ -1245,6 +1250,21 @@ sys_mmap:
     mov rbx, rax
 .map:
     xor r12d, r12d              ; byte mappati
+    mov qword [mm_pte], 0
+    mov rax, PTE_LAZY           ; la PTE pigra finale: permessi futuri come
+    mov rdx, [mmap_prot]        ; li metterebbe apply_prot
+    test edx, edx
+    jz .mv
+    or rax, PTE_U
+    test edx, 4
+    jnz .mx
+    or rax, [nx_mask]
+.mx:
+    test edx, 2
+    jz .mv
+    or rax, PTE_W
+.mv:
+    mov [mm_val], rax
     test r14, r14
     jnz .file
     cmp qword [mmap_prot], 0    ; riserva anonima PROT_NONE (i motori JavaScript
@@ -1314,11 +1334,27 @@ sys_mmap:
     test r14, r14
     jnz .eager
     lea rdi, [rbx + r12]        ; memoria anonima: "pigra", il frame arriva
-    xor esi, esi                ; al primo accesso (lazy_fault)
-    mov edx, PTE_LAZY | PTE_W | PTE_U
+    test edi, 0x1FF000          ; al primo accesso (lazy_fault). Nella stessa
+    jz .lzwalk                  ; tabella della precedente: la voce dopo
+    mov rax, [mm_pte]
+    test rax, rax
+    jz .lzwalk
+    add rax, 8
+    jmp .lzset
+.lzwalk:
+    xor esi, esi
+    mov edx, PTE_LAZY | PTE_U   ; U serve alle tabelle intermedie
     call vmm_map
     test rax, rax
     jnz .undo
+    lea rdi, [rbx + r12]
+    call vmm_pte
+    test rax, rax
+    jz .undo
+.lzset:
+    mov [mm_pte], rax
+    mov rdx, [mm_val]
+    mov [rax], rdx              ; la zona era libera: niente invlpg
     add r12, PAGE_SIZE
     jmp .page
 .eager:
@@ -1337,7 +1373,7 @@ sys_mmap:
     jmp .page
 .ok:
     test r14, r14               ; mappatura di un file: copia del contenuto
-    jz .done                    ; (MAP_PRIVATE: le scritture restano private)
+    jz .anon_done               ; (MAP_PRIVATE: le scritture restano private)
     mov rcx, [r14 + 16]         ; I_SIZE
     sub rcx, r15
     jbe .done
@@ -1356,6 +1392,7 @@ sys_mmap:
     mov rsi, r13
     mov rdx, [mmap_prot]
     call apply_prot
+.anon_done:                     ; anonima: i permessi sono gia' nelle PTE
     mov rax, rbx
     jmp .out
 .undo_free:
@@ -1414,13 +1451,24 @@ apply_prot:
     mov r12, rdi
     lea r13, [rdi + rsi]
     mov ebx, edx
+    mov qword [ap_pte], 0
 .page:
     cmp r12, r13
     jae .out
+    test r12d, 0x1FF000         ; stessa tabella della precedente: la voce dopo
+    jz .walk
+    mov rax, [ap_pte]
+    test rax, rax
+    jz .walk
+    add rax, 8
+    jmp .got
+.walk:
     mov rdi, r12
     call vmm_pte
     test rax, rax
     jz .notab
+.got:
+    mov [ap_pte], rax
     mov rcx, [rax]
     test cl, 1
     jnz .have
@@ -1431,16 +1479,18 @@ apply_prot:
     mov ecx, PTE_LAZY
 .lazy_perm:
     test ebx, ebx
-    jz .store
+    jz .store_np
     or rcx, PTE_U
     test ebx, 4
     jnz .lw
     or rcx, [nx_mask]
 .lw:
     test ebx, 2
-    jz .store
+    jz .store_np
     or rcx, PTE_W
-    jmp .store
+.store_np:                      ; non era presente: niente invlpg
+    mov [rax], rcx
+    jmp .next
 .have:
     and rcx, ~(PTE_W | PTE_U | (1 << 9))
     mov rdx, [nx_mask]
@@ -1481,7 +1531,8 @@ apply_prot:
     mov ecx, PTE_LAZY
     jmp .lazy_perm
 .notab:                         ; nessuna tabella: PROT_NONE salta la zona,
-    test ebx, ebx               ; altrimenti si crea la PTE (pigra)
+    mov qword [ap_pte], 0       ; altrimenti si crea la PTE (pigra)
+    test ebx, ebx
     jnz .mktab
     mov eax, 1
     shl rax, cl
@@ -1500,6 +1551,7 @@ apply_prot:
     call vmm_pte
     test rax, rax
     jz .next
+    mov [ap_pte], rax
     mov ecx, PTE_LAZY
     jmp .lazy_perm
 .out:
@@ -1771,19 +1823,31 @@ range_free:
     jmp .r
 .ptes:
     mov rdi, rbx
+    mov qword [rf_pte], 0
 .p:
     cmp rdi, r12
     jae .free
+    test edi, 0x1FF000          ; stessa tabella della precedente: la voce dopo
+    jz .pw
+    mov rax, [rf_pte]
+    test rax, rax
+    jz .pw
+    add rax, 8
+    jmp .pg
+.pw:
     push rdi
     call vmm_pte
     pop rdi
     test rax, rax
     jz .skip
+.pg:
+    mov [rf_pte], rax
     cmp qword [rax], 0
     jne .used
     add rdi, PAGE_SIZE
     jmp .p
 .skip:                          ; nessuna tabella per 1 << cl byte
+    mov qword [rf_pte], 0
     mov eax, 1
     shl rax, cl
     dec rax
@@ -1928,25 +1992,39 @@ sys_munmap:
     mov rdi, rbx
     mov rsi, r12
     call rsv_cut
+    mov qword [mu_pte], 0
 .page:
     cmp rbx, r12
     jae .ok
+    test ebx, 0x1FF000          ; stessa tabella della precedente: la voce dopo
+    jz .walk
+    mov rax, [mu_pte]
+    test rax, rax
+    jz .walk
+    add rax, 8
+    jmp .got
+.walk:
     mov rdi, rbx
     call vmm_pte
     test rax, rax
     jz .skip
-    cmp qword [rax], 0
-    je .next
-    mov rdi, rbx
-    call vmm_unmap
-    test rax, rax
+.got:
+    mov [mu_pte], rax
+    mov rdi, [rax]
+    test rdi, rdi
     jz .next
-    mov rdi, rax
+    mov qword [rax], 0          ; anche una pagina pigra mai usata sparisce
+    test edi, 1
+    jz .next
+    invlpg [rbx]
+    mov rax, 0x000FFFFFFFFFF000
+    and rdi, rax
     call pmm_free
 .next:
     add rbx, PAGE_SIZE
     jmp .page
 .skip:                          ; nessuna tabella per 1 << cl byte: si salta
+    mov qword [mu_pte], 0
     mov eax, 1
     shl rax, cl
     dec rax

@@ -590,8 +590,13 @@ vmm_map:
     jnz .store
     or rdx, PTE_P
 .store:
-    mov [r8 + rax*8], rdx
+    lea r8, [r8 + rax*8]
+    mov rax, [r8]
+    mov [r8], rdx
+    test al, PTE_P              ; la TLB tiene solo voci presenti: se prima
+    jz .ok                      ; non c'era, niente invlpg (costa, con KVM)
     invlpg [r12]
+.ok:
     xor eax, eax
     jmp .out
 .fail:
