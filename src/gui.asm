@@ -97,8 +97,8 @@ t_screen:   db "schermo ", 0
 t_off:      db "schermo spento", 10, 0
 t_ptr:      db "puntatore ", 0
 t_win:      db "finestra ", 0
-t_pfocus:   db " ^", 0
-t_inreg:    db " input ", 0
+t_pfocus:   db "puntatore sulla finestra ", 0
+t_inreg:    db "input ", 0
 t_focus:    db " *", 0
 
 section .bss
@@ -2242,18 +2242,28 @@ gui_emit:
     mov rsi, t_focus
     call emit_str
 .nf:
-    cmp rbx, [pfocus]           ; " ^": ha il puntatore
-    jne .np
+    mov al, 10
+    stosb
+    cmp rbx, [pfocus]           ; righe a parte (il titolo arriva a fine riga):
+    jne .np                     ; "puntatore sulla finestra N"...
     mov rsi, t_pfocus
     call emit_str
+    mov eax, [rbx + W_ID]
+    call emit_dec
+    mov al, 10
+    stosb
 .np:
-    mov r8, [rbx + W_SURF]     ; " input x0 y0 x1 y1": la regione di input
+    mov r8, [rbx + W_SURF]      ; ...e "input N x0 y0 x1 y1", la regione di input
     test r8, r8
     jz .ni
     test dword [r8 + SU_FLAGS], SUF_INREG
     jz .ni
     mov rsi, t_inreg
     call emit_str
+    mov eax, [rbx + W_ID]
+    call emit_dec
+    mov al, ' '
+    stosb
     movsxd rax, dword [r8 + SU_IX0]
     call .sdec
     movsxd rax, dword [r8 + SU_IY0]
@@ -2262,9 +2272,10 @@ gui_emit:
     call .sdec
     movsxd rax, dword [r8 + SU_IY1]
     call .sdec
-.ni:
+    dec rdi                     ; via l'ultimo spazio
     mov al, 10
     stosb
+.ni:
     pop rdx
     mov rbx, [rbx + W_NEXT]
     jmp .w

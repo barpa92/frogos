@@ -14,7 +14,7 @@ extern ext2_emit_mounts, gui_emit, kbd_layout, keytab_cur, font
 global emit_str, emit_dec
 extern nic_present, nic_rx_bytes, nic_rx_packets, nic_tx_bytes, nic_tx_packets, nic_tx_drops
 extern kmalloc, kfree, inode_new, inode_put, dir_add, dir_remove, mknode_path
-extern namei, root_inode, task_list, ticks, proc_pid
+extern namei, root_inode, task_list, ticks, proc_pid, cur_task
 extern pmm_usable_frames, pmm_free_frames, sys_counts, sys_errs, se_ring, se_head, shm_pages, pc_live, pc_whois
 
 ; tipi di file di /proc (I_RDEV degli inode con I_DEV = DEV_PROC)
@@ -41,6 +41,7 @@ PK_USTACK   equ 20              ; indirizzi di ritorno sullo stack dei thread pr
 GEN_SIZE    equ 16384
 
 section .bss
+us_left:    resd 1                  ; /proc/ustack: righe ancora da scrivere per il processo
 global cpu_user, cpu_sys, cpu_idle
 proc_root:  resq 1
 cpu_user:   resq 1              ; tick per categoria, contati dal timer
@@ -615,7 +616,7 @@ proc_generate:
 .scn:
     inc r13d
     jmp .sc
-.ustack:                        ; per ogni capogruppo bloccato: "tid inode offset" dei
+.ustack:                        ; per ogni capogruppo fermo nel kernel: "tid inode offset" dei
     pushfq                      ; valori del suo stack utente che puntano a codice
     cli                         ; di un file mappato (indirizzi di ritorno)
     mov r13, [task_list]
@@ -624,8 +625,10 @@ proc_generate:
     jz .us_end
     cmp [r13 + T_LEADER], r13
     jne .us_next
-    cmp dword [r13 + T_STATE], TS_BLOCKED
-    jne .us_next
+    cmp r13, [cur_task]         ; tutti tranne chi legge: anche i pronti
+    je .us_next                 ; (poll si risveglia a ogni tick)
+    cmp dword [r13 + T_STATE], TS_ZOMBIE
+    jae .us_next
     mov rax, [r13 + T_KTOP]
     test rax, rax
     jz .us_next
@@ -634,6 +637,7 @@ proc_generate:
     test r9, r9
     jz .us_next
     mov ecx, 1024               ; parole dello stack da guardare
+    mov dword [us_left], 40     ; righe al massimo per processo: ci stanno tutti
 .us_w:
     push rcx
     push r8
@@ -652,6 +656,8 @@ proc_generate:
     bt rax, 63                  ; NX
     jc .us_skip
     mov r10, rsi                ; il valore
+    dec dword [us_left]
+    js .us_skip
     push rdi
     mov rdi, rax
     mov rax, 0x000FFFFFFFFFF000
@@ -659,7 +665,7 @@ proc_generate:
     call pc_whois
     pop rdi
     test rax, rax
-    jz .us_skip
+    jz .us_raw
     push rdx
     push rax
     push r10
@@ -676,6 +682,18 @@ proc_generate:
     shl rdx, 12
     and r10d, 0xFFF
     lea rax, [rdx + r10]
+    call emit_hex
+    mov al, 10
+    stosb
+    jmp .us_skip
+.us_raw:                        ; codice non da un file mappato (il programma,
+    mov rax, [r13 + T_PID]      ; l'interprete): "tid 0 indirizzo"
+    call emit_dec
+    call emit_sp
+    mov al, '0'
+    stosb
+    call emit_sp
+    mov rax, r10
     call emit_hex
     mov al, 10
     stosb
@@ -754,7 +772,7 @@ proc_generate:
     test r13, r13
     jz .tkend
     mov rax, [rbx + F_DATA]
-    add rax, GEN_SIZE - 80
+    add rax, GEN_SIZE - 120
     cmp rdi, rax
     jae .tkend
     mov rax, [r13 + T_PID]
@@ -790,6 +808,11 @@ proc_generate:
     call emit_hex
     mov al, ')'
     stosb
+    mov al, '@'                 ; da dove: il RIP utente della syscall
+    stosb
+    mov rcx, [r13 + T_KTOP]
+    mov rax, [rcx - 16]
+    call emit_hex
 .tkname:
     call emit_sp
     lea rsi, [r13 + T_NAME]

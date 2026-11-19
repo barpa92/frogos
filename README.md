@@ -269,8 +269,18 @@ processo dei contenuti, niente Fission, rendering software) e spegne la
 sandbox: Frog non ha seccomp ne' namespace, e Firefox lo segnala con una barra
 gialla. Spegne anche il proxy Wayland di Firefox, con cui la connessione al
 compositore si chiude (da capire). Con 3 GiB di RAM e KVM la finestra arriva
-in circa 100 secondi; poi si naviga con mouse, rotella e tastiera (provati
-example.com, info.cern.ch, home.cern, gnu.org).
+in circa 4 secondi e example.com in circa 7, anche al primo avvio dopo il boot;
+poi si naviga con mouse, rotella e tastiera (provati example.com,
+info.cern.ch, home.cern, gnu.org, Google).
+
+Dove andavano i 100 secondi di una volta: l'heap del kernel cercava sempre dal
+primo blocco (con la cache dei blocchi piena, decine di migliaia: ora next-fit);
+il disco riceveva richieste da 16 KiB (ora 256 KiB); Firefox risolveva il nome
+della macchina, `frog`, che non era in `/etc/hosts` (5 secondi di timeout del
+resolver di musl: ora c'e'); l'allocatore scudo fa ~13000 mmap e munmap al
+secondo, e ognuna percorreva le tabelle delle pagine da capo per ogni pagina
+con un `invlpg` anche dove non serviva (ora una tabella alla volta, e le PTE
+pigre nascono gia' con i permessi giusti).
 
 Per Firefox il kernel ha guadagnato `/proc/<pid>/exe` (il lanciatore ci
 ricava la sua cartella; per un link simbolico finale da' il nome del link, non
@@ -283,10 +293,13 @@ Il compositore manda gli eventi a tutti i `wl_pointer` e le `wl_keyboard` di
 un programma (GTK e Firefox ne chiedono uno ciascuno), rispetta
 `set_input_region` (la sottosuperficie dei contenuti di Firefox ha una regione
 vuota: i clic vanno alla finestra sotto) e ha la rotella (mouse PS/2
-IntelliMouse, `wl_pointer.axis`). Per indagare: `/proc/tasks`,
-`/proc/syscalls`, `/proc/syserr`, `/proc/gui` (`^` = ha il puntatore,
-`input x0 y0 x1 y1` = regione di input) e la riga `frog: segfault ...` sulla
-console, con file e offset dell'istruzione.
+IntelliMouse, `wl_pointer.axis`). Per indagare: `/proc/tasks` (per ogni
+thread: stato, attesa, syscall in corso con i primi argomenti e `@` il RIP
+utente da cui e' partita), `/proc/ustack` (gli indirizzi di ritorno sullo
+stack utente: "tid inode offset" per i file mappati, "tid 0 indirizzo" per il
+resto), `/proc/syscalls`, `/proc/syserr`, `/proc/gui` (anche
+`puntatore sulla finestra N` e `input N x0 y0 x1 y1`, la regione di input) e
+la riga `frog: segfault ...` sulla console, con file e offset dell'istruzione.
 
 ## Girino: il browser (0.16)
 
