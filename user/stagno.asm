@@ -207,7 +207,8 @@ s_stagno: db "stagno", 0
 ; dove si cercano i programmi di Frog (sull'initramfs in /bin, su Alpine in /usr/local/bin)
 progdirs: db "/usr/local/bin", 0, "/bin", 0, "/usr/bin", 0, "/sbin", 0, "/usr/sbin", 0, 0
 s_firefox: db "firefox", 0
-s_ffsh:   db "/root/firefox.sh", 0   ; Firefox su Frog parte dal suo script (ambiente, profilo)
+; Firefox su Frog parte da uno script (ambiente, profilo): il primo che c'e'
+s_ffsh:   db "/root/firefox.sh", 0, "/root/ff-avvio.sh", 0, 0
 s_sh:     db "/bin/sh", 0
 s_c:      db "-c", 0
 ; un programma da terminale: alla fine il terminale aspetta Invio (si vede cosa ha scritto)
@@ -3681,16 +3682,12 @@ open_file:
     lea rsi, [s_firefox]
     call strcmp
     jnz .plain
-    mov eax, 21                 ; access(script, R_OK)
-    lea rdi, [s_ffsh]
-    mov esi, 4
-    syscall
-    test eax, eax
-    jnz .plain
+    call ff_script
+    test rax, rax
+    jz .plain
+    mov [argv + 8], rax
     lea rax, [s_sh]
     mov [argv], rax
-    lea rax, [s_ffsh]
-    mov [argv + 8], rax
     mov qword [argv + 16], 0
     jmp spawn
 .plain: lea rax, [path]
@@ -3713,6 +3710,29 @@ open_file:
     mov [argv + 24], rax
     mov qword [argv + 32], 0
     jmp spawn
+
+; ff_script: -> rax = lo script di avvio di Firefox che c'e' (0 se nessuno)
+ff_script:
+    push rbx
+    lea rbx, [s_ffsh]
+.l: cmp byte [rbx], 0
+    je .no
+    mov eax, 21                 ; access(script, R_OK)
+    mov rdi, rbx
+    mov esi, 4
+    syscall
+    test eax, eax
+    jz .yes
+    mov rdi, rbx
+    call strlen
+    lea rbx, [rbx + rax + 1]
+    jmp .l
+.yes: mov rax, rbx
+    pop rbx
+    ret
+.no: xor eax, eax
+    pop rbx
+    ret
 
 ; is_gui: rbx = voce -> zf = 1 se il nome e' di un programma grafico
 is_gui:
@@ -5553,20 +5573,24 @@ app_launch:
     jmp .w
 .go: test r12d, r12d
     jz .r
-    mov rdi, [tokp]             ; Firefox: col suo script di avvio, se c'e'
-    lea rsi, [s_firefox]
+    mov rdi, [tokp]             ; Firefox (anche /usr/lib/firefox/firefox): col suo
+    mov rsi, rdi                ; script di avvio, se c'e'
+.bn: lodsb
+    test al, al
+    jz .bd
+    cmp al, '/'
+    jne .bn
+    mov rdi, rsi
+    jmp .bn
+.bd: lea rsi, [s_firefox]
     call strcmp
     jnz .nf
-    mov eax, 21
-    lea rdi, [s_ffsh]
-    mov esi, 4
-    syscall
-    test eax, eax
-    jnz .nf
+    call ff_script
+    test rax, rax
+    jz .nf
+    mov [argv + 8], rax
     lea rax, [s_sh]
     mov [argv], rax
-    lea rax, [s_ffsh]
-    mov [argv + 8], rax
     mov qword [argv + 16], 0
     jmp .spawn
 .nf: lea rdi, [argv]

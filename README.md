@@ -309,7 +309,7 @@ Vale anche con Alpine come radice (`run-alpine`, `run-desktop`, il disco di Fire
 dei dischi copiano `stagno`, `frogterm` e `girino` in `/usr/local/bin` e l'`inittab` di Alpine
 avvia `/usr/local/bin/stagno --super`. Stagno cerca i suoi programmi in `/usr/local/bin`, `/bin`,
 `/usr/bin`, `/sbin`, `/usr/sbin`; il servizio da' ai figli PATH, `XDG_RUNTIME_DIR` e
-`WAYLAND_DISPLAY` anche se init non li ha. Firefox, se c'e' `/root/firefox.sh`, parte da li'.
+`WAYLAND_DISPLAY` anche se init non li ha. Firefox (anche come `/usr/lib/firefox/firefox` nel suo `.desktop`) parte da `/root/firefox.sh` o `/root/ff-avvio.sh`, se c'e'.
 I programmi da terminale aperti da Stagno o dalla ricerca girano in `frogterm` e alla fine
 aspettano Invio, cosi' si vede cosa hanno scritto.
 
