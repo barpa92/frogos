@@ -16,7 +16,7 @@
 ;  Buffer cache unica per tutti i dischi (chiave: disco + blocco, hash e
 ;  LRU, dimensione in base alla RAM): blocchi di dati e metadati. I dati dei
 ;  file si scrivono subito ("write-through") e restano in cache per le letture
-;  successive; i blocchi letti in sequenza arrivano a gruppi di 16 KiB.
+;  successive; i blocchi letti in sequenza arrivano a gruppi di 256 KiB.
 ;  I metadati (bitmap, tabelle degli inode, blocchi indiretti, cartelle)
 ;  restano "sporchi" in cache e, con superblocco e descrittori di gruppo,
 ;  vanno sul disco con sync/fsync, umount, allo spegnimento, dopo 1 s di CPU
@@ -46,7 +46,7 @@ MS_REMOUNT  equ 0x20
 HBUCKETS    equ 64              ; inode caricati, per mount
 MAXM        equ 8               ; filesystem montati insieme
 HB          equ 1024            ; secchi della buffer cache
-RUNMAX      equ 16384           ; byte per richiesta al disco (il bounce del driver)
+RUNMAX      equ 262144          ; byte per richiesta al disco (il bounce del driver)
 FLUSH_IDLE  equ 100             ; a CPU ferma: scrive dopo 1 s
 FLUSH_BUSY  equ 300             ; durante il lavoro: dopo 3 s
 ENOTBLK     equ 15

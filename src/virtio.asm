@@ -2,7 +2,7 @@
 ;  Frog OS - virtio.asm: driver virtio-blk (PCI legacy, porte I/O)
 ;    - fino a 4 dischi sul bus PCI 0 (1AF4:1001): /dev/vda, vdb, vdc, vdd
 ;    - una virtqueue per disco nella .bss del kernel (fisicamente contigua)
-;    - richieste di al massimo 16 KiB: intestazione, dati (bounce), stato
+;    - richieste di al massimo 256 KiB: intestazione, dati (bounce), stato
 ;    - fine della richiesta con l'interrupt del disco: il processo dorme e
 ;      la CPU passa ad altri; a interrupt disabilitati (o senza IRQ) si
 ;      aspetta girando, come prima
@@ -19,7 +19,7 @@ KERNEL_VMA  equ 0xFFFFFFFF80000000
 VQ_MAX      equ 256
 NDEV        equ 4
 VRING_SIZE  equ 16384           ; descrittori + avail + used per VQ_MAX = 256
-BOUNCE      equ 16384
+BOUNCE      equ 262144      ; come PC_BATCH: un pezzo di file mappato in una richiesta
 global BOUNCE_SECT
 BOUNCE_SECT equ BOUNCE / 512
 
@@ -297,7 +297,7 @@ disk_unlock:
     sub rax, rcx
 %endmacro
 
-; blk_rw: rdi = settore, esi = settori (1-32), edx = 1 per scrivere, sul
+; blk_rw: rdi = settore, esi = settori (1-512), edx = 1 per scrivere, sul
 ; disco [blk_dev]. Trasferisce tra il disco e "bounce". rax = 0 oppure -EIO.
 blk_rw:
     push rbx
