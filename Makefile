@@ -88,6 +88,7 @@ ROOTFS_FILES = $(shell find rootfs -type f)
 $(INITRD): $(PROGS) $(ROOTFS_FILES) tools/mkinitramfs.py
 	cp -r rootfs/. build/rootfs/
 	ln -sfn ciao build/rootfs/bin/saluta
+	ln -sfn stagno build/rootfs/bin/ninfea
 	if [ -x $(BUSYBOX) ]; then \
 	  cp $(BUSYBOX) build/rootfs/bin/busybox; \
 	  mkdir -p build/rootfs/sbin; ln -sfn ../bin/busybox build/rootfs/sbin/init; \

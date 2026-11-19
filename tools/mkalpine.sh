@@ -17,5 +17,6 @@ cp -a alpine/. "$root"/
 [ -d build/alpine-extra ] && cp -a build/alpine-extra/. "$root"/
 mkdir -p "$root/usr/local/bin"           # i programmi di Frog (stagno: tasto Super, da inittab)
 for p in stagno frogterm girino; do cp build/rootfs/bin/$p "$root/usr/local/bin/"; done
+ln -sf stagno "$root/usr/local/bin/ninfea"   # l'editor di testo e' stagno con un altro nome
 rm -f "$out"
 mke2fs -q -t ext2 -b 4096 -L alpine -d "$root" "$out" 96M

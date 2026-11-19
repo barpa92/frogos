@@ -40,6 +40,16 @@ MAXAPP  equ 128
 APOOLSZ equ 16384
 DFILESZ equ 16384
 APPBIT  equ 0x40000000          ; item_get: e' un'applicazione
+EBSZ    equ 64 << 20            ; ninfea: testo (memoria pigra), annulla, appunti
+UNDOSZ  equ 4 << 20
+CLIPSZ  equ 4 << 20
+LINEH   equ 18
+E_OPEN  equ 10                  ; ninfea: le domande nella barra in basso
+E_SAVEAS equ 11
+E_FIND  equ 12
+E_GOTO  equ 13
+E_QUIT  equ 14
+C_SELTX equ 0xB7D9C0
 ACELLH  equ 100                 ; cella della griglia delle applicazioni (nome su due righe)
 IK_LETTER equ 0                 ; disegni delle icone delle applicazioni
 IK_FOLDER equ 1
@@ -165,6 +175,34 @@ s_frogkey: db "/dev/frogkey", 0
 s_xdgdef: db "XDG_RUNTIME_DIR=/tmp", 0
 s_cerca_t: db "Applicazioni", 0
 s_napps:  db " applicazioni", 0
+s_ninfea: db "ninfea", 0
+s_ero:    db "Sola lettura", 0
+s_ebig:   db "File troppo grande", 0
+s_enoundo: db "Niente da annullare", 0
+s_enotf:  db "Non trovato", 0
+s_enew:   db "File nuovo", 0
+s_eopen:  db "Non apro il file", 0
+s_ebin:   db "File binario: sola lettura", 0
+s_edir:   db "E' una cartella", 0
+s_esaved: db "Salvato: ", 0
+s_ebytes: db " byte", 0
+s_esave:  db "Non salvo", 0
+s_etitle: db "Ninfea - ", 0
+s_enoname: db "Senza nome", 0
+s_estar:  db " *", 0
+s_ebullet: db 7, 0
+s_erotag: db "sola lettura", 0
+s_eq_open: db "Apri: ", 0
+s_eq_saveas: db "Salva come: ", 0
+s_eq_find: db "Cerca: ", 0
+s_eq_goto: db "Vai alla riga: ", 0
+s_eq_quit: db "Ci sono modifiche non salvate. Uscire lo stesso? (s/n)", 0
+s_erow:   db "Riga ", 0
+s_ecol:   db ", colonna ", 0
+s_esel1:  db "   (", 0
+s_esel2:  db " byte selezionati)", 0
+s_ekeys:  db "Ctrl-S salva   Ctrl-F cerca   Ctrl-Z annulla   Ctrl-Q esci", 0
+s_ekeys_n equ $ - s_ekeys - 1
 s_napp1:  db " applicazione", 0
 s_akeys:  db "Scrivi per cercare   Esc chiudi", 0
 s_akeys_n equ $ - s_akeys - 1
@@ -185,14 +223,14 @@ bn_file:  db "File", 0
 bn_gir:   db "Girino", 0
 bn_term:  db "Terminale", 0
 bn_top:   db "Processi", 0
-bn_vi:    db "Editor vi", 0
+bn_vi:    db "Editor di testo", 0
 be_top:   db "top", 0
 ; native: nome, comando, opzioni (1 = da terminale) | disegno << 8, colore
 builtins: dq bn_file, s_stagno, IK_FOLDER << 8, 0
           dq bn_gir, s_girino, IK_LETTER << 8, 0x2E8B57
           dq bn_term, s_term, IK_TERM << 8, 0
           dq bn_top, be_top, 1 | IK_BARS << 8, 0
-          dq bn_vi, s_vi, 1 | IK_PAGE << 8, 0
+          dq bn_vi, s_ninfea, IK_PAGE << 8, 0
           dq 0
 tilecol:  dd 0xE66100, 0x9141AC, 0x1C71D8, 0x2E8B57, 0xC64600, 0x613583, 0x26A269, 0xA51D2D
 s_ph:     db "Cerca applicazioni, programmi, file e cartelle", 0
@@ -242,7 +280,7 @@ help:     db "Stagno", 0, "il file manager di Frog", 0
           db "F2", 0, "rinomina", 0
           db "F7, Ctrl-N", 0, "nuova cartella", 0
           db "Canc", 0, "elimina", 0
-          db "F4", 0, "modifica con vi", 0
+          db "F4", 0, "modifica (Ninfea)", 0
           db "F5, Ctrl-R", 0, "ricarica", 0
           db "Ctrl-H", 0, "file nascosti", 0
           db "Ctrl-F", 0, "cerca programmi e file", 0
@@ -335,6 +373,38 @@ amatch:   resd MAXAPP
 apooln:   resd 1
 napps:    resd 1
 nam:      resd 1                ; applicazioni che corrispondono alla ricerca
+eb:       resq 1                ; ninfea: il gap buffer
+eg0:      resq 1
+eg1:      resq 1
+e_line:   resq 1                ; riga del cursore (da 0)
+e_nl:     resq 1                ; righe
+e_top:    resq 1                ; inizio della prima riga mostrata
+e_tl:     resq 1                ; e il suo numero
+e_want:   resq 1                ; colonna voluta andando su e giu' (-1 = quella attuale)
+e_anchor: resq 1                ; l'altro capo della selezione (-1 = nessuna)
+undo_p:   resq 1
+undo_n:   resq 1
+clip_p:   resq 1
+clip_n:   resq 1
+o_top:    resq 1
+o_line:   resq 1
+o_nl:     resq 1
+lstart:   resq MAXROWS + 1      ; dove comincia ogni riga dello schermo
+fname:    resb 4096
+e_left:   resd 1                ; prima colonna mostrata
+e_gw:     resd 1
+e_cvis:   resd 1
+e_crow:   resd 1
+e_ccol:   resd 1
+o_left:   resd 1
+o_mod:    resb 1
+o_sel:    resb 1
+emode:    resb 1                ; 1 = ninfea
+btn_down: resb 1
+e_mod:    resb 1
+e_ro:     resb 1
+e_merge:  resb 1
+e_mergd:  resb 1
 smode:    resb 1                ; 1 = finestra di ricerca
 indexing: resb 1
 view:     resb 1                ; 0 griglia, 1 elenco
@@ -818,7 +888,14 @@ handle:
     mov eax, [rbx + 4]
     mov [pend_h], eax
     jmp .r
-.close: mov byte [running], 0
+.close: cmp byte [emode], 0      ; ninfea con modifiche: prima si chiede
+    je .cl0
+    cmp byte [e_mod], 0
+    je .cl0
+    mov dword [mode], E_QUIT
+    or dword [dirt], D_FTR
+    jmp .r
+.cl0: mov byte [running], 0
     jmp .r
 .reg: test esi, esi
     jnz .r
@@ -868,12 +945,22 @@ handle:
     mov eax, [rbx + 8]
     sar eax, 8
     mov [ptr_y], eax
+    cmp byte [btn_down], 0      ; trascinando nell'editor: selezione
+    je .r
+    cmp byte [emode], 0
+    je .r
+    call e_drag
     jmp .r
 .button: cmp dword [rbx + 8], 0x110     ; BTN_LEFT
     jne .r
     cmp dword [rbx + 12], 1
-    jne .r
-    call click
+    je .press
+    mov byte [btn_down], 0
+    cmp byte [emode], 0
+    je .r
+    call e_release
+    jmp .r
+.press: call click
     jmp .r
 .axis: cmp dword [rbx + 4], 0           ; solo verticale
     jne .r
@@ -893,7 +980,11 @@ handle:
     cmp byte [view], 0
     je .ax1
     imul edi, eax, 3
-.ax1: call scroll_by
+.ax1: cmp byte [emode], 0
+    je .ax2
+    call e_scroll
+    jmp .r
+.ax2: call scroll_by
     jmp .r
 .kbd: cmp esi, 3
     je .key
@@ -951,7 +1042,16 @@ handle:
 
 ; repeatable: edi = tasto -> zf = 0 se si ripete tenendolo premuto
 repeatable:
-    cmp edi, 28                 ; Invio
+    cmp byte [emode], 0         ; nell'editor si ripete anche Invio e Canc
+    je .fm
+    cmp edi, 1
+    je .no
+    cmp edi, 59
+    jb .yes
+    cmp edi, 68
+    jbe .no
+    jmp .yes
+.fm: cmp edi, 28                 ; Invio
     je .no
     cmp edi, 96
     je .no
@@ -1368,7 +1468,13 @@ draw_fit:
 ; layout: barra laterale, voci per riga e altezza delle righe secondo vista e finestra
 layout:
     xor eax, eax
-    cmp byte [smode], 0
+    cmp byte [emode], 0
+    je .ne
+    mov [sbw], eax
+    mov dword [per], 1
+    mov dword [rowh], LINEH
+    ret
+.ne: cmp byte [smode], 0
     je .fm
     mov [sbw], eax
     mov byte [view], 0          ; campo vuoto: la griglia delle applicazioni
@@ -1659,6 +1765,8 @@ icon_big:
 ; ---------------------------------------------------------------- disegno delle parti
 ; draw_header: indietro, avanti, il percorso a pezzi cliccabili, la vista
 draw_header:
+    cmp byte [emode], 0
+    jne e_header
     cmp byte [smode], 0
     jne s_header
     push rbx
@@ -1922,6 +2030,8 @@ draw_side:
 
 ; draw_vrow: edi = riga sullo schermo (griglia: una fila di celle)
 draw_vrow:
+    cmp byte [emode], 0
+    jne e_row
     cmp byte [smode], 0
     jne s_row
     push rbx
@@ -2066,6 +2176,8 @@ draw_vrow:
     ret
 
 draw_footer:
+    cmp byte [emode], 0
+    jne e_footer
     cmp byte [smode], 0
     jne s_footer
     push rbx
@@ -2257,7 +2369,10 @@ redraw:
 .side: test dword [dirt], D_ALL
     jz .rows
     call draw_side
-.rows: call rows_draw
+.rows: cmp byte [emode], 0
+    je .rw
+    call e_prep
+.rw: call rows_draw
     mov r14d, eax
     xor ebx, ebx
 .rl: cmp ebx, r14d
@@ -3053,15 +3168,11 @@ edit_sel:
     cmp ecx, T_DIR
     je .r
     call sel_path
-    lea rax, [s_term]
+    lea rax, [s_ninfea]
     mov [argv], rax
-    lea rax, [s_e]
-    mov [argv + 8], rax
-    lea rax, [s_vi]
-    mov [argv + 16], rax
     lea rax, [path]
-    mov [argv + 24], rax
-    mov qword [argv + 32], 0
+    mov [argv + 8], rax
+    mov qword [argv + 16], 0
     jmp spawn
 .r: ret
 
@@ -3243,7 +3354,12 @@ key_press:
     jne .mk0
     pop rbx
     ret
-.m0: cmp byte [smode], 0
+.m0: cmp byte [emode], 0
+    je .m01
+    call e_key
+    pop rbx
+    ret
+.m01: cmp byte [smode], 0
     je .m00
     call s_key
     pop rbx
@@ -3499,6 +3615,8 @@ jump_to:
 
 ; click: tasto sinistro in (ptr_x, ptr_y)
 click:
+    cmp byte [emode], 0
+    jne e_click
     push rbx
     cmp dword [msgn], 0
     je .c0
@@ -3704,11 +3822,11 @@ open_file:
     mov [argv + 40], rax
     mov qword [argv + 48], 0
     jmp spawn
-.less: lea rax, [s_less]        ; frogterm -e less file
-    mov [argv + 16], rax
+.less: lea rax, [s_ninfea]      ; il resto: ninfea file
+    mov [argv], rax
     lea rax, [path]
-    mov [argv + 24], rax
-    mov qword [argv + 32], 0
+    mov [argv + 8], rax
+    mov qword [argv + 16], 0
     jmp spawn
 
 ; ff_script: -> rax = lo script di avvio di Firefox che c'e' (0 se nessuno)
@@ -4696,6 +4814,8 @@ super_main:
 
 ; start_view: la prima cosa da mostrare (la cartella, o l'indice per la ricerca)
 start_view:
+    cmp byte [emode], 0
+    jne e_init
     cmp byte [smode], 0
     je load_dir
     mov edi, TOP
@@ -5617,6 +5737,2025 @@ app_launch:
     pop rbx
     ret
 
+; ================================================================ ninfea
+; ninfea [file]: l'editor di testo (stagno lanciato col nome "ninfea").
+; Il testo sta in un gap buffer: [0, g0) e [g1, EBSZ), il buco e' il cursore;
+; scrivere e cancellare spostano solo il buco. Righe del cursore e della cima
+; contate a ogni passo, mai ricontando il file. Font a larghezza fissa.
+; Annulla: un registro di inserimenti e cancellazioni (battute consecutive
+; insieme). Appunti interni al programma.
+
+; e_len: -> rax = lunghezza del testo
+e_len:
+    mov rax, [eg0]
+    add rax, EBSZ
+    sub rax, [eg1]
+    ret
+
+; e_at: rsi = posizione -> eax = byte (0 oltre la fine). Tocca solo rax.
+e_at:
+    cmp rsi, [eg0]
+    jae .b
+    mov rax, [eb]
+    movzx eax, byte [rax + rsi]
+    ret
+.b: mov rax, rsi
+    sub rax, [eg0]
+    add rax, [eg1]
+    cmp rax, EBSZ
+    jae .z
+    add rax, [eb]
+    movzx eax, byte [rax]
+    ret
+.z: xor eax, eax
+    ret
+
+; e_cnt: rsi = byte, rcx = quanti -> rax = quanti "\n" (rsi, rcx restano)
+e_cnt:
+    push rsi
+    push rcx
+    xor eax, eax
+    test rcx, rcx
+    jz .d
+.l: cmp byte [rsi], 10
+    jne .n
+    inc rax
+.n: inc rsi
+    dec rcx
+    jnz .l
+.d: pop rcx
+    pop rsi
+    ret
+
+; e_move: rdi = nuova posizione del cursore (il buco va li')
+e_move:
+    mov rax, [eg0]
+    cmp rdi, rax
+    je .r
+    jb .back
+    mov rcx, rdi                ; avanti: [g1, g1+d) -> [g0, g0+d)
+    sub rcx, rax
+    mov rsi, [eb]
+    add rsi, [eg1]
+    call e_cnt
+    add [e_line], rax
+    mov rdi, [eb]
+    add rdi, [eg0]
+    add [eg0], rcx
+    add [eg1], rcx
+    rep movsb
+.r: ret
+.back: mov rcx, rax             ; indietro: [pos, g0) -> [g1-d, g1), copiando dalla fine
+    sub rcx, rdi
+    mov rsi, [eb]
+    add rsi, rdi
+    call e_cnt
+    sub [e_line], rax
+    sub [eg0], rcx
+    sub [eg1], rcx
+    mov rdi, [eb]
+    add rdi, [eg1]
+    lea rsi, [rsi + rcx - 1]
+    lea rdi, [rdi + rcx - 1]
+    std
+    rep movsb
+    cld
+    ret
+
+; e_ro_msg: -> zf = 0 (e un messaggio) se il file e' di sola lettura
+e_ro_msg:
+    cmp byte [e_ro], 0
+    je .r
+    call sb_reset
+    lea rsi, [s_ero]
+    call sb_str
+    mov dword [msgcol], C_ERR
+    call set_msg
+    test rsp, rsp
+.r: ret
+
+; e_insert: rsi = byte, rcx = quanti, edx = 1 per registrarlo (annulla)
+e_insert:
+    push rbx
+    push rsi
+    push rcx
+    push rdx
+    call e_ro_msg
+    pop rdx
+    pop rcx
+    pop rsi
+    jnz .r
+    mov rax, [eg1]
+    sub rax, [eg0]
+    cmp rcx, rax
+    jbe .ok
+    call sb_reset
+    lea rsi, [s_ebig]
+    call sb_str
+    mov dword [msgcol], C_ERR
+    call set_msg
+    jmp .r
+.ok: test edx, edx
+    jz .nl
+    push rsi
+    push rcx
+    mov rdi, [eg0]
+    call undo_ins
+    pop rcx
+    pop rsi
+.nl: call e_cnt
+    add [e_line], rax
+    add [e_nl], rax
+    mov rbx, [eg0]              ; prima della cima: la cima si sposta
+    cmp rbx, [e_top]
+    jae .cp
+    add [e_top], rcx
+    add [e_tl], rax
+.cp: mov rdi, [eb]
+    add rdi, [eg0]
+    add [eg0], rcx
+    rep movsb
+    mov byte [e_mod], 1
+.r: pop rbx
+    ret
+
+; e_del: rdi = posizione, rcx = quanti, edx = 1 per registrarlo
+e_del:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov r12, rcx
+    mov r13d, edx
+    call e_ro_msg
+    jnz .r
+    test r12, r12
+    jz .r
+    mov rdi, rbx
+    call e_move
+    mov rsi, [eb]
+    add rsi, [eg1]
+    mov rcx, r12
+    call e_cnt
+    sub [e_nl], rax
+    test r13d, r13d
+    jz .nl
+    push rax
+    mov rdi, rbx
+    mov rsi, [eb]
+    add rsi, [eg1]
+    mov rcx, r12
+    call undo_del
+    pop rax
+.nl: add [eg1], r12
+    mov byte [e_mod], 1
+    lea rcx, [rbx + r12]        ; la cima: prima, dentro o dopo cio' che sparisce
+    cmp rcx, [e_top]
+    ja .in
+    sub [e_top], r12
+    sub [e_tl], rax
+    jmp .r
+.in: cmp rbx, [e_top]
+    jae .r
+    mov rsi, rbx
+    call e_linestart
+    mov [e_top], rax
+    mov rax, [e_line]
+    mov [e_tl], rax
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+
+; --- annulla: record [tipo][pos][lunghezza][dati][lunghezza del record]
+; undo_last: -> rax = record in cima (0 se nessuno)
+undo_last:
+    mov rax, [undo_n]
+    test rax, rax
+    jz .r
+    mov rcx, [undo_p]
+    mov edx, [rcx + rax - 4]
+    sub rax, rdx
+    add rax, rcx
+.r: ret
+
+; undo_ins: rdi = posizione, rcx = quanti
+undo_ins:
+    cmp byte [e_merge], 0
+    je .new
+    call undo_last
+    test rax, rax
+    jz .new
+    cmp dword [rax], 1
+    jne .new
+    mov edx, [rax + 4]
+    add edx, [rax + 8]
+    cmp edx, edi
+    jne .new
+    add [rax + 8], ecx          ; continua l'inserimento di prima
+    ret
+.new: mov rax, [undo_n]
+    add rax, 16
+    cmp rax, UNDOSZ
+    jbe .ok
+    mov qword [undo_n], 0       ; pieno: la storia ricomincia
+.ok: mov rax, [undo_p]
+    add rax, [undo_n]
+    mov dword [rax], 1
+    mov [rax + 4], edi
+    mov [rax + 8], ecx
+    mov dword [rax + 12], 16
+    add qword [undo_n], 16
+    mov byte [e_merge], 1
+    ret
+
+; undo_del: rdi = posizione, rsi = byte cancellati, rcx = quanti
+undo_del:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rcx
+    mov rax, [undo_n]           ; ci sta?
+    lea rax, [rax + r13 + 16]
+    cmp rax, UNDOSZ
+    jbe .fit
+    mov qword [undo_n], 0
+    lea rax, [r13 + 16]
+    cmp rax, UNDOSZ
+    ja .r                       ; troppo grande anche da solo: niente storia
+.fit: cmp byte [e_mergd], 0
+    je .new
+    call undo_last
+    test rax, rax
+    jz .new
+    cmp dword [rax], 2
+    jne .new
+    mov edx, [rax + 4]
+    cmp rdx, rbx
+    je .app                     ; Canc: stessa posizione, in coda
+    lea rcx, [rbx + r13]
+    cmp rcx, rdx
+    jne .new
+    ; Backspace: i byte nuovi vanno davanti a quelli del record
+    mov r8, rax
+    mov ecx, [r8 + 8]
+    add ecx, 4                  ; dati + chiusura si spostano di r13
+    lea rsi, [r8 + 12 + rcx - 1]
+    lea rdi, [rsi + r13]
+    std
+    rep movsb
+    cld
+    lea rdi, [r8 + 12]
+    mov rsi, r12
+    mov rcx, r13
+    rep movsb
+    mov [r8 + 4], ebx
+    add [r8 + 8], r13d
+    mov eax, [r8 + 8]
+    add eax, 16
+    mov ecx, [r8 + 8]
+    mov [r8 + 12 + rcx], eax
+    add [undo_n], r13
+    jmp .r
+.app: mov r8, rax
+    mov ecx, [r8 + 8]
+    lea rdi, [r8 + 12 + rcx]    ; al posto della chiusura
+    mov rsi, r12
+    mov rcx, r13
+    rep movsb
+    add [r8 + 8], r13d
+    mov eax, [r8 + 8]
+    add eax, 16
+    mov [rdi], eax
+    add [undo_n], r13
+    jmp .r
+.new: mov rax, [undo_p]
+    add rax, [undo_n]
+    mov dword [rax], 2
+    mov [rax + 4], ebx
+    mov [rax + 8], r13d
+    lea rdi, [rax + 12]
+    mov rsi, r12
+    mov rcx, r13
+    rep movsb
+    lea eax, [r13 + 16]
+    mov [rdi], eax
+    add [undo_n], rax
+    mov byte [e_mergd], 1
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+
+e_undo:
+    call undo_last
+    test rax, rax
+    jnz .go
+    call sb_reset
+    lea rsi, [s_enoundo]
+    call sb_str
+    mov dword [msgcol], C_DIM
+    jmp set_msg
+.go: push rbx
+    mov rbx, rax
+    mov eax, [rbx + 12]
+    sub [undo_n], rax
+    mov byte [e_merge], 0
+    mov byte [e_mergd], 0
+    mov qword [e_anchor], -1
+    cmp dword [rbx], 1
+    jne .d
+    mov edi, [rbx + 4]          ; un inserimento: si cancella
+    mov ecx, [rbx + 8]
+    xor edx, edx
+    call e_del
+    jmp .c
+.d: mov edi, [rbx + 4]          ; una cancellazione: si rimette
+    call e_move
+    lea rsi, [rbx + 12]
+    mov ecx, [rbx + 8]
+    xor edx, edx
+    call e_insert
+.c: mov qword [e_want], -1
+    call e_center
+    pop rbx
+    ret
+
+; --- righe e colonne
+; e_linestart: rsi = posizione -> rax = inizio della sua riga
+e_linestart:
+    mov rcx, rsi
+.l: test rcx, rcx
+    jz .d
+    lea rsi, [rcx - 1]
+    call e_at
+    cmp eax, 10
+    je .d
+    dec rcx
+    jmp .l
+.d: mov rax, rcx
+    ret
+
+; e_lineend: rsi = posizione -> rax = il suo "\n" (o la fine)
+e_lineend:
+    push rbx
+    mov rbx, rsi
+    call e_len
+    mov rcx, rax
+.l: cmp rbx, rcx
+    jae .d
+    mov rsi, rbx
+    call e_at
+    cmp eax, 10
+    je .d
+    inc rbx
+    jmp .l
+.d: mov rax, rbx
+    pop rbx
+    ret
+
+; e_next / e_prev: rsi = posizione -> rax = carattere dopo / prima (UTF-8 intero)
+e_next:
+    push rbx
+    lea rbx, [rsi + 1]
+    call e_len
+    mov rcx, rax
+.l: cmp rbx, rcx
+    jae .d
+    mov rsi, rbx
+    call e_at
+    and eax, 0xC0
+    cmp eax, 0x80
+    jne .d
+    inc rbx
+    jmp .l
+.d: mov rax, rbx
+    pop rbx
+    ret
+e_prev:
+    mov rcx, rsi
+.l: test rcx, rcx
+    jz .d
+    dec rcx
+    mov rsi, rcx
+    call e_at
+    and eax, 0xC0
+    cmp eax, 0x80
+    je .l
+.d: mov rax, rcx
+    ret
+
+; e_col: rsi = posizione -> eax = colonna sullo schermo (tab ogni 8)
+e_col:
+    push rbx
+    push r12
+    mov rbx, rsi
+    call e_linestart
+    mov rsi, rax
+    xor r12d, r12d
+.l: cmp rsi, rbx
+    jae .d
+    call e_at
+    inc rsi
+    cmp eax, 9
+    jne .n
+    add r12d, 8
+    and r12d, -8
+    jmp .l
+.n: and eax, 0xC0
+    cmp eax, 0x80
+    je .l
+    inc r12d
+    jmp .l
+.d: mov eax, r12d
+    pop r12
+    pop rbx
+    ret
+
+; e_atcol: rsi = inizio di una riga, edx = colonna -> rax = posizione li' (o fine riga)
+e_atcol:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rsi
+    xor r12d, r12d
+    mov r13d, edx
+    call e_len
+    mov r8, rax
+.l: cmp r12d, r13d
+    jae .d
+    cmp rbx, r8
+    jae .d
+    mov rsi, rbx
+    call e_at
+    cmp eax, 10
+    je .d
+    lea ecx, [r12 + 1]
+    cmp eax, 9
+    jne .w
+    lea ecx, [r12 + 8]
+    and ecx, -8
+.w: mov r12d, ecx
+    mov rsi, rbx
+    push r8
+    call e_next
+    pop r8
+    mov rbx, rax
+    jmp .l
+.d: mov rax, rbx
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; e_ch: rsi = posizione -> eax = carattere del font, rsi = dopo (UTF-8)
+e_ch:
+    call e_at
+    inc rsi
+    cmp eax, 0x80
+    jb .r
+    cmp eax, 0xC0
+    jb .bad
+    mov edx, eax
+    mov ecx, 1
+    and edx, 31
+    cmp eax, 0xE0
+    jb .c
+    mov ecx, 2
+    and edx, 15
+    cmp eax, 0xF0
+    jb .c
+    mov ecx, 3
+    and edx, 7
+.c: call e_at
+    mov r9d, eax
+    and r9d, 0xC0
+    cmp r9d, 0x80
+    jne .bad
+    inc rsi
+    shl edx, 6
+    and eax, 63
+    or edx, eax
+    dec ecx
+    jnz .c
+    lea r9, [umap]
+.u: movzx eax, word [r9]
+    test eax, eax
+    jz .bad
+    add r9, 4
+    cmp eax, edx
+    jne .u
+    movzx eax, word [r9 - 2]
+.r: ret
+.bad: mov eax, '?'
+    ret
+
+; e_metrics: larghezza dei numeri di riga, colonne visibili
+e_metrics:
+    mov rax, [e_nl]
+    mov ecx, 1
+    mov r8d, 10
+.l: cmp rax, 10
+    jb .d
+    xor edx, edx
+    div r8
+    inc ecx
+    jmp .l
+.d: cmp ecx, 2
+    jae .g
+    mov ecx, 2
+.g: shl ecx, 3
+    add ecx, 16
+    mov [e_gw], ecx
+    mov eax, [winw]
+    sub eax, ecx
+    sub eax, 16
+    shr eax, 3
+    cmp eax, 1
+    jge .v
+    mov eax, 1
+.v: mov [e_cvis], eax
+    ret
+
+; e_up / e_down: una riga su o giu', alla colonna voluta
+e_wantcol:
+    cmp qword [e_want], -1
+    jne .r
+    mov rsi, [eg0]
+    call e_col
+    mov [e_want], rax
+.r: ret
+e_up:
+    call e_wantcol
+    mov rsi, [eg0]
+    call e_linestart
+    test rax, rax
+    jz .top
+    lea rsi, [rax - 1]
+    call e_linestart
+    mov rsi, rax
+    mov edx, [e_want]
+    call e_atcol
+    mov rdi, rax
+    jmp e_move
+.top: xor edi, edi
+    jmp e_move
+e_down:
+    call e_wantcol
+    mov rsi, [eg0]
+    call e_lineend
+    push rax
+    call e_len
+    pop rcx
+    cmp rcx, rax
+    jae .end
+    lea rsi, [rcx + 1]
+    mov edx, [e_want]
+    call e_atcol
+    mov rdi, rax
+    jmp e_move
+.end: mov rdi, rax
+    jmp e_move
+
+; e_center: la riga del cursore a meta' della finestra
+e_center:
+    push rbx
+    call rows_full
+    shr eax, 1
+    mov rbx, [e_line]
+    sub rbx, rax
+    jns .a
+    xor ebx, ebx
+.a: mov [e_tl], rbx
+    mov rsi, [eg0]
+    call e_linestart
+    mov rcx, [e_line]
+    sub rcx, rbx                ; righe da risalire
+.l: test rcx, rcx
+    jz .d
+    test rax, rax
+    jz .d
+    push rcx
+    lea rsi, [rax - 1]
+    call e_linestart
+    pop rcx
+    dec rcx
+    jmp .l
+.d: mov [e_top], rax
+    pop rbx
+    ret
+
+; e_fix_view: la cima e la colonna di partenza seguono il cursore
+e_fix_view:
+    push rbx
+    push r12
+    call e_metrics
+    call rows_full
+    mov r12d, eax
+    mov rax, [e_line]
+    cmp rax, [e_tl]
+    jae .down
+    mov rbx, [e_tl]             ; sopra: si risale
+    sub rbx, rax
+.u: test rbx, rbx
+    jz .h
+    mov rax, [e_top]
+    test rax, rax
+    jz .h
+    lea rsi, [rax - 1]
+    call e_linestart
+    mov [e_top], rax
+    dec qword [e_tl]
+    dec rbx
+    jmp .u
+.down: mov rbx, [e_tl]
+    add rbx, r12
+    sub rax, rbx
+    jb .h
+    lea rbx, [rax + 1]          ; sotto: si scende
+.dl: test rbx, rbx
+    jz .h
+    mov rsi, [e_top]
+    call e_lineend
+    inc rax
+    mov [e_top], rax
+    inc qword [e_tl]
+    dec rbx
+    jmp .dl
+.h: mov rsi, [eg0]              ; in orizzontale
+    call e_col
+    mov ecx, [e_left]
+    cmp eax, ecx
+    jae .h2
+    sub eax, 8
+    jns .h1
+    xor eax, eax
+.h1: mov [e_left], eax
+    jmp .r
+.h2: add ecx, [e_cvis]
+    cmp eax, ecx
+    jb .r
+    sub eax, [e_cvis]
+    add eax, 8
+    mov [e_left], eax
+.r: pop r12
+    pop rbx
+    ret
+
+; e_scroll: edi = righe (rotella): si muove la vista, non il cursore
+e_scroll:
+    push rbx
+    mov ebx, edi
+.l: test ebx, ebx
+    jz .d
+    js .up
+    mov rax, [e_tl]
+    inc rax
+    cmp rax, [e_nl]
+    jae .d
+    mov rsi, [e_top]
+    call e_lineend
+    inc rax
+    mov [e_top], rax
+    inc qword [e_tl]
+    dec ebx
+    jmp .l
+.up: cmp qword [e_tl], 0
+    je .d
+    mov rsi, [e_top]
+    dec rsi
+    call e_linestart
+    mov [e_top], rax
+    dec qword [e_tl]
+    inc ebx
+    jmp .l
+.d: or dword [dirt], D_ALL
+    pop rbx
+    ret
+
+; e_sel: -> rax, rdx = inizio e fine della selezione (zf = 1 se non c'e')
+e_sel:
+    mov rax, [e_anchor]
+    mov rdx, [eg0]
+    cmp rax, -1
+    je .no
+    cmp rax, rdx
+    je .no
+    jb .r
+    xchg rax, rdx
+.r: test rsp, rsp
+    ret
+.no: cmp eax, eax
+    ret
+
+; e_delsel: cancella la selezione, se c'e' -> eax = 1 se c'era
+e_delsel:
+    call e_sel
+    jz .no
+    mov byte [e_mergd], 0
+    mov byte [e_merge], 0
+    mov rdi, rax
+    mov rcx, rdx
+    sub rcx, rax
+    mov edx, 1
+    call e_del
+    mov qword [e_anchor], -1
+    mov byte [e_mergd], 0
+    mov eax, 1
+    ret
+.no: xor eax, eax
+    ret
+
+; e_copy: la selezione negli appunti
+e_copy:
+    call e_sel
+    jz .r
+    push rbx
+    mov rbx, rax
+    mov rcx, rdx
+    sub rcx, rax
+    cmp rcx, CLIPSZ
+    jbe .n
+    mov ecx, CLIPSZ
+.n: mov [clip_n], rcx
+    mov rdi, [clip_p]
+.l: test rcx, rcx
+    jz .d
+    mov rsi, rbx
+    call e_at
+    stosb
+    inc rbx
+    dec rcx
+    jmp .l
+.d: pop rbx
+.r: ret
+
+; e_type: eax = carattere Unicode da scrivere
+e_type:
+    lea rdi, [abuf]
+    cmp eax, 0x80
+    jae .u2
+    stosb
+    jmp .ins
+.u2: cmp eax, 0x800
+    jae .u3
+    mov ecx, eax
+    shr ecx, 6
+    or cl, 0xC0
+    mov [rdi], cl
+    and al, 63
+    or al, 0x80
+    mov [rdi + 1], al
+    add rdi, 2
+    jmp .ins
+.u3: mov ecx, eax
+    shr ecx, 12
+    or cl, 0xE0
+    mov [rdi], cl
+    mov ecx, eax
+    shr ecx, 6
+    and cl, 63
+    or cl, 0x80
+    mov [rdi + 1], cl
+    and al, 63
+    or al, 0x80
+    mov [rdi + 2], al
+    add rdi, 3
+.ins: lea rcx, [abuf]
+    sub rdi, rcx
+    push rdi
+    call e_delsel
+    pop rcx
+    lea rsi, [abuf]
+    mov edx, 1
+    mov byte [e_mergd], 0
+    call e_insert
+    mov qword [e_want], -1
+    ret
+
+; e_enter: a capo, con lo stesso rientro della riga
+e_enter:
+    push rbx
+    call e_delsel
+    lea rdi, [abuf]
+    mov byte [rdi], 10
+    mov rsi, [eg0]
+    call e_linestart
+    mov rbx, rax
+    mov r8d, 1
+.l: cmp rbx, [eg0]
+    jae .d
+    cmp r8d, 200
+    jae .d
+    mov rsi, rbx
+    call e_at
+    cmp eax, ' '
+    je .k
+    cmp eax, 9
+    jne .d
+.k: lea rcx, [abuf]
+    mov [rcx + r8], al
+    inc r8d
+    inc rbx
+    jmp .l
+.d: lea rsi, [abuf]
+    mov ecx, r8d
+    mov edx, 1
+    mov byte [e_mergd], 0
+    call e_insert
+    mov qword [e_want], -1
+    pop rbx
+    ret
+
+; e_find: dal cursore in avanti (e da capo), senza badare alle maiuscole
+e_find:
+    push rbx
+    push r12
+    push r13
+    mov r13d, [inpn]
+    test r13d, r13d
+    jz .r
+    call e_len
+    mov r12, rax
+    test r12, r12
+    jz .no
+    mov rbx, [eg0]
+    xor r8d, r8d                ; quante posizioni provate
+.p: cmp r8, r12
+    jae .no
+    cmp rbx, r12
+    jb .t
+    xor ebx, ebx
+.t: xor ecx, ecx
+.c: cmp ecx, r13d
+    jae .yes
+    lea rsi, [rbx + rcx]
+    call e_at
+    lea edx, [rax - 'A']
+    cmp edx, 26
+    jae .a
+    or eax, 32
+.a: lea rdx, [inp]
+    movzx edx, byte [rdx + rcx]
+    lea r9d, [rdx - 'A']
+    cmp r9d, 26
+    jae .b
+    or edx, 32
+.b: cmp eax, edx
+    jne .n
+    inc ecx
+    jmp .c
+.n: inc rbx
+    inc r8
+    jmp .p
+.yes: mov [e_anchor], rbx
+    lea rdi, [rbx + r13]
+    call e_move
+    mov qword [e_want], -1
+    call rows_full              ; fuori vista: al centro
+    mov rcx, [e_line]
+    sub rcx, [e_tl]
+    cmp rcx, rax
+    jb .r
+    call e_center
+    jmp .r
+.no: call sb_reset
+    lea rsi, [s_enotf]
+    call sb_str
+    mov dword [msgcol], C_ERR
+    call set_msg
+.r: pop r13
+    pop r12
+    pop rbx
+    ret
+
+; e_goto: la riga scritta nel campo
+e_goto:
+    xor eax, eax
+    xor ecx, ecx
+    lea rsi, [inp]
+.n: cmp ecx, [inpn]
+    jae .go
+    movzx edx, byte [rsi + rcx]
+    sub edx, '0'
+    cmp edx, 9
+    ja .go
+    imul rax, rax, 10
+    add rax, rdx
+    inc ecx
+    jmp .n
+.go: test rax, rax
+    jz .one
+    dec rax
+.one: push rbx
+    mov rbx, rax                ; righe da saltare
+    xor edi, edi
+    call e_move
+.l: test rbx, rbx
+    jz .d
+    mov rsi, [eg0]
+    call e_lineend
+    push rax
+    call e_len
+    pop rdi
+    cmp rdi, rax
+    jae .d
+    inc rdi
+    call e_move
+    dec rbx
+    jmp .l
+.d: mov qword [e_anchor], -1
+    mov qword [e_want], -1
+    call e_center
+    pop rbx
+    ret
+
+; --- file
+; wr_all: edi = descrittore, rsi = byte, rdx = quanti -> eax < 0 se errore
+wr_all:
+.l: test rdx, rdx
+    jz .ok
+    push rdi
+    push rsi
+    push rdx
+    mov eax, 1
+    syscall
+    pop rdx
+    pop rsi
+    pop rdi
+    test rax, rax
+    js .r
+    jz .ok
+    add rsi, rax
+    sub rdx, rax
+    jmp .l
+.ok: xor eax, eax
+.r: ret
+
+e_reset:
+    mov qword [eg0], 0
+    mov qword [eg1], EBSZ
+    mov qword [e_nl], 1
+    xor eax, eax
+    mov [e_line], rax
+    mov [e_top], rax
+    mov [e_tl], rax
+    mov [e_left], eax
+    mov [undo_n], rax
+    mov byte [e_mod], 0
+    mov byte [e_ro], 0
+    mov qword [e_want], -1
+    mov qword [e_anchor], -1
+    ret
+
+; e_load: fname -> il testo (un file che non c'e' e' un file nuovo)
+e_load:
+    push rbx
+    push r12
+    call e_reset
+    cmp byte [fname], 0
+    je .r
+    mov eax, 2
+    lea rdi, [fname]
+    mov esi, 0x80000
+    syscall
+    test eax, eax
+    jns .open
+    cmp eax, -2
+    jne .err
+    call sb_reset
+    lea rsi, [s_enew]
+    call sb_str
+    mov dword [msgcol], C_DIM
+    call set_msg
+    jmp .r
+.err: lea rsi, [s_eopen]
+    call sb_err
+    jmp .r
+.open: mov ebx, eax
+    mov eax, 5                  ; fstat
+    mov edi, ebx
+    lea rsi, [statb]
+    syscall
+    mov eax, [statb + 24]
+    and eax, 0xF000
+    cmp eax, 0x4000
+    je .dir
+    mov r12, [statb + 48]
+    cmp r12, EBSZ - (1 << 20)
+    ja .big
+    mov rsi, [eb]               ; in fondo al buffer: il buco resta davanti
+    add rsi, EBSZ
+    sub rsi, r12
+    mov [eg1], rsi
+    sub qword [eg1], 0
+    mov rax, [eb]
+    sub [eg1], rax
+    xor r12d, r12d              ; letti
+.rd: mov rax, [statb + 48]
+    sub rax, r12
+    jbe .rdd
+    mov rdx, rax
+    xor eax, eax
+    mov edi, ebx
+    mov rsi, [eb]
+    add rsi, [eg1]
+    add rsi, r12
+    syscall
+    test rax, rax
+    jle .rdd
+    add r12, rax
+    jmp .rd
+.rdd: mov rax, EBSZ             ; quanto letto davvero: il resto e' buco
+    sub rax, r12
+    mov rcx, [eg1]
+    mov [eg1], rax
+    cmp rcx, rax
+    je .cnt
+    mov rsi, [eb]               ; letto meno del previsto: si accosta in fondo
+    add rsi, rcx
+    mov rdi, [eb]
+    add rdi, rax
+    mov rcx, r12
+    lea rsi, [rsi + rcx - 1]
+    lea rdi, [rdi + rcx - 1]
+    std
+    rep movsb
+    cld
+.cnt: mov rsi, [eb]
+    add rsi, [eg1]
+    mov rcx, r12
+    call e_cnt
+    inc rax
+    mov [e_nl], rax
+    mov rcx, r12                ; un byte zero nei primi 4 KiB: binario
+    cmp rcx, 4096
+    jbe .bz
+    mov ecx, 4096
+.bz: mov rdi, [eb]
+    add rdi, [eg1]
+    xor eax, eax
+    repne scasb
+    jne .cl
+    mov byte [e_ro], 1
+    call sb_reset
+    lea rsi, [s_ebin]
+    call sb_str
+    mov dword [msgcol], C_ERR
+    call set_msg
+    jmp .cl
+.dir: lea rsi, [s_edir]
+    call .msg
+    jmp .cl
+.big: lea rsi, [s_ebig]
+    call .msg
+.cl: mov edi, ebx
+    mov eax, 3
+    syscall
+.r: pop r12
+    pop rbx
+    ret
+.msg: call sb_reset
+    call sb_str
+    mov dword [msgcol], C_ERR
+    jmp set_msg
+
+; e_save: fname <- il testo
+e_save:
+    cmp byte [e_ro], 0
+    je .w
+    jmp e_ro_msg
+.w: cmp byte [fname], 0
+    jne .go
+    mov dword [mode], E_SAVEAS  ; senza nome: si chiede
+    mov dword [inpn], 0
+    ret
+.go: push rbx
+    mov eax, 2
+    lea rdi, [fname]
+    mov esi, 0x80241            ; O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC
+    mov edx, 0o644
+    syscall
+    test eax, eax
+    js .err
+    mov ebx, eax
+    mov edi, ebx
+    mov rsi, [eb]
+    mov rdx, [eg0]
+    call wr_all
+    test eax, eax
+    js .werr
+    mov edi, ebx
+    mov rsi, [eb]
+    add rsi, [eg1]
+    mov rdx, EBSZ
+    sub rdx, [eg1]
+    call wr_all
+    test eax, eax
+    js .werr
+    mov edi, ebx
+    mov eax, 3
+    syscall
+    mov byte [e_mod], 0
+    call sb_reset
+    lea rsi, [s_esaved]
+    call sb_str
+    call e_len
+    call sb_num
+    lea rsi, [s_ebytes]
+    call sb_str
+    mov dword [msgcol], C_DIM
+    call set_msg
+    pop rbx
+    ret
+.werr: push rax
+    mov edi, ebx
+    mov eax, 3
+    syscall
+    pop rax
+.err: lea rsi, [s_esave]
+    pop rbx
+    jmp sb_err
+
+; e_title: "Ninfea - nome" (con * se modificato)
+e_basename:                     ; -> rsi = nome del file, senza cartella ("" se nessuno)
+    lea rsi, [fname]
+    mov rdi, rsi
+.l: lodsb
+    test al, al
+    jz .d
+    cmp al, '/'
+    jne .l
+    mov rdi, rsi
+    jmp .l
+.d: mov rsi, rdi
+    ret
+e_title:
+    call sb_reset
+    lea rsi, [s_etitle]
+    call sb_str
+    call e_basename
+    cmp byte [rsi], 0
+    jne .n
+    lea rsi, [s_enoname]
+.n: call sb_str
+    cmp byte [e_mod], 0
+    je .t
+    lea rsi, [s_estar]
+    call sb_str
+.t: mov edi, TOP
+    mov esi, 2
+    call w_req
+    lea rsi, [sbuf]
+    call w_str
+    jmp w_end
+
+; e_init: memoria (pigra), il file, la finestra
+e_init:
+    xor edi, edi
+    mov rsi, EBSZ + UNDOSZ + CLIPSZ
+    mov edx, 3
+    mov r10d, 0x22
+    mov r8, -1
+    xor r9d, r9d
+    mov eax, 9
+    syscall
+    test rax, rax
+    js die
+    mov [eb], rax
+    add rax, EBSZ
+    mov [undo_p], rax
+    add rax, UNDOSZ
+    mov [clip_p], rax
+    call e_load
+    call e_title
+    or dword [dirt], D_ALL | D_HDR | D_FTR
+    ret
+
+; --- disegno
+; e_prep: prima di disegnare le righe: dove comincia ciascuna, dov'e' il cursore
+e_prep:
+    push rbx
+    push r12
+    push r13
+    push r14
+    call e_metrics
+    call rows_draw
+    mov r12d, eax
+    mov rbx, [e_top]
+    mov r13, [e_tl]
+    xor r14d, r14d
+.l: cmp r14d, r12d
+    ja .c
+    lea rax, [r13 + r14]
+    lea rcx, [lstart]
+    cmp rax, [e_nl]
+    jb .v
+    mov qword [rcx + r14 * 8], -1
+    jmp .n
+.v: mov [rcx + r14 * 8], rbx
+    mov rsi, rbx
+    call e_lineend
+    lea rbx, [rax + 1]
+.n: inc r14d
+    jmp .l
+.c: mov rax, [e_line]
+    sub rax, [e_tl]
+    mov [e_crow], eax
+    mov rsi, [eg0]
+    call e_col
+    mov [e_ccol], eax
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; e_row: edi = riga dello schermo
+e_row:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 40                 ; selezione [0], [8]; fine [16]; dopo [24]; carattere [32], larghezza [36]
+    mov r12d, edi
+    imul r13d, edi, LINEH
+    add r13d, HB
+    call e_sel
+    jnz .s
+    mov rax, -1
+    mov rdx, rax
+.s: mov [rsp], rax
+    mov [rsp + 8], rdx
+    mov r8d, 0xFFFFFF           ; la riga del cursore un po' piu' scura
+    cmp r12d, [e_crow]
+    jne .bg
+    mov r8d, C_ODD
+.bg: mov edi, [e_gw]
+    mov esi, r13d
+    mov edx, [winw]
+    sub edx, edi
+    mov ecx, LINEH
+    call fill
+    xor edi, edi
+    mov esi, r13d
+    mov edx, [e_gw]
+    mov ecx, LINEH
+    mov r8d, C_SIDE
+    call fill
+    lea rax, [lstart]
+    mov rbx, [rax + r12 * 8]
+    cmp rbx, -1
+    je .r
+    call sb_reset               ; il numero della riga
+    mov rax, [e_tl]
+    add rax, r12
+    inc rax
+    call sb_num
+    mov edi, [e_gw]
+    sub edi, 8
+    mov eax, [sbn]
+    shl eax, 3
+    sub edi, eax
+    lea esi, [r13 + 1]
+    lea rdx, [sbuf]
+    mov ecx, [sbn]
+    mov r8d, C_DIM
+    cmp r12d, [e_crow]
+    jne .num
+    mov r8d, C_TEXT
+.num: call e_mono
+    call e_len
+    mov [rsp + 16], rax
+    xor r14d, r14d              ; colonna
+    mov ebp, [e_gw]
+    add ebp, 8                  ; x della colonna 0
+.c: cmp rbx, [rsp + 16]
+    jae .cur
+    mov rsi, rbx
+    call e_at
+    cmp eax, 10
+    je .nl
+    mov ecx, 1
+    cmp eax, 9
+    jne .ch
+    lea ecx, [r14 + 8]
+    and ecx, -8
+    sub ecx, r14d
+    mov dword [rsp + 32], ' '
+    lea rax, [rbx + 1]
+    mov [rsp + 24], rax
+    jmp .w
+.ch: mov rsi, rbx
+    push rcx
+    call e_ch
+    pop rcx
+    mov [rsp + 32], eax
+    mov [rsp + 24], rsi
+.w: mov [rsp + 36], ecx
+    mov eax, [e_left]           ; visibile?
+    add eax, [e_cvis]
+    cmp r14d, eax
+    jae .cur
+    lea eax, [r14 + rcx]
+    cmp eax, [e_left]
+    jbe .nx
+    mov edi, r14d
+    sub edi, [e_left]
+    jns .x
+    xor edi, edi
+.x: shl edi, 3
+    add edi, ebp
+    mov r15d, edi
+    cmp rbx, [rsp]              ; selezionato?
+    jb .g
+    cmp rbx, [rsp + 8]
+    jae .g
+    mov esi, r13d
+    mov edx, [rsp + 36]
+    shl edx, 3
+    mov ecx, LINEH
+    mov r8d, C_SELTX
+    call fill
+.g: mov edx, [rsp + 32]
+    cmp edx, ' '
+    je .nx
+    mov edi, r15d
+    lea esi, [r13 + 1]
+    mov ecx, C_TEXT
+    call glyph
+.nx: add r14d, [rsp + 36]
+    mov rbx, [rsp + 24]
+    jmp .c
+.nl: cmp rbx, [rsp]             ; il "\n" selezionato: un segno
+    jb .cur
+    cmp rbx, [rsp + 8]
+    jae .cur
+    mov edi, r14d
+    sub edi, [e_left]
+    js .cur
+    cmp edi, [e_cvis]
+    jae .cur
+    shl edi, 3
+    add edi, ebp
+    mov esi, r13d
+    mov edx, 6
+    mov ecx, LINEH
+    mov r8d, C_SELTX
+    call fill
+.cur: cmp r12d, [e_crow]        ; il cursore
+    jne .r
+    cmp byte [focused], 0
+    je .r
+    mov edi, [e_ccol]
+    sub edi, [e_left]
+    js .r
+    cmp edi, [e_cvis]
+    ja .r
+    shl edi, 3
+    add edi, ebp
+    dec edi
+    lea esi, [r13 + 1]
+    mov edx, 2
+    mov ecx, 16
+    mov r8d, C_TEXT
+    call fill
+.r: add rsp, 40
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; e_mono: edi = x, esi = y, rdx = testo ASCII, ecx = quanti, r8d = colore (a passo fisso)
+e_mono:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12d, edi
+    mov r13d, esi
+    mov rbx, rdx
+    mov r14d, ecx
+    mov r15d, r8d
+.l: test r14d, r14d
+    jz .d
+    movzx edx, byte [rbx]
+    mov edi, r12d
+    mov esi, r13d
+    mov ecx, r15d
+    call glyph
+    inc rbx
+    add r12d, 8
+    dec r14d
+    jmp .l
+.d: pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+e_header:
+    push rbx
+    mov eax, [winw]
+    FILL 0, 0, eax, HB, C_HDR
+    mov eax, [winw]
+    FILL 0, HB - 1, eax, 1, 0x245733
+    call e_basename
+    mov rbx, rsi
+    cmp byte [rsi], 0
+    jne .n
+    lea rbx, [s_enoname]
+.n: mov edi, 12
+    mov esi, 12
+    mov rdx, rbx
+    mov r8d, 0xFFFFFF
+    call textz
+    mov ebx, eax
+    cmp byte [e_mod], 0
+    je .ro
+    lea edi, [rbx + 6]
+    mov esi, 12
+    lea rdx, [s_ebullet]
+    mov r8d, 0xF2C75C
+    call textz
+    mov ebx, eax
+.ro: cmp byte [e_ro], 0
+    je .dir
+    lea edi, [rbx + 10]
+    mov esi, 12
+    lea rdx, [s_erotag]
+    mov r8d, C_DIS
+    call textz
+    mov ebx, eax
+.dir: call e_basename           ; la cartella, in chiaro
+    lea rdx, [fname]
+    mov rcx, rsi
+    sub rcx, rdx
+    jz .r
+    lea edi, [rbx + 14]
+    mov esi, 12
+    mov r8d, C_DIS
+    mov r9d, [winw]
+    sub r9d, edi
+    sub r9d, 12
+    cmp r9d, 20
+    jl .r
+    xor r10d, r10d
+    call draw_fit
+.r: pop rbx
+    ret
+
+e_footer:
+    push rbx
+    mov ebx, [winh]
+    sub ebx, FTR
+    mov r8d, C_FTR
+    cmp dword [mode], M_LIST
+    je .bg
+    mov r8d, C_ASK
+.bg: mov eax, [winw]
+    FILL 0, ebx, eax, FTR, r8d
+    mov eax, [winw]
+    FILL 0, ebx, eax, 1, 0xB4C0B7
+    add ebx, 4
+    call sb_reset
+    mov eax, [mode]
+    lea rsi, [s_eq_open]
+    cmp eax, E_OPEN
+    je .ask
+    lea rsi, [s_eq_saveas]
+    cmp eax, E_SAVEAS
+    je .ask
+    lea rsi, [s_eq_find]
+    cmp eax, E_FIND
+    je .ask
+    lea rsi, [s_eq_goto]
+    cmp eax, E_GOTO
+    je .ask
+    cmp eax, E_QUIT
+    je .quit
+    cmp dword [msgn], 0
+    jne .msg
+    lea rsi, [s_erow]           ; Riga N, colonna M
+    call sb_str
+    mov rax, [e_line]
+    inc rax
+    call sb_num
+    lea rsi, [s_ecol]
+    call sb_str
+    mov rsi, [eg0]
+    call e_col
+    inc eax
+    call sb_num
+    call e_sel
+    jz .st
+    sub rdx, rax
+    push rdx
+    lea rsi, [s_esel1]
+    call sb_str
+    pop rax
+    call sb_num
+    lea rsi, [s_esel2]
+    call sb_str
+.st: mov edi, 8
+    mov esi, ebx
+    lea rdx, [sbuf]
+    mov ecx, [sbn]
+    mov r8d, 0x404840
+    call text
+    cmp dword [winw], 600
+    jl .r
+    lea rdx, [s_ekeys]
+    mov ecx, s_ekeys_n
+    call tw
+    mov edi, [winw]
+    sub edi, 8
+    sub edi, eax
+    mov esi, ebx
+    lea rdx, [s_ekeys]
+    mov r8d, C_DIM
+    call textz
+    jmp .r
+.msg: mov edi, 8
+    mov esi, ebx
+    lea rdx, [msgbuf]
+    mov ecx, [msgn]
+    mov r8d, [msgcol]
+    call text
+    jmp .r
+.quit: mov edi, 8
+    mov esi, ebx
+    lea rdx, [s_eq_quit]
+    mov r8d, C_TEXT
+    call textz
+    jmp .r
+.ask: call sb_str
+    lea rsi, [inp]
+    mov ecx, [inpn]
+    call sb_mem
+    mov edi, 8
+    mov esi, ebx
+    lea rdx, [sbuf]
+    mov ecx, [sbn]
+    mov r8d, C_TEXT
+    call text
+    inc eax
+    FILL eax, ebx, 2, 16, C_TEXT
+.r: pop rbx
+    ret
+
+; --- eventi
+; e_begin / e_end: prima e dopo un'azione: cosa ridisegnare
+e_begin:
+    mov rax, [e_top]
+    mov [o_top], rax
+    mov eax, [e_left]
+    mov [o_left], eax
+    mov rax, [e_line]
+    mov [o_line], rax
+    mov rax, [e_nl]
+    mov [o_nl], rax
+    mov al, [e_mod]
+    mov [o_mod], al
+    call e_sel
+    setnz [o_sel]
+    ret
+e_end:
+    call e_fix_view
+    or dword [dirt], D_FTR
+    mov rax, [e_top]
+    cmp rax, [o_top]
+    jne .all
+    mov eax, [e_left]
+    cmp eax, [o_left]
+    jne .all
+    mov rax, [e_nl]
+    cmp rax, [o_nl]
+    jne .all
+    cmp byte [o_sel], 0
+    jne .all
+    call e_sel
+    jnz .all
+    lea rcx, [rowdirty]         ; solo le righe del cursore, prima e dopo
+    mov rax, [o_line]
+    sub rax, [e_tl]
+    js .m2
+    cmp rax, MAXROWS
+    jae .m2
+    mov byte [rcx + rax], 1
+.m2: mov rax, [e_line]
+    sub rax, [e_tl]
+    js .h
+    cmp rax, MAXROWS
+    jae .h
+    mov byte [rcx + rax], 1
+    jmp .h
+.all: or dword [dirt], D_ALL
+.h: mov al, [e_mod]
+    cmp al, [o_mod]
+    je .r
+    or dword [dirt], D_HDR
+    call e_title
+.r: ret
+
+; e_shift: con Shift la selezione parte (o continua), senza la si toglie
+e_shift:
+    test dword [mods], 1
+    jz .off
+    cmp qword [e_anchor], -1
+    jne .r
+    mov rax, [eg0]
+    mov [e_anchor], rax
+    ret
+.off: mov qword [e_anchor], -1
+.r: ret
+
+; e_key: ebx = tasto premuto
+e_key:
+    push r12
+    call e_begin
+    mov eax, [mode]
+    cmp eax, M_LIST
+    jne .prompt
+    test dword [mods], 4
+    jnz .ctrl
+    test dword [mods], 8        ; Alt: niente
+    jnz .done
+    cmp ebx, 105
+    je .left
+    cmp ebx, 106
+    je .right
+    cmp ebx, 103
+    je .up
+    cmp ebx, 108
+    je .down
+    cmp ebx, 102
+    je .home
+    cmp ebx, 107
+    je .end
+    cmp ebx, 104
+    je .pgup
+    cmp ebx, 109
+    je .pgdn
+    cmp ebx, 14
+    je .bs
+    cmp ebx, 111
+    je .del
+    cmp ebx, 28
+    je .enter
+    cmp ebx, 96
+    je .enter
+    cmp ebx, 15
+    je .tab
+    cmp ebx, 61
+    je .f3
+    cmp ebx, 1                  ; Esc: via la selezione
+    je .esc
+    mov edi, ebx
+    call key_char
+    cmp eax, ' '
+    jb .done
+    cmp eax, 127
+    je .done
+    call e_type
+    jmp .done
+.esc: mov qword [e_anchor], -1
+    jmp .done
+.left: call e_shift
+    mov rsi, [eg0]
+    call e_prev
+    mov rdi, rax
+    call e_move
+    jmp .mvh
+.right: call e_shift
+    mov rsi, [eg0]
+    call e_len
+    cmp rsi, rax
+    jae .mvh
+    call e_next
+    mov rdi, rax
+    call e_move
+    jmp .mvh
+.home: call e_shift
+    mov rsi, [eg0]
+    call e_linestart
+    mov rdi, rax
+    call e_move
+    jmp .mvh
+.end: call e_shift
+    mov rsi, [eg0]
+    call e_lineend
+    mov rdi, rax
+    call e_move
+    jmp .mvh
+.up: call e_shift
+    call e_up
+    jmp .mvd
+.down: call e_shift
+    call e_down
+    jmp .mvd
+.pgup: call e_shift
+    call rows_full
+    lea r12d, [rax - 1]
+.pu: call e_up
+    dec r12d
+    jg .pu
+    jmp .mvd
+.pgdn: call e_shift
+    call rows_full
+    lea r12d, [rax - 1]
+.pd: call e_down
+    dec r12d
+    jg .pd
+    jmp .mvd
+.mvh: mov qword [e_want], -1
+.mvd: mov byte [e_merge], 0
+    mov byte [e_mergd], 0
+    jmp .done
+.bs: mov byte [e_merge], 0
+    call e_delsel
+    test eax, eax
+    jnz .done
+    mov rsi, [eg0]
+    test rsi, rsi
+    jz .done
+    call e_prev
+    mov rdi, rax
+    mov rcx, [eg0]
+    sub rcx, rax
+    mov edx, 1
+    call e_del
+    mov qword [e_want], -1
+    jmp .done
+.del: mov byte [e_merge], 0
+    call e_delsel
+    test eax, eax
+    jnz .done
+    call e_len
+    mov rsi, [eg0]
+    cmp rsi, rax
+    jae .done
+    call e_next
+    mov rcx, rax
+    mov rdi, [eg0]
+    sub rcx, rdi
+    mov edx, 1
+    call e_del
+    mov qword [e_want], -1
+    jmp .done
+.enter: call e_enter
+    jmp .done
+.tab: mov eax, 9
+    call e_type
+    jmp .done
+.f3: call e_find
+    jmp .done
+.ctrl: cmp ebx, 102             ; Ctrl-Inizio / Ctrl-Fine
+    je .top
+    cmp ebx, 107
+    je .bot
+    cmp ebx, 128
+    jae .done
+    lea rax, [keytab]
+    movzx eax, word [rax + rbx * 2]
+    or eax, 32
+    cmp eax, 's'
+    je .save
+    cmp eax, 'z'
+    je .undo
+    cmp eax, 'c'
+    je .copy
+    cmp eax, 'x'
+    je .cut
+    cmp eax, 'v'
+    je .paste
+    cmp eax, 'a'
+    je .all
+    cmp eax, 'f'
+    je .find
+    cmp eax, 'l'
+    je .goto
+    cmp eax, 'o'
+    je .open
+    cmp eax, 'q'
+    je .quit
+    jmp .done
+.top: call e_shift
+    xor edi, edi
+    call e_move
+    jmp .mvh
+.bot: call e_shift
+    call e_len
+    mov rdi, rax
+    call e_move
+    jmp .mvh
+.save: call e_save
+    jmp .done
+.undo: call e_undo
+    jmp .done
+.copy: call e_copy
+    jmp .done
+.cut: call e_copy
+    call e_delsel
+    jmp .done
+.paste: mov rcx, [clip_n]
+    test rcx, rcx
+    jz .done
+    call e_delsel
+    mov rsi, [clip_p]
+    mov rcx, [clip_n]
+    mov edx, 1
+    mov byte [e_merge], 0
+    mov byte [e_mergd], 0
+    call e_insert
+    mov byte [e_merge], 0
+    mov qword [e_want], -1
+    jmp .done
+.all: mov qword [e_anchor], 0
+    call e_len
+    mov rdi, rax
+    call e_move
+    jmp .mvh
+.find: mov dword [mode], E_FIND
+    jmp .done
+.goto: mov dword [mode], E_GOTO
+    mov dword [inpn], 0
+    jmp .done
+.open: mov dword [mode], E_OPEN
+    mov dword [inpn], 0
+    jmp .done
+.quit: cmp byte [e_mod], 0
+    je .bye
+    mov dword [mode], E_QUIT
+    jmp .done
+.bye: mov byte [running], 0
+    jmp .done
+.prompt: cmp eax, E_QUIT
+    jne .p1
+    mov dword [mode], M_LIST
+    mov edi, ebx
+    call key_char
+    or eax, 32
+    cmp eax, 's'
+    je .bye
+    cmp eax, 'y'
+    je .bye
+    jmp .done
+.p1: cmp ebx, 1                 ; Esc
+    jne .p2
+    mov dword [mode], M_LIST
+    jmp .done
+.p2: cmp ebx, 28
+    je .pe
+    cmp ebx, 96
+    je .pe
+    cmp ebx, 61                 ; F3 cercando: il prossimo
+    jne .p3
+    cmp dword [mode], E_FIND
+    je .f3
+.p3: cmp ebx, 14
+    jne .p4
+    call inp_bs
+    jmp .done
+.p4: mov edi, ebx
+    call key_char
+    cmp eax, ' '
+    jb .done
+    call inp_add
+    jmp .done
+.pe: mov eax, [mode]            ; Invio nel campo
+    cmp eax, E_FIND
+    je .f3
+    mov dword [mode], M_LIST
+    cmp eax, E_GOTO
+    jne .pe1
+    call e_goto
+    jmp .done
+.pe1: cmp dword [inpn], 0
+    je .done
+    lea rdi, [inp]              ; il nome scritto, con lo zero
+    mov ecx, [inpn]
+    mov byte [rdi + rcx], 0
+    cmp eax, E_SAVEAS
+    jne .pe2
+    lea rsi, [inp]
+    lea rdi, [fname]
+    mov ecx, [inpn]
+    inc ecx
+    rep movsb
+    or dword [dirt], D_HDR
+    call e_save
+    call e_title
+    jmp .done
+.pe2: cmp byte [fname], 0       ; Apri: qui se la finestra e' vuota, se no un'altra
+    jne .win
+    cmp byte [e_mod], 0
+    jne .win
+    lea rsi, [inp]
+    lea rdi, [fname]
+    mov ecx, [inpn]
+    inc ecx
+    rep movsb
+    call e_load
+    call e_title
+    or dword [dirt], D_ALL | D_HDR
+    jmp .done
+.win: lea rax, [s_ninfea]
+    mov [argv], rax
+    lea rax, [inp]
+    mov [argv + 8], rax
+    mov qword [argv + 16], 0
+    call spawn
+.done: call e_end
+    pop r12
+    ret
+
+; e_pos_at: (ptr_x, ptr_y) -> rax = posizione nel testo
+e_pos_at:
+    call e_prep
+    mov eax, [ptr_y]
+    sub eax, HB
+    jns .a
+    xor eax, eax
+.a: xor edx, edx
+    mov ecx, LINEH
+    div ecx
+    push rax
+    call rows_draw
+    pop rcx
+    cmp ecx, eax
+    jb .b
+    lea ecx, [rax - 1]
+.b: lea rax, [lstart]
+    mov rsi, [rax + rcx * 8]
+    cmp rsi, -1
+    jne .c
+    jmp e_len
+.c: mov edx, [ptr_x]
+    sub edx, [e_gw]
+    sub edx, 8 - 4
+    jns .d
+    xor edx, edx
+.d: shr edx, 3
+    add edx, [e_left]
+    jmp e_atcol
+
+e_click:
+    call e_begin
+    cmp dword [mode], M_LIST
+    je .m
+    mov dword [mode], M_LIST
+.m: mov dword [msgn], 0
+    mov eax, [ptr_y]
+    cmp eax, HB
+    jl .e
+    mov ecx, [winh]
+    sub ecx, FTR
+    cmp eax, ecx
+    jge .e
+    call e_pos_at
+    push rax
+    test dword [mods], 1        ; Shift-clic: la selezione arriva fin qui
+    jz .ns
+    cmp qword [e_anchor], -1
+    jne .mv
+    mov rcx, [eg0]
+    mov [e_anchor], rcx
+    jmp .mv
+.ns: mov rcx, [rsp]
+    mov [e_anchor], rcx
+.mv: pop rdi
+    call e_move
+    mov byte [btn_down], 1
+    mov qword [e_want], -1
+    mov byte [e_merge], 0
+    mov byte [e_mergd], 0
+.e: jmp e_end
+
+e_drag:
+    call e_begin
+    call e_pos_at
+    mov rdi, rax
+    call e_move
+    mov qword [e_want], -1
+    jmp e_end
+
+e_release:
+    mov rax, [e_anchor]
+    cmp rax, [eg0]
+    jne .r
+    mov qword [e_anchor], -1
+.r: ret
+
 ; ---------------------------------------------------------------- avvio
 _start:
     mov rax, [rsp]
@@ -5643,7 +7782,37 @@ _start:
     mov dword [winh], 480
     mov dword [rep_rate], 25
     mov dword [rep_delay], 600
+    push rax                    ; lanciato come "ninfea": l'editor
+    mov rsi, [rbx]
+    mov rdi, rsi
+.a0: lodsb
+    test al, al
+    jz .a1
+    cmp al, '/'
+    jne .a0
+    mov rdi, rsi
+    jmp .a0
+.a1: lea rsi, [s_ninfea]
+    call strcmp
+    pop rax
+    jnz .nn
+    mov byte [emode], 1
+    mov byte [view], 1
+    mov dword [winw], SW_W
+    mov dword [winh], SW_H
     cmp rax, 2
+    jb .font
+    mov rsi, [rbx + 8]          ; ninfea file
+    lea rdi, [fname]
+    mov ecx, 4000
+.a2: lodsb
+    stosb
+    test al, al
+    jz .font
+    loop .a2
+    mov byte [rdi], 0
+    jmp .font
+.nn: cmp rax, 2
     jb .font
     mov rdi, [rbx + 8]          ; stagno cartella | file | --cerca
     call start_arg
