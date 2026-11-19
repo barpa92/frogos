@@ -43,15 +43,14 @@ C_INBUF     equ 88
 C_INLEN     equ 96
 C_NIFD      equ 104             ; dword: file ricevuti con sendmsg, non ancora usati
 C_IFDS      equ 112             ; 8 qword
-C_PTR       equ 176             ; dword: id di wl_pointer (0 = non lo vuole)
-C_PTRV      equ 180
-C_KBD       equ 184
-C_KBDV      equ 188
-C_MAXID     equ 192             ; dword: id piu' alto mai usato
-C_DDEV      equ 196             ; dword: id di wl_data_device (copia-incolla)
-C_SOBJ      equ 200             ; NSOBJ oggetti creati dal compositore (id da 0xFF000000)
+C_PTRS      equ 176             ; NINPUT dword: id dei wl_pointer (0 = posto libero)
+C_KBDS      equ 192             ; NINPUT dword: id delle wl_keyboard (GTK e Firefox ne
+NINPUT      equ 4               ; chiedono una ciascuno: gli eventi vanno a tutte)
+C_MAXID     equ 208             ; dword: id piu' alto mai usato
+C_DDEV      equ 212             ; dword: id di wl_data_device (copia-incolla)
+C_SOBJ      equ 216             ; NSOBJ oggetti creati dal compositore (id da 0xFF000000)
 NSOBJ       equ 8
-C_SIZEOF    equ 200 + NSOBJ * 16
+C_SIZEOF    equ C_SOBJ + NSOBJ * 16
 SERVER_ID   equ 0xFF000000
 
 CF_DEAD     equ 1               ; errore o chiusura: non riceve piu' niente
@@ -89,7 +88,8 @@ T_POSITIONER equ 24
 T_POPUP     equ 25
 T_KDEMGR    equ 26              ; org_kde_kwin_server_decoration_manager (per GTK 3)
 T_KDEDECO   equ 27
-T_COUNT     equ 28
+T_REGION    equ 28              ; wl_region: rettangolo che contiene tutto (x0, y0, x1, y1)
+T_COUNT     equ 29
 
 ; --- xdg_positioner -----------------------------------------------------------
 PZ_W        equ 0
@@ -145,6 +145,7 @@ sel_gen:    dd 0
 sel_n:      dd 0
 serial:     dd 0
 cb_pending: dd 0
+input_only: dd 0                ; se non 0: gli eventi di input vanno solo a quest'id
 
 section .rodata
 align 8
@@ -152,7 +153,7 @@ handlers:   dq wl_bad, h_display, h_registry, h_compositor, h_shm, h_pool, h_sim
             dq h_surface, h_simple, h_seat, h_pointer, h_simple, h_simple, h_wmbase
             dq h_xdgsurf, h_toplevel, h_decomgr, h_deco
             dq h_subcomp, h_subsurf, h_ddm, h_ddev, h_dsource, h_offer, h_positioner
-            dq h_popup, h_kdemgr, h_kdedeco
+            dq h_popup, h_kdemgr, h_kdedeco, h_region
 ; cio' che il registro annuncia: nome, tipo, versione massima
 globals:    dq g_comp
             dd T_COMPOSITOR, 4
@@ -213,7 +214,7 @@ sel_mimes:  resb 8 * 64         ; i formati offerti da chi ha copiato
 
 section .text
 global wl_connect, wl_disconnect, wl_input, wl_out_pop, wl_poll, wl_take_fd, wl_put_fd
-global wl_ptr_enter, wl_ptr_leave, wl_ptr_motion, wl_ptr_button
+global wl_ptr_enter, wl_ptr_leave, wl_ptr_motion, wl_ptr_button, wl_ptr_axis
 global wl_kbd_enter, wl_kbd_leave, wl_kbd_key, wl_kbd_mods, wl_close, wl_frame_tick
 global wl_configure, wl_popup_done, wl_toggle_max
 
@@ -433,6 +434,8 @@ obj_cleanup:
     je .child
     cmp eax, T_POSITIONER
     je .free
+    cmp eax, T_REGION
+    je .free
     cmp eax, T_DSOURCE
     je .source
     cmp eax, T_DDEV
@@ -550,14 +553,20 @@ obj_cleanup:
     mov dword [r14 + SU_XDG], 0
     jmp .out
 .pointer:
-    cmp [rbx + C_PTR], r13d
-    jne .out
-    mov dword [rbx + C_PTR], 0
-    jmp .out
+    lea rax, [rbx + C_PTRS]
+    jmp .unlist
 .keyboard:
-    cmp [rbx + C_KBD], r13d
-    jne .out
-    mov dword [rbx + C_KBD], 0
+    lea rax, [rbx + C_KBDS]
+.unlist:
+    xor ecx, ecx
+.ul:
+    cmp [rax + rcx*4], r13d
+    jne .un
+    mov dword [rax + rcx*4], 0
+.un:
+    inc ecx
+    cmp ecx, NINPUT
+    jb .ul
 .out:
     pop r14
     pop r13
@@ -1095,10 +1104,92 @@ h_compositor:
     jmp wl_error
 .region:
     call arg_u32
+    mov ebp, eax
     mov esi, eax
     mov edx, T_INERT
     xor ecx, ecx
-    jmp obj_new
+    call obj_new
+    mov r13, rax
+    mov edi, 16
+    call kmalloc
+    test rax, rax
+    jz .nomem
+    xor edx, edx
+    mov [rax], rdx              ; vuota
+    mov [rax + 8], rdx
+    mov [r13 + O_DATA], rax
+    mov dword [r13 + O_TYPE], T_REGION
+    ret
+
+; wl_region: si tiene il rettangolo che contiene le aggiunte. Togliere conta
+; solo se copre tutto (allora resta vuota): per decidere dove va un clic basta.
+h_region:
+    mov rbp, [rdi + O_DATA]
+    test r13d, r13d
+    jnz .op
+    mov esi, r12d
+    jmp obj_del
+.op:
+    cmp r13d, 2
+    ja wl_bad
+    call arg_u32
+    mov r8d, eax                ; x
+    call arg_u32
+    mov r9d, eax                ; y
+    call arg_u32
+    mov r10d, eax
+    add r10d, r8d               ; x1
+    call arg_u32
+    mov r11d, eax
+    add r11d, r9d               ; y1
+    cmp r10d, r8d
+    jle .ret
+    cmp r11d, r9d
+    jle .ret
+    cmp r13d, 2
+    je .sub
+    mov eax, [rbp + 8]          ; vuota: prende il rettangolo
+    cmp eax, [rbp]
+    jle .set
+    mov eax, [rbp + 12]
+    cmp eax, [rbp + 4]
+    jle .set
+    cmp r8d, [rbp]
+    jge .a1
+    mov [rbp], r8d
+.a1:
+    cmp r9d, [rbp + 4]
+    jge .a2
+    mov [rbp + 4], r9d
+.a2:
+    cmp r10d, [rbp + 8]
+    jle .a3
+    mov [rbp + 8], r10d
+.a3:
+    cmp r11d, [rbp + 12]
+    jle .ret
+    mov [rbp + 12], r11d
+.ret:
+    ret
+.set:
+    mov [rbp], r8d
+    mov [rbp + 4], r9d
+    mov [rbp + 8], r10d
+    mov [rbp + 12], r11d
+    ret
+.sub:
+    cmp r8d, [rbp]
+    jg .ret
+    cmp r9d, [rbp + 4]
+    jg .ret
+    cmp r10d, [rbp + 8]
+    jl .ret
+    cmp r11d, [rbp + 12]
+    jl .ret
+    xor eax, eax
+    mov [rbp], rax
+    mov [rbp + 8], rax
+    ret
 
 h_shm:
     test r13d, r13d
@@ -1237,11 +1328,29 @@ h_surface:
     je .damage
     cmp r13d, 3
     je .frame
+    cmp r13d, 5
+    je .inreg
     test r13d, r13d
-    jnz .ret                    ; regioni, scala, trasformazioni: non servono
+    jnz .ret                    ; regione opaca, scala, trasformazioni: non servono
     mov esi, r12d
     jmp obj_del
 .ret:
+    ret
+.inreg:                         ; set_input_region(regione o 0 = tutta)
+    call arg_u32
+    or dword [rbp + SU_FLAGS], SUF_PIN
+    and dword [rbp + SU_FLAGS], ~SUF_PINR
+    test eax, eax
+    jz .ret
+    mov esi, eax
+    mov edx, T_REGION
+    call obj_get
+    mov rax, [rax + O_DATA]
+    or dword [rbp + SU_FLAGS], SUF_PINR
+    mov rdx, [rax]
+    mov [rbp + SU_PIX0], rdx
+    mov rdx, [rax + 8]
+    mov [rbp + SU_PIX1], rdx
     ret
 .attach:
     call arg_u32
@@ -1327,6 +1436,20 @@ h_surface:
     jmp .cb
 .cbdone:
     mov dword [rbp + SU_NCB], 0
+    mov eax, [rbp + SU_FLAGS]   ; regione di input in attesa: ora vale
+    test eax, SUF_PIN
+    jz .inok
+    and eax, ~(SUF_PIN | SUF_INREG)
+    test eax, SUF_PINR
+    jz .inset
+    or eax, SUF_INREG
+    mov rdx, [rbp + SU_PIX0]
+    mov [rbp + SU_IX0], rdx
+    mov rdx, [rbp + SU_PIX1]
+    mov [rbp + SU_IX1], rdx
+.inset:
+    mov [rbp + SU_FLAGS], eax
+.inok:
     cmp dword [rbp + SU_PATTACH], 0
     je .noattach
     mov dword [rbp + SU_PATTACH], 0
@@ -1636,10 +1759,14 @@ h_seat:
     mov edx, T_POINTER
     xor ecx, ecx
     call obj_new
-    mov [rbx + C_PTR], r13d
-    mov [rbx + C_PTRV], ebp
-    mov rdi, rbx
-    jmp ptr_reenter             ; se il puntatore e' gia' su una sua finestra
+    mov [rax + O_VER], ebp
+    lea rax, [rbx + C_PTRS]
+    call input_add
+    mov [input_only], r13d      ; se il puntatore e' gia' su una sua finestra,
+    mov rdi, rbx                ; lo si dice solo a quello nuovo
+    call ptr_reenter
+    mov dword [input_only], 0
+    ret
 .keyboard:
     call arg_u32
     mov r13d, eax
@@ -1647,8 +1774,9 @@ h_seat:
     mov edx, T_KEYBOARD
     xor ecx, ecx
     call obj_new
-    mov [rbx + C_KBD], r13d
-    mov [rbx + C_KBDV], ebp
+    mov [rax + O_VER], ebp
+    lea rax, [rbx + C_KBDS]
+    call input_add
     call send_keymap
     jc wl_bad
     cmp ebp, 4
@@ -1660,7 +1788,10 @@ h_seat:
     jz .ret
     cmp [rdi + W_CLIENT], rbx
     jne .ret
-    jmp wl_kbd_enter
+    mov [input_only], r13d
+    call wl_kbd_enter
+    mov dword [input_only], 0
+    ret
 .touch:
     call arg_u32
     mov esi, eax
@@ -1671,6 +1802,21 @@ h_seat:
     mov esi, r12d
     jmp obj_del
 .ret:
+    ret
+
+; input_add: rax = C_PTRS o C_KBDS del programma rbx, r13d = id -> in un posto
+; libero (tutti presi: l'ultimo cede il posto)
+input_add:
+    xor ecx, ecx
+.l:
+    cmp dword [rax + rcx*4], 0
+    je .put
+    inc ecx
+    cmp ecx, NINPUT
+    jb .l
+    dec ecx
+.put:
+    mov [rax + rcx*4], r13d
     ret
 
 ; send_keymap: al programma rbx, tastiera r13d, la mappa del layout attuale
@@ -1719,20 +1865,28 @@ wl_keymap_changed:
     push r13
     pushfq
     cli
+    push r14
     mov rbx, [client_list]
 .c:
     test rbx, rbx
     jz .done
-    mov r13d, [rbx + C_KBD]
+    xor r14d, r14d
+.k:
+    mov r13d, [rbx + C_KBDS + r14*4]
     test r13d, r13d
-    jz .n
+    jz .kn
     call send_keymap
+.kn:
+    inc r14d
+    cmp r14d, NINPUT
+    jb .k
     mov rdi, [rbx + C_SOCK]
     call sock_wake
 .n:
     mov rbx, [rbx + C_NEXT]
     jmp .c
 .done:
+    pop r14
     popfq
     pop r13
     pop rbx
@@ -2534,26 +2688,66 @@ h_offer:
 ; ============================================================================
 ;  Dal compositore ai programmi: puntatore, tastiera, chiusura, quadri
 ; ============================================================================
-%macro INPUT_BEGIN 2            ; campo dell'oggetto, etichetta d'uscita
+; INPUT_BEGIN campo, uscita: rbx = programma della finestra rdi, r13d = id della
+; superficie; poi, fino a INPUT_END, il corpo si ripete per ogni wl_pointer (o
+; wl_keyboard) del programma con r12d = id e r14d = versione. Salva rbx, rbp,
+; r12-r15: rbp e' libero per il corpo (es. il numero di serie, uguale per tutti).
+%macro INPUT_BEGIN 2
+  %push input
     push rbx
+    push rbp
     push r12
     push r13
+    push r14
+    push r15
     mov rbx, [rdi + W_CLIENT]
     test rbx, rbx
     jz %2
-    mov r12d, [rbx + %1]
-    test r12d, r12d
-    jz %2
     mov rax, [rdi + W_SURF]
     mov r13d, [rax + SU_ID]
+    xor r15d, r15d
+%$l:
+    cmp r15d, NINPUT
+    jae %$end
+    mov r12d, [rbx + %1 + r15*4]
+    inc r15d
+    test r12d, r12d
+    jz %$l
+    cmp dword [input_only], 0
+    je %$ok
+    cmp [input_only], r12d
+    jne %$l
+%$ok:
+    push rax
+    mov eax, r12d
+    shl eax, 4
+    add rax, [rbx + C_OBJS]
+    mov r14d, [rax + O_VER]
+    pop rax
 %endmacro
 %macro INPUT_END 0
+    jmp %$l
+%$end:
+    mov rdi, [rbx + C_SOCK]
+    call sock_wake
+  %pop
+%endmacro
+%macro WAKE 0                  ; sveglia chi aspetta eventi dal programma rbx
     mov rdi, [rbx + C_SOCK]
     call sock_wake
 %endmacro
+%macro INPUT_RET 0
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+%endmacro
 
 ptr_frame:
-    cmp dword [rbx + C_PTRV], 5
+    cmp r14d, 5
     jb .ret
     EVENT r12d, 5
 .ret:
@@ -2561,114 +2755,116 @@ ptr_frame:
 
 ; wl_ptr_enter: rdi = finestra, esi/edx = posizione nel contenuto
 wl_ptr_enter:
-    INPUT_BEGIN C_PTR, .out
     shl esi, 8
     shl edx, 8
     call next_serial
-    EVENT r12d, 0, eax, r13d, esi, edx
+    mov ebp, eax
+    INPUT_BEGIN C_PTRS, .out
+    EVENT r12d, 0, ebp, r13d, esi, edx
     call ptr_frame
     INPUT_END
 .out:
-    pop r13
-    pop r12
-    pop rbx
-    ret
+    INPUT_RET
 
 wl_ptr_leave:
-    INPUT_BEGIN C_PTR, .out
     call next_serial
-    EVENT r12d, 1, eax, r13d
+    mov ebp, eax
+    INPUT_BEGIN C_PTRS, .out
+    EVENT r12d, 1, ebp, r13d
     call ptr_frame
     INPUT_END
 .out:
-    pop r13
-    pop r12
-    pop rbx
-    ret
+    INPUT_RET
 
 wl_ptr_motion:
-    INPUT_BEGIN C_PTR, .out
-    cmp qword [rbx + C_OLEN], OUTSZ / 2     ; programma indietro: i movimenti
-    ja .out                                 ; si possono saltare
     shl esi, 8
     shl edx, 8
     call now_ms
-    EVENT r12d, 2, eax, esi, edx
+    mov ebp, eax
+    INPUT_BEGIN C_PTRS, .out
+    cmp qword [rbx + C_OLEN], OUTSZ / 2     ; programma indietro: i movimenti
+    ja .out                                 ; si possono saltare
+    EVENT r12d, 2, ebp, esi, edx
     call ptr_frame
     INPUT_END
 .out:
-    pop r13
-    pop r12
-    pop rbx
-    ret
+    INPUT_RET
 
 ; wl_ptr_button: rdi = finestra, esi = tasto (BTN_*), edx = 1 premuto
 wl_ptr_button:
-    INPUT_BEGIN C_PTR, .out
     call now_ms
     mov ecx, eax
     call next_serial
-    EVENT r12d, 3, eax, ecx, esi, edx
+    mov ebp, eax
+    INPUT_BEGIN C_PTRS, .out
+    EVENT r12d, 3, ebp, ecx, esi, edx
     call ptr_frame
     INPUT_END
 .out:
-    pop r13
-    pop r12
-    pop rbx
-    ret
+    INPUT_RET
+
+; wl_ptr_axis: rdi = finestra, esi = scatti della rotella (positivo = in basso).
+; Uno scatto vale 10 (come Weston); dalla versione 5 anche sorgente e scatti.
+wl_ptr_axis:
+    call now_ms
+    mov ecx, eax
+    imul edx, esi, 10 << 8
+    INPUT_BEGIN C_PTRS, .out
+    cmp r14d, 5
+    jb .plain
+    EVENT r12d, 6, 0            ; axis_source: rotella
+    EVENT r12d, 8, 0, esi       ; axis_discrete: verticale
+.plain:
+    EVENT r12d, 4, ecx, 0, edx  ; axis: verticale
+    call ptr_frame
+    INPUT_END
+.out:
+    INPUT_RET
 
 wl_kbd_enter:
-    INPUT_BEGIN C_KBD, .out
     call next_serial
-    EVENT_BEGIN r12d, 1, eax, r13d
+    mov ebp, eax
+    INPUT_BEGIN C_KBDS, .out
+    EVENT_BEGIN r12d, 1, ebp, r13d
     xor eax, eax
     call ev_u32                 ; nessun tasto gia' premuto
     call ev_end
-    call next_serial
-    EVENT r12d, 4, eax, dword [kmods], 0, dword [klock], 0
-    call send_selection         ; e cio' che si puo' incollare
+    EVENT r12d, 4, ebp, dword [kmods], 0, dword [klock], 0
     INPUT_END
+    call send_selection         ; e cio' che si puo' incollare
+    WAKE
 .out:
-    pop r13
-    pop r12
-    pop rbx
-    ret
+    INPUT_RET
 
 wl_kbd_leave:
-    INPUT_BEGIN C_KBD, .out
     call next_serial
-    EVENT r12d, 2, eax, r13d
+    mov ebp, eax
+    INPUT_BEGIN C_KBDS, .out
+    EVENT r12d, 2, ebp, r13d
     INPUT_END
 .out:
-    pop r13
-    pop r12
-    pop rbx
-    ret
+    INPUT_RET
 
 ; wl_kbd_key: rdi = finestra, esi = codice evdev, edx = 1 premuto
 wl_kbd_key:
-    INPUT_BEGIN C_KBD, .out
     call now_ms
     mov ecx, eax
     call next_serial
-    EVENT r12d, 3, eax, ecx, esi, edx
+    mov ebp, eax
+    INPUT_BEGIN C_KBDS, .out
+    EVENT r12d, 3, ebp, ecx, esi, edx
     INPUT_END
 .out:
-    pop r13
-    pop r12
-    pop rbx
-    ret
+    INPUT_RET
 
 wl_kbd_mods:
-    INPUT_BEGIN C_KBD, .out
     call next_serial
-    EVENT r12d, 4, eax, dword [kmods], 0, dword [klock], 0
+    mov ebp, eax
+    INPUT_BEGIN C_KBDS, .out
+    EVENT r12d, 4, ebp, dword [kmods], 0, dword [klock], 0
     INPUT_END
 .out:
-    pop r13
-    pop r12
-    pop rbx
-    ret
+    INPUT_RET
 
 ; wl_close: rdi = finestra -> il programma decide se chiudersi
 wl_close:
@@ -2681,7 +2877,8 @@ wl_close:
     test eax, eax
     jz .out
     EVENT eax, 1
-    INPUT_END
+    mov rdi, [rbx + C_SOCK]
+    call sock_wake
 .out:
     pop rbx
     ret
@@ -2698,7 +2895,7 @@ wl_configure:
     test rbp, rbp
     jz .out
     call top_configure
-    INPUT_END
+    WAKE
 .out:
     pop rbp
     pop rbx
@@ -2727,7 +2924,7 @@ wl_toggle_max:
 .conf:
     xor ecx, ecx
     call top_configure
-    INPUT_END
+    WAKE
 .out:
     pop rbp
     pop rbx
@@ -2746,7 +2943,8 @@ wl_popup_done:
     test eax, eax
     jz .out
     EVENT eax, 1
-    INPUT_END
+    mov rdi, [rbx + C_SOCK]
+    call sock_wake
 .out:
     pop rbx
     ret
@@ -2767,7 +2965,7 @@ wl_frame_tick:
     test dword [rbx + C_FLAGS], CF_CLEAN
     jnz .next
     call client_cleanup
-    INPUT_END
+    WAKE
     jmp .next
 .alive:
     cmp dword [cb_pending], 0
@@ -2798,7 +2996,7 @@ wl_frame_tick:
     inc r12d
     jmp .o
 .woke:
-    INPUT_END
+    WAKE
 .next:
     mov rbx, [rbx + C_NEXT]
     jmp .c

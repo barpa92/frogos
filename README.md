@@ -268,13 +268,25 @@ installa da dentro Frog con `apk`:
 processo dei contenuti, niente Fission, rendering software) e spegne la
 sandbox: Frog non ha seccomp ne' namespace, e Firefox lo segnala con una barra
 gialla. Spegne anche il proxy Wayland di Firefox, con cui la connessione al
-compositore si chiude (da capire). Servono circa 3 GiB di RAM: Frog copia per
-intero ogni libreria mappata, e `libxul.so` e' grande.
+compositore si chiude (da capire). Con 3 GiB di RAM e KVM la finestra arriva
+in circa 100 secondi; poi si naviga con mouse, rotella e tastiera (provati
+example.com, info.cern.ch, home.cern, gnu.org).
 
 Per Firefox il kernel ha guadagnato `/proc/<pid>/exe` (il lanciatore ci
 ricava la sua cartella; per un link simbolico finale da' il nome del link, non
 la destinazione) e 1024 file descriptor per processo invece di 64, anche in
-`select`.
+`select`; una page cache condivisa per le mmap private dei file ext2
+(`libxul.so` non si copia in ogni processo); riserve PROT_NONE senza PTE e
+riuso degli indirizzi di mmap; futex tra processi; GS_BASE per ogni thread
+(le librerie di Firefox compilate in WebAssembly con wasm2c usano `%gs`).
+Il compositore manda gli eventi a tutti i `wl_pointer` e le `wl_keyboard` di
+un programma (GTK e Firefox ne chiedono uno ciascuno), rispetta
+`set_input_region` (la sottosuperficie dei contenuti di Firefox ha una regione
+vuota: i clic vanno alla finestra sotto) e ha la rotella (mouse PS/2
+IntelliMouse, `wl_pointer.axis`). Per indagare: `/proc/tasks`,
+`/proc/syscalls`, `/proc/syserr`, `/proc/gui` (`^` = ha il puntatore,
+`input x0 y0 x1 y1` = regione di input) e la riga `frog: segfault ...` sulla
+console, con file e offset dell'istruzione.
 
 ## Girino: il browser (0.16)
 

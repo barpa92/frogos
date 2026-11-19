@@ -20,7 +20,7 @@ bits 64
 
 extern kmalloc, kfree, irq_install, mmio_map, inode_put, ticks
 extern vga_base, cur_x, cur_y, con_dirty, kbd_altgr
-extern wl_ptr_enter, wl_ptr_leave, wl_ptr_motion, wl_ptr_button
+extern wl_ptr_enter, wl_ptr_leave, wl_ptr_motion, wl_ptr_button, wl_ptr_axis
 extern wl_kbd_enter, wl_kbd_leave, wl_kbd_key, wl_kbd_mods, wl_close
 extern wl_frame_tick, emit_str, emit_dec, wl_configure, wl_popup_done, wl_toggle_max, shm_kcopy
 
@@ -78,6 +78,7 @@ seen_cx:    dq 0
 mpkt_t:     dq 0
 seen_cy:    dq 0
 mpkt_n:     db 0
+mpkt_len:   db 3                ; 4 se il mouse ha la rotella (IntelliMouse)
 ge0:        db 0
 
 section .rodata
@@ -96,6 +97,8 @@ t_screen:   db "schermo ", 0
 t_off:      db "schermo spento", 10, 0
 t_ptr:      db "puntatore ", 0
 t_win:      db "finestra ", 0
+t_pfocus:   db " ^", 0
+t_inreg:    db " input ", 0
 t_focus:    db " *", 0
 
 section .bss
@@ -165,6 +168,27 @@ gui_init:
     out 0x60, al
     mov al, 0xF6
     call mouse_cmd
+    mov al, 0xF3                ; frequenza 200, 100, 80: la sequenza che
+    call mouse_cmd              ; accende la rotella (IntelliMouse)
+    mov al, 200
+    call mouse_cmd
+    mov al, 0xF3
+    call mouse_cmd
+    mov al, 100
+    call mouse_cmd
+    mov al, 0xF3
+    call mouse_cmd
+    mov al, 80
+    call mouse_cmd
+    mov al, 0xF2                ; chi sei? 3 = con la rotella
+    call mouse_cmd
+    call wait_r
+    jz .noid
+    in al, 0x60
+    cmp al, 3
+    jne .noid
+    mov byte [mpkt_len], 4
+.noid:
     mov al, 0xF4
     call mouse_cmd
 .drain:                         ; niente byte rimasti indietro dall'8042
@@ -1358,6 +1382,26 @@ win_at:
     jge .n
     cmp r9d, esi
     jge .n
+    mov rdi, [rcx + W_SURF]     ; fuori dalla regione di input: i clic passano sotto
+    test rdi, rdi
+    jz .in
+    test dword [rdi + SU_FLAGS], SUF_INREG
+    jz .in
+    mov esi, r8d                ; in coordinate della superficie
+    sub esi, r10d
+    add esi, [rcx + W_GX]
+    cmp esi, [rdi + SU_IX0]
+    jl .n
+    cmp esi, [rdi + SU_IX1]
+    jge .n
+    mov esi, r9d
+    sub esi, r11d
+    add esi, [rcx + W_GY]
+    cmp esi, [rdi + SU_IY0]
+    jl .n
+    cmp esi, [rdi + SU_IY1]
+    jge .n
+.in:
     mov rax, rcx
     mov edx, PART_CONTENT
 .n:
@@ -1475,7 +1519,7 @@ mouse_irq:
     mov [mpkt + rcx], al
     inc ecx
     mov [mpkt_n], cl
-    cmp ecx, 3
+    cmp cl, [mpkt_len]
     jb .ret
     mov byte [mpkt_n], 0
     movzx edx, byte [mpkt]
@@ -1493,7 +1537,31 @@ mouse_irq:
 .yp:
     neg esi                     ; sullo schermo y cresce verso il basso
     and edx, 7
-    jmp mouse_event
+    cmp byte [mpkt_len], 4
+    jne mouse_event
+    movzx eax, byte [mpkt + 3]  ; rotella: 4 bit con segno, positivo = verso di se'
+    shl al, 4
+    sar al, 4
+    movsx eax, al
+    push rax
+    call mouse_event
+    pop rdi
+    test edi, edi
+    jnz mouse_wheel
+.ret:
+    ret
+
+; mouse_wheel: edi = scatti della rotella (positivo = in basso) -> a chi ha il puntatore
+mouse_wheel:
+    cmp byte [gfx_on], 0
+    je .ret
+    cmp dword [grab], 1
+    ja .ret                     ; mentre si trascina o si ridimensiona: niente
+    mov esi, edi
+    mov rdi, [pfocus]
+    test rdi, rdi
+    jz .ret
+    jmp wl_ptr_axis
 .ret:
     ret
 
@@ -2174,6 +2242,27 @@ gui_emit:
     mov rsi, t_focus
     call emit_str
 .nf:
+    cmp rbx, [pfocus]           ; " ^": ha il puntatore
+    jne .np
+    mov rsi, t_pfocus
+    call emit_str
+.np:
+    mov r8, [rbx + W_SURF]     ; " input x0 y0 x1 y1": la regione di input
+    test r8, r8
+    jz .ni
+    test dword [r8 + SU_FLAGS], SUF_INREG
+    jz .ni
+    mov rsi, t_inreg
+    call emit_str
+    movsxd rax, dword [r8 + SU_IX0]
+    call .sdec
+    movsxd rax, dword [r8 + SU_IY0]
+    call .sdec
+    movsxd rax, dword [r8 + SU_IX1]
+    call .sdec
+    movsxd rax, dword [r8 + SU_IY1]
+    call .sdec
+.ni:
     mov al, 10
     stosb
     pop rdx

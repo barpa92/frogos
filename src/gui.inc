@@ -69,13 +69,24 @@ SU_PH       equ 204
 SU_CLIENT   equ 208
 SU_HX       equ 216         ; dword: punto caldo, se fa da cursore
 SU_HY       equ 220
-SU_SIZEOF   equ 224
+SU_IX0      equ 224         ; regione di input in vigore (x0, y0, x1, y1), se SUF_INREG
+SU_IY0      equ 228
+SU_IX1      equ 232
+SU_IY1      equ 236
+SU_PIX0     equ 240         ; quella in attesa di commit
+SU_PIY0     equ 244
+SU_PIX1     equ 248
+SU_PIY1     equ 252
+SU_SIZEOF   equ 256
 
 SUF_CONFIG  equ 1           ; configure gia' spedito
 SUF_DAMAGE  equ 2           ; c'e' un danno in attesa
 SUF_CSD     equ 4           ; il programma disegna da se' la cornice
 SUF_GRAB    equ 8           ; popup con presa
 SUF_MAX     equ 16          ; massimizzata (anche prima di comparire)
+SUF_INREG   equ 32          ; ha una regione di input (senza: tutta la superficie)
+SUF_PIN     equ 64          ; set_input_region in attesa di commit
+SUF_PINR    equ 128         ; ... con una regione (senza: torna tutta)
 
 SR_NONE     equ 0
 SR_TOPLEVEL equ 1
