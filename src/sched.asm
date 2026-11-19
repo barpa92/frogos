@@ -201,6 +201,11 @@ switch_to:
     shl rdx, 32
     or rax, rdx
     mov [rdi + T_FSBASE], rax
+    mov ecx, 0xC0000101         ; GS_BASE: ogni thread il suo
+    rdmsr
+    shl rdx, 32
+    or rax, rdx
+    mov [rdi + T_GSBASE], rax
     call save_globals
     mov rdi, rbx
     mov [cur_task], rdi
@@ -223,6 +228,11 @@ switch_to:
     mov rdx, rax
     shr rdx, 32
     mov ecx, 0xC0000100
+    wrmsr
+    mov rax, [rdi + T_GSBASE]
+    mov rdx, rax
+    shr rdx, 32
+    mov ecx, 0xC0000101
     wrmsr
     mov rsp, [rdi + T_RSP]
     popfq
@@ -474,6 +484,8 @@ thread_exit:
     xor eax, eax
     xor edx, edx
     mov ecx, 0xC0000100
+    wrmsr
+    mov ecx, 0xC0000101
     wrmsr
     call proc_free_space        ; torna alla PML4 del kernel e libera tutto
     mov rax, [task_list]        ; i figli orfani passano al task 0
@@ -1860,6 +1872,11 @@ sys_clone:
     or rax, rdx
 .tls:
     mov [rbx + T_FSBASE], rax
+    mov ecx, 0xC0000101         ; GS_BASE: come il padre
+    rdmsr
+    shl rdx, 32
+    or rax, rdx
+    mov [rbx + T_GSBASE], rax
 
     ; --- stack del kernel del figlio: switch_to -> child_entry -> iretq ---
     mov rsi, [cur_kstack_top]   ; frame salvato da syscall_entry nel padre

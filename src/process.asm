@@ -1330,9 +1330,11 @@ sys_execve:
     mov rdi, [cur_task]
     add rdi, T_NAME
     call set_name
-    xor eax, eax                        ; FS_BASE e FPU puliti
+    xor eax, eax                        ; FS_BASE, GS_BASE e FPU puliti
     xor edx, edx
     mov ecx, 0xC0000100
+    wrmsr
+    mov ecx, 0xC0000101
     wrmsr
     fxrstor [fx_clean]
     mov rsp, [cur_kstack_top]           ; lo stack della syscall non serve piu'

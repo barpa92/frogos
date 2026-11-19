@@ -26,7 +26,8 @@ T_MMAP_NEXT equ 136
 T_CWD       equ 144
 T_UMASK     equ 152
 T_NAME      equ 160         ; 32 byte
-; 192-767: liberi (erano i 64 file descriptor, ora in fondo)
+T_GSBASE    equ 192         ; GS_BASE dell'utente (arch_prctl; wasm2c in Firefox)
+; 200-767: liberi (erano i 64 file descriptor, ora in fondo)
 T_SIGACT    equ 768         ; 64 x struct k_sigaction (handler, flags, restorer, mask)
 T_FX        equ 2816        ; 512 byte per fxsave (allineati a 16)
 T_SIGPEND   equ 3328        ; segnali in attesa (bit n-1 = segnale n)
