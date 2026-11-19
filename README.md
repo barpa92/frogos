@@ -251,7 +251,7 @@ sulla leggerezza.
 
 ## Stagno: il file manager
 `stagno [cartella]` (`user/stagno.asm`): file manager tutto in assembly, senza librerie, come girino
-(solo chiamate di sistema e protocollo Wayland parlato a mano). ~15 KiB di codice.
+(solo chiamate di sistema e protocollo Wayland parlato a mano). ~19 KiB di codice.
 Disposizione alla Nautilus, coi colori di Frog: in alto indietro/avanti, il percorso a pezzi
 cliccabili e il bottone griglia/elenco; a sinistra i luoghi (Home = `$HOME`, Radice, Programmi,
 Temporanei, Disco, Condivisi); al centro una griglia di icone o un elenco con le dimensioni;
@@ -277,6 +277,18 @@ Ctrl-N nuova cartella, Canc elimina (chiede conferma), F4 apre `vi`, F5 o Ctrl-R
 Ctrl-H file nascosti, Ctrl-T `frogterm` nella cartella, Ctrl-Q esce, F1 aiuto; la rotella scorre.
 Aprire: le cartelle si visitano, pagine e immagini (`.html`, `.png`, `.jpg`...) vanno a girino,
 gli eseguibili a `frogterm -e`, il resto a `frogterm -e less`.
+`stagno FILE` apre la sua cartella con il file selezionato.
+
+**Ricerca** (Ctrl-F in Stagno, o `stagno --cerca`): una finestra piccola con un campo; scrivendo
+si filtrano programmi, cartelle e file di tutto il sistema (prima i programmi, poi le cartelle,
+poi i file; in ognuno prima i nomi che cominciano con cio' che si e' scritto). Invio apre
+(i programmi con una finestra loro da soli, gli altri in `frogterm`; cartelle e file come in
+Stagno), Alt-Invio mostra la voce in Stagno, Esc chiude. L'indice si costruisce all'apertura,
+a pezzi tra un evento e l'altro (la finestra risponde subito): `getdents64` col tipo dato dal
+kernel, nessuno `stat` per file; salta `/proc`, `/sys`, `/dev` e i nomi nascosti. Programmi =
+voci in `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin`, `/usr/local/bin`. Fino a 131072 voci: indice e
+nomi stanno in una `mmap` anonima, le cui pagine arrivano solo quando servono (la bss di un
+programma, su Frog, si alloca tutta subito).
 
 ## Firefox
 

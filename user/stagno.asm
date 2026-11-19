@@ -9,6 +9,7 @@
 ; Tasti: frecce, PagSu/PagGiu, Inizio/Fine, Invio apre, Backspace sale,
 ; F2 rinomina, F7 nuova cartella, Canc elimina, F4 vi, F5 ricarica,
 ; Ctrl-H nascosti, Ctrl-T terminale, Ctrl-Q esce, F1 aiuto; lettere: salta.
+; Ctrl-F (o stagno --cerca): finestra di ricerca di programmi, file e cartelle.
 bits 64
 default rel
 
@@ -26,11 +27,18 @@ DOTSW   equ 20                  ; "..." davanti al percorso tagliato
 MAXSEG  equ 64
 HMAX    equ 16                  ; cartelle nella cronologia (512 byte l'una)
 HELPW   equ 360
-HELPH   equ 16 * 18 + 20
+HELPH   equ 17 * 18 + 20
 FTR     equ 22                  ; barra di stato
 NAMEX   equ 32                  ; dove inizia il nome
-MAXE    equ 16384               ; voci al massimo
-NAMESZ  equ 1 << 20             ; byte per i nomi
+MAXE    equ 16384               ; voci al massimo in una cartella
+MAXI    equ 131072              ; voci al massimo nell'indice della ricerca
+NAMESZ  equ 8 << 20             ; byte per i nomi (la memoria si usa solo se serve)
+SW_W    equ 560                 ; finestra di ricerca
+SW_H    equ 400
+RROWH   equ 24
+RMAX    equ 1000                ; risultati al massimo per elenco
+NLIST   equ 6                   ; programmi, cartelle, file; ognuno: inizio del nome, altrove
+F_PATH  equ 0x20                ; cartella del PATH: chi c'e' dentro e' un programma
 MAXROWS equ 64
 
 ; oggetti Wayland (id scelti da noi)
@@ -140,6 +148,21 @@ s_sep:    db "   ", 0
 s_cart:   db "cartella", 0
 s_f1:     db "F1 aiuto", 0
 s_home:   db "HOME=", 0
+s_cerca_arg: db "--cerca", 0
+s_cerca_t: db "Cerca", 0
+s_ph:     db "Cerca programmi, file e cartelle", 0
+s_idx:    db "Indicizzo... ", 0
+s_voci:   db " voci", 0
+s_ris:    db " risultati", 0
+s_ris1:   db " risultato", 0
+s_none:   db "Nessun risultato", 0
+s_keys:   db "Invio apri   Alt-Invio mostra   Esc chiudi", 0
+s_keys_n  equ $ - s_keys - 1
+s_stagno: db "/bin/stagno", 0
+pathdirs: db "/bin", 0, "/sbin", 0, "/usr/bin", 0, "/usr/sbin", 0, "/usr/local/bin", 0, 0
+skiproot: db "proc", 0, "sys", 0, "dev", 0, 0
+guiapps:  db "girino", 0, "stagno", 0, "frogterm", 0, "wlraw", 0, "firefox", 0
+          db "gtkdemo", 0, "sdldemo", 0, "wlpaint", 0, 0
 s_slash:  db "/", 0
 s_root:   db "/root", 0
 s_bin:    db "/bin", 0
@@ -165,6 +188,7 @@ help:     db "Stagno", 0, "il file manager di Frog", 0
           db "F4", 0, "modifica con vi", 0
           db "F5, Ctrl-R", 0, "ricarica", 0
           db "Ctrl-H", 0, "file nascosti", 0
+          db "Ctrl-F", 0, "cerca programmi e file", 0
           db "Ctrl-T", 0, "terminale qui", 0
           db "Ctrl-Q", 0, "esci", 0
           db 1
@@ -212,8 +236,8 @@ argv:     resq 8
 tment:    resq 2
 gname:    resd 8                ; nomi globali del registro
 dbuf:     resb 32768            ; getdents64
-ents:     resb MAXE * 16
-names:    resb NAMESZ
+p_ents:   resq 1                ; voci e nomi: in una mmap anonima, le pagine
+p_names:  resq 1                ; arrivano solo quando si usano (la bss no)
 rowdirty: resb MAXROWS
 lbear:    resb 256              ; font proporzionale: colonne vuote a sinistra
 adv:      resb 256              ; ...e avanzamento di ogni carattere
@@ -232,6 +256,17 @@ rowh:     resd 1
 cellx0:   resd 1
 hpos:     resd 1
 hn:       resd 1
+nitems:   resd 1                ; voci mostrate (cartella o risultati)
+qpos:     resd 1                ; indice: prossima cartella da leggere
+filt_done: resd 1               ; indice: voci gia' confrontate con la ricerca
+nres:     resd 1
+nr:       resd NLIST            ; risultati: programmi, cartelle, file (prima chi comincia cosi')
+qlen:     resd 1
+pstack:   resd 128
+res:      resd NLIST * RMAX
+qlow:     resb 256
+smode:    resb 1                ; 1 = finestra di ricerca
+indexing: resb 1
 view:     resb 1                ; 0 griglia, 1 elenco
 hist_nav: resb 1
 alignb 8
@@ -1263,6 +1298,13 @@ draw_fit:
 ; layout: barra laterale, voci per riga e altezza delle righe secondo vista e finestra
 layout:
     xor eax, eax
+    cmp byte [smode], 0
+    je .fm
+    mov [sbw], eax
+    mov dword [per], 1
+    mov dword [rowh], RROWH
+    ret
+.fm:
     cmp dword [winw], 480
     jl .s
     mov eax, SBW
@@ -1317,7 +1359,7 @@ rows_draw:                      ; -> eax = righe da disegnare (anche l'ultima a 
 .r: ret
 
 nrows:                          ; -> eax = righe di voci
-    mov eax, [nent]
+    mov eax, [nitems]
     add eax, [per]
     dec eax
     xor edx, edx
@@ -1392,7 +1434,7 @@ icon_small:
 ;          extbuf = estensione in maiuscolo, edx = 1 pagina, 2 immagine, 0 altro
 ent_ext:
     mov esi, [rbx]
-    lea rcx, [names]
+    mov rcx, [p_names]
     add rsi, rcx
     movzx ecx, word [rbx + 4]
     lea rdi, [rsi + rcx]
@@ -1540,6 +1582,8 @@ icon_big:
 ; ---------------------------------------------------------------- disegno delle parti
 ; draw_header: indietro, avanti, il percorso a pezzi cliccabili, la vista
 draw_header:
+    cmp byte [smode], 0
+    jne s_header
     push rbx
     push rbp
     push r12
@@ -1801,6 +1845,8 @@ draw_side:
 
 ; draw_vrow: edi = riga sullo schermo (griglia: una fila di celle)
 draw_vrow:
+    cmp byte [smode], 0
+    jne s_row
     push rbx
     push rbp
     push r12
@@ -1838,7 +1884,7 @@ draw_vrow:
     jae .r
     mov ebp, ebx
     shl rbp, 4
-    lea rax, [ents]
+    mov rax, [p_ents]
     add rbp, rax
     imul eax, r15d, CELLW
     add eax, [cellx0]
@@ -1865,7 +1911,7 @@ draw_vrow:
     add edi, 4
     lea esi, [r13 + 58]
     mov edx, [rbp]
-    lea rax, [names]
+    mov rax, [p_names]
     add rdx, rax
     movzx ecx, word [rbp + 4]
     mov r8d, [rsp + 4]
@@ -1879,7 +1925,7 @@ draw_vrow:
     jae .r
     mov ebp, ebx
     shl rbp, 4
-    lea rax, [ents]
+    mov rax, [p_ents]
     add rbp, rax
     mov r14d, C_TEXT
     mov r15d, C_DIM
@@ -1906,7 +1952,7 @@ draw_vrow:
     add edi, NAMEX
     lea esi, [r13 + 2]
     mov edx, [rbp]
-    lea rax, [names]
+    mov rax, [p_names]
     add rdx, rax
     movzx ecx, word [rbp + 4]
     mov r8d, r14d
@@ -1943,6 +1989,8 @@ draw_vrow:
     ret
 
 draw_footer:
+    cmp byte [smode], 0
+    jne s_footer
     push rbx
     push r12
     mov ebx, [winh]
@@ -2002,7 +2050,7 @@ draw_footer:
     call sel_ent
     mov r12, rax
     mov esi, [rax]
-    lea rcx, [names]
+    mov rcx, [p_names]
     add rsi, rcx
     movzx ecx, word [rax + 4]
     call sb_mem
@@ -2046,7 +2094,7 @@ draw_footer:
     call sb_str
     call sel_ent
     mov esi, [rax]
-    lea rcx, [names]
+    mov rcx, [p_names]
     add rsi, rcx
     movzx ecx, word [rax + 4]
     call sb_mem
@@ -2245,7 +2293,7 @@ mark_sel:
 fix_top:
     push rbx
     mov eax, [sel]
-    mov ecx, [nent]
+    mov ecx, [nitems]
     dec ecx
     cmp eax, ecx
     jle .a
@@ -2337,7 +2385,7 @@ scroll_by:
 sel_ent:
     mov eax, [sel]
     shl rax, 4
-    lea rcx, [ents]
+    mov rcx, [p_ents]
     add rax, rcx
     ret
 
@@ -2346,7 +2394,7 @@ is_dotdot:
     cmp word [rax + 4], 2
     jne .r
     mov ecx, [rax]
-    lea rdx, [names]
+    mov rdx, [p_names]
     cmp word [rdx + rcx], '..'
 .r: ret
 
@@ -2370,13 +2418,13 @@ add_ent:
     mov [namen], edx
     mov ebx, [nent]
     shl rbx, 4
-    lea rax, [ents]
+    mov rax, [p_ents]
     add rbx, rax
     mov [rbx], ecx
     mov [rbx + 4], r12w
     mov byte [rbx + 6], T_FILE
     mov qword [rbx + 8], 0
-    lea rdi, [names]
+    mov rdi, [p_names]
     add rdi, rcx
     lea ecx, [r12 + 1]
     rep movsb
@@ -2385,7 +2433,7 @@ add_ent:
     mov eax, 262                ; newfstatat
     mov edi, -100
     mov esi, [rbx]
-    lea rdx, [names]
+    mov rdx, [p_names]
     add rsi, rdx
     lea rdx, [statb]
     mov r10d, 0x100             ; AT_SYMLINK_NOFOLLOW
@@ -2448,7 +2496,7 @@ cmp_ent:
     ret
 .name: movzx r8d, word [rdi + 4]
     movzx r9d, word [rsi + 4]
-    lea r10, [names]
+    mov r10, [p_names]
     mov eax, [rdi]
     lea rdi, [r10 + rax]
     mov eax, [rsi]
@@ -2490,7 +2538,7 @@ sort:
     jl .r
     mov r12d, edi
     shl r12, 4
-    lea rax, [ents]
+    mov rax, [p_ents]
     add r12, rax                ; base
     mov r14d, 1
 .h: mov eax, r13d
@@ -2678,13 +2726,13 @@ load_dir:
     jae .fix
     mov eax, ebx
     shl rax, 4
-    lea rcx, [ents]
+    mov rcx, [p_ents]
     add rax, rcx
     movzx ecx, word [rax + 4]
     cmp ecx, r12d
     jne .fn
     mov esi, [rax]
-    lea rdx, [names]
+    mov rdx, [p_names]
     add rsi, rdx
     lea rdi, [want]
     repe cmpsb
@@ -2694,6 +2742,8 @@ load_dir:
 .fn: inc ebx
     jmp .f
 .fix: mov byte [want], 0
+    mov eax, [nent]
+    mov [nitems], eax
     call fix_top
     or dword [dirt], D_HDR | D_FTR | D_ALL
     call set_title
@@ -2736,7 +2786,7 @@ keep_sel:
     je .r
     call sel_ent
     mov esi, [rax]
-    lea rcx, [names]
+    mov rcx, [p_names]
     add rsi, rcx
     movzx ecx, word [rax + 4]
     lea rdi, [want]
@@ -2799,7 +2849,7 @@ sel_path:
 .n: push rdi
     call sel_ent
     mov esi, [rax]
-    lea rcx, [names]
+    mov rcx, [p_names]
     add rsi, rcx
     movzx ecx, word [rax + 4]
     pop rdi
@@ -2855,7 +2905,7 @@ open_sel:
     cmp eax, T_DIR
     jne .file
     mov edi, [rbx]
-    lea rax, [names]
+    mov rax, [p_names]
     add rdi, rax
     mov byte [want], 0
     call enter_dir
@@ -2863,37 +2913,12 @@ open_sel:
 .up: call go_up
     jmp .r
 .file: call sel_path
-    call ent_ext                ; pagina o immagine: girino
-    test edx, edx
-    jz .other
-    lea rax, [s_girino]
-    mov [argv], rax
-    lea rax, [path]
-    mov [argv + 8], rax
-    mov qword [argv + 16], 0
-    jmp .go
-.other: lea rax, [s_term]
-    mov [argv], rax
-    lea rax, [s_e]
-    mov [argv + 8], rax
-    lea rax, [path]
-    mov [argv + 16], rax
-    mov qword [argv + 24], 0
-    movzx eax, byte [rbx + 6]
-    and eax, 15
-    cmp eax, T_EXEC
-    je .go
-    lea rax, [s_less]           ; frogterm -e less file
-    mov [argv + 16], rax
-    lea rax, [path]
-    mov [argv + 24], rax
-    mov qword [argv + 32], 0
-.go: call spawn
+    call open_file
     call sb_reset
     lea rsi, [s_open]
     call sb_str
     mov esi, [rbx]
-    lea rax, [names]
+    mov rax, [p_names]
     add rsi, rax
     movzx ecx, word [rbx + 4]
     call sb_mem
@@ -2946,7 +2971,7 @@ do_ask:
     mov r8d, [rax]
     call inp_z
     mov rsi, rdi
-    lea rdi, [names]
+    mov rdi, [p_names]
     add rdi, r8
     mov eax, 82                 ; rename
     syscall
@@ -2976,7 +3001,7 @@ do_delete:
     call sel_ent
     mov rdx, rax
     mov edi, [rax]
-    lea rcx, [names]
+    mov rcx, [p_names]
     add rdi, rcx
     mov eax, 87                 ; unlink
     movzx ecx, byte [rdx + 6]
@@ -3101,7 +3126,12 @@ key_press:
     jne .mk0
     pop rbx
     ret
-.m0: cmp dword [msgn], 0
+.m0: cmp byte [smode], 0
+    je .m00
+    call s_key
+    pop rbx
+    ret
+.m00: cmp dword [msgn], 0
     je .m
     mov dword [msgn], 0
     or dword [dirt], D_FTR
@@ -3231,7 +3261,7 @@ key_press:
     ja .r
     mov [inpn], ecx
     mov esi, [rax]
-    lea rax, [names]
+    mov rax, [p_names]
     add rsi, rax
     lea rdi, [inp]
     rep movsb
@@ -3261,6 +3291,15 @@ key_press:
     je .reload
     cmp eax, 'n'
     je .mk
+    cmp eax, 'f'
+    je .find
+    jmp .r
+.find: lea rax, [s_stagno]      ; la finestra di ricerca
+    mov [argv], rax
+    lea rax, [s_cerca_arg]
+    mov [argv + 8], rax
+    mov qword [argv + 16], 0
+    call spawn
     jmp .r
 .vlist: mov edi, 1
     call set_view
@@ -3300,51 +3339,9 @@ key_press:
     jb .r
     cmp eax, '/'
     je .r
-    mov ecx, [inpn]             ; in UTF-8 in fondo alla riga
-    cmp ecx, 250
-    ja .r
-    lea rdx, [inp]
-    add rdx, rcx
-    cmp eax, 0x80
-    jae .u2
-    mov [rdx], al
-    inc dword [inpn]
+    call inp_add
     jmp .r
-.u2: cmp eax, 0x800
-    jae .u3
-    mov ecx, eax
-    shr ecx, 6
-    or cl, 0xC0
-    mov [rdx], cl
-    and al, 63
-    or al, 0x80
-    mov [rdx + 1], al
-    add dword [inpn], 2
-    jmp .r
-.u3: mov ecx, eax
-    shr ecx, 12
-    or cl, 0xE0
-    mov [rdx], cl
-    mov ecx, eax
-    shr ecx, 6
-    and cl, 63
-    or cl, 0x80
-    mov [rdx + 1], cl
-    and al, 63
-    or al, 0x80
-    mov [rdx + 2], al
-    add dword [inpn], 3
-    jmp .r
-.bs: mov ecx, [inpn]            ; via l'ultimo carattere intero
-    lea rdx, [inp]
-.bl: test ecx, ecx
-    jz .bd
-    dec ecx
-    mov al, [rdx + rcx]
-    and al, 0xC0
-    cmp al, 0x80
-    je .bl
-.bd: mov [inpn], ecx
+.bs: call inp_bs
     jmp .r
 .cancel: mov dword [mode], M_LIST
     or dword [dirt], D_FTR
@@ -3372,9 +3369,9 @@ jump_to:
     pop rdx
     mov eax, edi
     shl rax, 4
-    lea rsi, [ents]
+    mov rsi, [p_ents]
     mov eax, [rsi + rax]
-    lea rsi, [names]
+    mov rsi, [p_names]
     movzx eax, byte [rsi + rax]
     or eax, 32
     cmp eax, r8d
@@ -3396,7 +3393,20 @@ click:
     or dword [dirt], D_ALL | D_FTR
     jmp .r
 .m: mov eax, [ptr_y]
+    cmp byte [smode], 0         ; ricerca: solo i risultati
+    je .m1
     cmp eax, HB
+    jl .r
+    mov ecx, [winh]
+    sub ecx, FTR
+    cmp eax, ecx
+    jge .r
+    sub eax, HB
+    xor edx, edx
+    div dword [rowh]
+    add eax, [top]
+    jmp .hit
+.m1: cmp eax, HB
     jl .hdr
     mov ecx, [winh]
     sub ecx, FTR
@@ -3424,7 +3434,7 @@ click:
     mov eax, ebx
     imul eax, [per]
     add eax, ecx
-.hit: cmp eax, [nent]
+.hit: cmp eax, [nitems]
     jae .r
     mov ebx, eax
     call now_ms
@@ -3438,7 +3448,12 @@ click:
     cmp rcx, 450
     ja .one
     mov qword [click_at], 0     ; doppio clic
+    xor edi, edi
+    cmp byte [smode], 0
+    jne .so
     call open_sel
+    jmp .r
+.so: call s_open
     jmp .r
 .one: mov [click_row], ebx
     mov edi, ebx
@@ -3505,12 +3520,891 @@ click:
 .r: pop rbx
     ret
 
+; ================================================================ cerca
+; stagno --cerca: una finestra con un campo. L'indice di tutto il disco si
+; costruisce a pezzi tra un evento e l'altro (la finestra risponde subito):
+; getdents64 e il tipo dato dal kernel (d_type), nessuno stat per file.
+; Chi sta in una cartella del PATH e' un programma.
+
+; open_file: rbx = voce, path = percorso -> lo apre col programma giusto
+open_file:
+    call ent_ext                ; pagina o immagine: girino
+    test edx, edx
+    jz .other
+    lea rax, [s_girino]
+    mov [argv], rax
+    lea rax, [path]
+    mov [argv + 8], rax
+    mov qword [argv + 16], 0
+    jmp spawn
+.other: lea rax, [s_term]
+    mov [argv], rax
+    lea rax, [s_e]
+    mov [argv + 8], rax
+    lea rax, [path]
+    mov [argv + 16], rax
+    mov qword [argv + 24], 0
+    movzx eax, byte [rbx + 6]
+    and eax, 15
+    cmp eax, T_EXEC
+    jne .less
+    call is_gui                 ; programma con una finestra sua: da solo
+    jnz spawn
+    lea rax, [path]
+    mov [argv], rax
+    mov qword [argv + 8], 0
+    jmp spawn
+.less: lea rax, [s_less]        ; frogterm -e less file
+    mov [argv + 16], rax
+    lea rax, [path]
+    mov [argv + 24], rax
+    mov qword [argv + 32], 0
+    jmp spawn
+
+; is_gui: rbx = voce -> zf = 1 se il nome e' di un programma grafico
+is_gui:
+    lea rdx, [guiapps]
+.l: cmp byte [rdx], 0
+    je .no
+    mov esi, [rbx]
+    mov rax, [p_names]
+    add rsi, rax
+    mov rdi, rdx
+    call strcmp
+    jz .r
+.n: inc rdx                     ; prossimo nome
+    cmp byte [rdx - 1], 0
+    jne .n
+    jmp .l
+.no: or edi, 1                  ; zf = 0
+.r: ret
+
+; build_path: edi = voce dell'indice (-1 = radice) -> path, eax = lunghezza
+build_path:
+    xor r8d, r8d
+    mov eax, edi
+.up: cmp eax, -1
+    je .mk
+    cmp r8d, 128
+    jae .mk
+    lea rdx, [pstack]
+    mov [rdx + r8 * 4], eax
+    inc r8d
+    shl rax, 4
+    mov rdx, [p_ents]
+    mov eax, [rdx + rax + 8]
+    jmp .up
+.mk: lea rdi, [path]
+    test r8d, r8d
+    jnz .c
+    mov byte [rdi], '/'
+    inc rdi
+    jmp .z
+.c: dec r8d
+    js .z
+    lea rax, [path + 3800]
+    cmp rdi, rax
+    jae .z
+    mov byte [rdi], '/'
+    inc rdi
+    lea rdx, [pstack]
+    mov eax, [rdx + r8 * 4]
+    shl rax, 4
+    mov rdx, [p_ents]
+    add rdx, rax
+    mov esi, [rdx]
+    mov rax, [p_names]
+    add rsi, rax
+    movzx ecx, word [rdx + 4]
+    rep movsb
+    jmp .c
+.z: mov byte [rdi], 0
+    lea rax, [path]
+    sub rdi, rax
+    mov eax, edi
+    ret
+
+; idx_add: rsi = nome, ecx = lunghezza, dl = tipo, r8d = genitore -> eax = voce (-1 se pieno)
+idx_add:
+    mov eax, [nent]
+    cmp eax, MAXI
+    jae .full
+    mov r9d, [namen]
+    lea r10d, [r9 + rcx + 1]
+    cmp r10d, NAMESZ
+    ja .full
+    mov [namen], r10d
+    mov r11d, eax
+    shl r11, 4
+    mov rdi, [p_ents]
+    add r11, rdi
+    mov [r11], r9d
+    mov [r11 + 4], cx
+    mov [r11 + 6], dl
+    mov [r11 + 8], r8d
+    mov rdi, [p_names]
+    add rdi, r9
+    rep movsb
+    mov byte [rdi], 0
+    inc dword [nent]
+    ret
+.full: mov eax, -1
+    ret
+
+; in_list: rdi = nome, rsi = elenco di nomi (finisce con 0) -> zf = 1 se c'e'
+in_list:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rsi
+.l: cmp byte [r12], 0
+    je .no
+    mov rdi, rbx
+    mov rsi, r12
+    call strcmp
+    jz .r
+.n: inc r12
+    cmp byte [r12 - 1], 0
+    jne .n
+    jmp .l
+.no: or ebx, 1
+.r: pop r12
+    pop rbx
+    ret
+
+; scan_dir: edi = genitore (-1 = radice), esi = 1 se e' una cartella del PATH; path = percorso
+scan_dir:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov ebx, edi
+    mov r12d, esi
+    lea rdi, [path]
+    call strlen
+    mov r15d, eax
+    mov eax, 2
+    lea rdi, [path]
+    mov esi, 0x90000            ; O_RDONLY | O_DIRECTORY | O_CLOEXEC
+    syscall
+    test eax, eax
+    js .r
+    mov r13d, eax
+.rd: mov eax, 217               ; getdents64
+    mov edi, r13d
+    lea rsi, [dbuf]
+    mov edx, 32768
+    syscall
+    test eax, eax
+    jle .end
+    lea r14, [dbuf]
+    lea rbp, [r14 + rax]
+.e: cmp r14, rbp
+    jae .rd
+    lea rsi, [r14 + 19]
+    cmp byte [rsi], '.'         ; nascosti, "." e ".."
+    je .skip
+    cmp ebx, -1
+    jne .ty
+    mov rdi, rsi                ; nella radice: niente /proc, /sys, /dev
+    lea rsi, [skiproot]
+    call in_list
+    jz .skip
+.ty: movzx eax, byte [r14 + 18]
+    test eax, eax
+    jnz .t
+    mov eax, 262                ; tipo sconosciuto: si chiede
+    mov edi, r13d
+    lea rsi, [r14 + 19]
+    lea rdx, [statb]
+    mov r10d, 0x100
+    syscall
+    mov ecx, eax
+    mov eax, 8
+    test ecx, ecx
+    js .t
+    mov eax, [statb + 24]
+    shr eax, 12
+.t: mov edx, T_DIR
+    cmp eax, 4
+    je .add
+    xor edx, edx
+    test r12d, r12d
+    jz .lk
+    mov edx, T_EXEC
+.lk: cmp eax, 10
+    jne .add
+    or edx, T_LINK
+.add: lea rdi, [r14 + 19]
+    push rdx
+    call strlen
+    pop rdx
+    mov ecx, eax
+    lea rsi, [r14 + 19]
+    mov r8d, ebx
+    push rdx
+    call idx_add
+    pop rdx
+    cmp eax, -1
+    je .end                     ; indice pieno
+    cmp edx, T_DIR
+    jne .skip
+    ; una cartella: e' del PATH? (percorso + "/" + nome)
+    push rax
+    lea rdi, [want]
+    lea rsi, [path]
+    mov ecx, r15d
+    rep movsb
+    cmp r15d, 1
+    je .s1
+    mov byte [rdi], '/'
+    inc rdi
+.s1: lea rsi, [r14 + 19]
+.s2: lodsb
+    stosb
+    test al, al
+    jnz .s2
+    lea rdi, [want]
+    lea rsi, [pathdirs]
+    call in_list
+    pop rax
+    jnz .skip
+    shl rax, 4
+    mov rcx, [p_ents]
+    or byte [rcx + rax + 6], F_PATH
+.skip: movzx eax, word [r14 + 16]
+    add r14, rax
+    jmp .e
+.end: mov edi, r13d
+    mov eax, 3
+    syscall
+.r: pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; idx_step: un pezzo dell'indice (qualche decina di cartelle), poi i risultati nuovi
+idx_step:
+    push rbx
+    push r12
+    mov r12d, 48
+.l: dec r12d
+    js .done
+    mov eax, [qpos]
+.f: cmp eax, [nent]
+    jae .fin
+    mov ecx, eax
+    shl rcx, 4
+    mov rdx, [p_ents]
+    movzx ecx, byte [rdx + rcx + 6]
+    and ecx, 15
+    cmp ecx, T_DIR
+    je .got
+    inc eax
+    jmp .f
+.got: lea ecx, [rax + 1]
+    mov [qpos], ecx
+    mov ebx, eax
+    mov edi, eax
+    call build_path
+    mov eax, ebx
+    shl rax, 4
+    mov rdx, [p_ents]
+    movzx esi, byte [rdx + rax + 6]
+    shr esi, 5                  ; F_PATH
+    and esi, 1
+    mov edi, ebx
+    call scan_dir
+    jmp .l
+.fin: mov byte [indexing], 0
+.done: cmp dword [inpn], 0
+    je .ft
+    mov ebx, [nres]
+    mov edi, [filt_done]
+    call refilter
+    cmp ebx, [nres]
+    je .ft
+    or dword [dirt], D_ALL
+.ft: or dword [dirt], D_FTR
+    pop r12
+    pop rbx
+    ret
+
+; match: r13 = voce -> eax = 2 se il nome comincia con la ricerca, 1 se la contiene,
+;        0 se no (senza badare alle maiuscole)
+match:
+    mov ecx, [qlen]
+    movzx r8d, word [r13 + 4]
+    sub r8d, ecx
+    js .no
+    mov esi, [r13]
+    mov rax, [p_names]
+    add rsi, rax
+    mov r11, rsi
+    lea r9, [qlow]
+    movzx r10d, byte [r9]
+.s: movzx eax, byte [rsi]
+    lea edx, [rax - 'A']
+    cmp edx, 26
+    jae .a
+    or eax, 32
+.a: cmp eax, r10d
+    jne .nx
+    mov edx, 1
+.c: cmp edx, ecx
+    jae .yes
+    movzx eax, byte [rsi + rdx]
+    lea edi, [rax - 'A']
+    cmp edi, 26
+    jae .b
+    or eax, 32
+.b: cmp al, [r9 + rdx]
+    jne .nx
+    inc edx
+    jmp .c
+.nx: inc rsi
+    dec r8d
+    jns .s
+.no: xor eax, eax
+    ret
+.yes: mov eax, 1
+    cmp rsi, r11
+    jne .y1
+    inc eax
+.y1: ret
+
+; refilter: edi = prima voce da guardare (0 = da capo) -> programmi, cartelle, file
+refilter:
+    push rbx
+    push r12
+    push r13
+    mov ebx, edi
+    test ebx, ebx
+    jnz .go
+    call clear_res
+.go: mov r12d, [nent]
+.l: cmp ebx, r12d
+    jae .d
+    mov r13d, ebx
+    shl r13, 4
+    mov rax, [p_ents]
+    add r13, rax
+    call match
+    test eax, eax
+    jz .n
+    mov edx, eax
+    movzx eax, byte [r13 + 6]
+    and eax, 15
+    mov ecx, 4                  ; file
+    cmp eax, T_DIR
+    jne .k1
+    mov ecx, 2
+.k1: cmp eax, T_EXEC
+    jne .k2
+    xor ecx, ecx
+.k2: cmp edx, 2                 ; comincia cosi': nell'elenco prima
+    je .k3
+    inc ecx
+.k3: lea rdx, [nr]
+    mov eax, [rdx + rcx * 4]
+    cmp eax, RMAX
+    jae .n
+    inc dword [rdx + rcx * 4]
+    imul ecx, ecx, RMAX
+    add eax, ecx
+    lea rdx, [res]
+    mov [rdx + rax * 4], ebx
+.n: inc ebx
+    jmp .l
+.d: mov [filt_done], r12d
+    xor eax, eax
+    xor ecx, ecx
+    lea rdx, [nr]
+.sum: add eax, [rdx + rcx * 4]
+    inc ecx
+    cmp ecx, NLIST
+    jb .sum
+    mov [nres], eax
+    mov [nitems], eax
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; res_get: eax = posizione tra i risultati -> eax = voce dell'indice (-1 se nessuna)
+res_get:
+    lea rcx, [nr]
+    xor edx, edx
+.l: cmp eax, [rcx + rdx * 4]
+    jb .f
+    sub eax, [rcx + rdx * 4]
+    inc edx
+    cmp edx, NLIST
+    jb .l
+    mov eax, -1
+    ret
+.f: imul edx, edx, RMAX
+    add eax, edx
+    lea rcx, [res]
+    mov eax, [rcx + rax * 4]
+    ret
+
+clear_res:
+    xor eax, eax
+    lea rdi, [nr]
+    mov ecx, NLIST
+    rep stosd
+    ret
+
+; q_changed: la ricerca e' cambiata
+q_changed:
+    mov ecx, [inpn]
+    mov [qlen], ecx
+    lea rsi, [inp]
+    lea rdi, [qlow]
+.l: test ecx, ecx
+    jz .d
+    lodsb
+    lea edx, [rax - 'A']
+    cmp dl, 26
+    jae .s
+    or al, 32
+.s: stosb
+    dec ecx
+    jmp .l
+.d: xor eax, eax
+    mov [nres], eax
+    mov [nitems], eax
+    call clear_res
+    cmp dword [inpn], 0
+    je .z
+    xor edi, edi
+    call refilter
+.z: mov dword [sel], 0
+    mov dword [top], 0
+    or dword [dirt], D_ALL | D_HDR | D_FTR
+    ret
+
+; inp_add: eax = carattere -> in UTF-8 in fondo alla riga di inserimento
+inp_add:
+    mov ecx, [inpn]
+    cmp ecx, 250
+    ja .r
+    lea rdx, [inp]
+    add rdx, rcx
+    cmp eax, 0x80
+    jae .u2
+    mov [rdx], al
+    inc dword [inpn]
+    ret
+.u2: cmp eax, 0x800
+    jae .u3
+    mov ecx, eax
+    shr ecx, 6
+    or cl, 0xC0
+    mov [rdx], cl
+    and al, 63
+    or al, 0x80
+    mov [rdx + 1], al
+    add dword [inpn], 2
+    ret
+.u3: mov ecx, eax
+    shr ecx, 12
+    or cl, 0xE0
+    mov [rdx], cl
+    mov ecx, eax
+    shr ecx, 6
+    and cl, 63
+    or cl, 0x80
+    mov [rdx + 1], cl
+    and al, 63
+    or al, 0x80
+    mov [rdx + 2], al
+    add dword [inpn], 3
+.r: ret
+
+; inp_bs: via l'ultimo carattere intero
+inp_bs:
+    mov ecx, [inpn]
+    lea rdx, [inp]
+.l: test ecx, ecx
+    jz .d
+    dec ecx
+    mov al, [rdx + rcx]
+    and al, 0xC0
+    cmp al, 0x80
+    je .l
+.d: mov [inpn], ecx
+    ret
+
+; s_launch: edi = 1 per mostrarlo in Stagno invece di aprirlo
+s_launch:
+    push rbx
+    push r12
+    mov r12d, edi
+    mov eax, [sel]
+    cmp eax, [nres]
+    jae .r
+    call res_get
+    cmp eax, -1
+    je .r
+    mov ebx, eax
+    mov edi, eax
+    call build_path
+    shl rbx, 4
+    mov rax, [p_ents]
+    add rbx, rax
+    test r12d, r12d
+    jnz .show
+    movzx eax, byte [rbx + 6]
+    and eax, 15
+    cmp eax, T_DIR
+    je .show
+    test byte [rbx + 6], T_LINK ; un link a una cartella: in Stagno
+    jz .file
+    mov eax, 262
+    mov edi, -100
+    lea rsi, [path]
+    lea rdx, [statb]
+    xor r10d, r10d
+    syscall
+    test eax, eax
+    js .file
+    mov eax, [statb + 24]
+    and eax, 0xF000
+    cmp eax, 0x4000
+    je .show
+.file: call open_file
+    jmp .quit
+.show: lea rax, [s_stagno]      ; stagno percorso: la cartella, o il file selezionato
+    mov [argv], rax
+    lea rax, [path]
+    mov [argv + 8], rax
+    mov qword [argv + 16], 0
+    call spawn
+.quit: mov byte [running], 0
+.r: pop r12
+    pop rbx
+    ret
+
+; s_key: ebx = tasto premuto nella finestra di ricerca
+s_key:
+    cmp ebx, 1                  ; Esc
+    je .quit
+    test dword [mods], 4
+    jz .k
+    lea rax, [keytab]
+    cmp ebx, 128
+    jae .r
+    movzx eax, word [rax + rbx * 2]
+    or eax, 32
+    cmp eax, 'q'
+    je .quit
+    cmp eax, 'w'
+    je .quit
+    ret
+.k: cmp ebx, 28
+    je .open
+    cmp ebx, 96
+    je .open
+    cmp ebx, 103
+    je .up
+    cmp ebx, 108
+    je .down
+    cmp ebx, 104
+    je .pgup
+    cmp ebx, 109
+    je .pgdn
+    cmp ebx, 14
+    je .bs
+    mov edi, ebx
+    call key_char
+    cmp eax, ' '
+    jb .r
+    call inp_add
+    jmp q_changed
+.bs: call inp_bs
+    jmp q_changed
+.open: mov edi, [mods]          ; Alt-Invio: mostra in Stagno
+    shr edi, 3
+    and edi, 1
+    jmp s_launch
+.up: mov edi, [sel]
+    dec edi
+    jmp set_sel
+.down: mov edi, [sel]
+    inc edi
+    jmp set_sel
+.pgup: call rows_full
+    mov edi, [sel]
+    sub edi, eax
+    jmp set_sel
+.pgdn: call rows_full
+    mov edi, [sel]
+    add edi, eax
+    jmp set_sel
+.quit: mov byte [running], 0
+.r: ret
+
+; s_header: il campo di ricerca
+s_header:
+    mov eax, [winw]
+    FILL 0, 0, eax, HB, C_HDR
+    mov eax, [winw]
+    sub eax, 16
+    FILL 8, 6, eax, 28, 0x245733
+    mov eax, [winw]
+    sub eax, 18
+    FILL 9, 7, eax, 26, 0xFFFFFF
+    cmp dword [inpn], 0
+    jne .q
+    mov edi, 16
+    mov esi, 12
+    lea rdx, [s_ph]
+    mov r8d, 0x9AA49C
+    call textz
+    mov eax, 15
+    jmp .cur
+.q: mov edi, 16
+    mov esi, 12
+    lea rdx, [inp]
+    mov ecx, [inpn]
+    mov r8d, C_TEXT
+    call text
+    inc eax
+.cur: FILL eax, 12, 2, 16, C_TEXT
+    ret
+
+; s_row: edi = riga dei risultati
+s_row:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    mov r13d, edi
+    imul r13d, RROWH
+    add r13d, HB
+    mov ebx, [top]
+    add ebx, edi
+    mov r12d, C_TEXT
+    mov r8d, 0xFFFFFF
+    cmp ebx, [nres]
+    jae .bg
+    cmp ebx, [sel]
+    jne .bg
+    mov r8d, C_SEL
+    cmp byte [focused], 0
+    jne .sf
+    mov r8d, C_SELNF
+.sf: mov r12d, 0xFFFFFF
+.bg: xor edi, edi
+    mov esi, r13d
+    mov edx, [winw]
+    mov ecx, RROWH
+    call fill
+    cmp ebx, [nres]
+    jae .r
+    mov eax, ebx
+    call res_get
+    cmp eax, -1
+    je .r
+    mov ebp, eax
+    shl rbp, 4
+    mov rax, [p_ents]
+    add rbp, rax
+    mov edi, 10
+    lea esi, [r13 + 2]
+    movzx edx, byte [rbp + 6]
+    call icon_small
+    mov edi, 34
+    lea esi, [r13 + 4]
+    mov edx, [rbp]
+    mov rax, [p_names]
+    add rdx, rax
+    movzx ecx, word [rbp + 4]
+    mov r8d, r12d
+    mov r9d, [winw]
+    shr r9d, 1
+    xor r10d, r10d
+    call draw_fit
+    lea ebx, [rax + 12]         ; dopo il nome, dov'e' (in grigio)
+    mov edi, [rbp + 8]
+    call build_path
+    mov r9d, [winw]
+    sub r9d, ebx
+    sub r9d, 8
+    cmp r9d, 24
+    jl .r
+    mov ecx, eax
+    mov edi, ebx
+    lea esi, [r13 + 4]
+    lea rdx, [path]
+    mov r8d, C_DIM
+    cmp r12d, C_TEXT
+    je .p
+    mov r8d, 0xD8ECDC
+.p: xor r10d, r10d
+    call draw_fit
+.r: pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; s_footer: a che punto e' l'indice, quanti risultati, i tasti
+s_footer:
+    push rbx
+    mov ebx, [winh]
+    sub ebx, FTR
+    mov eax, [winw]
+    FILL 0, ebx, eax, FTR, C_FTR
+    mov eax, [winw]
+    FILL 0, ebx, eax, 1, 0xB4C0B7
+    add ebx, 4
+    call sb_reset
+    cmp byte [indexing], 0
+    je .ni
+    lea rsi, [s_idx]
+    call sb_str
+    mov eax, [nent]
+    call sb_num
+    lea rsi, [s_voci]
+    call sb_str
+    jmp .left
+.ni: cmp dword [inpn], 0
+    jne .res
+    mov eax, [nent]
+    call sb_num
+    lea rsi, [s_voci]
+    call sb_str
+    jmp .left
+.res: mov eax, [nres]
+    test eax, eax
+    jnz .n
+    lea rsi, [s_none]
+    call sb_str
+    jmp .left
+.n: push rax
+    call sb_num
+    pop rax
+    lea rsi, [s_ris]
+    cmp eax, 1
+    jne .p
+    lea rsi, [s_ris1]
+.p: call sb_str
+.left: mov edi, 8
+    mov esi, ebx
+    lea rdx, [sbuf]
+    mov ecx, [sbn]
+    mov r8d, 0x404840
+    call text
+    cmp dword [winw], 460
+    jl .r
+    lea rdx, [s_keys]
+    mov ecx, s_keys_n
+    call tw
+    mov edi, [winw]
+    sub edi, 8
+    sub edi, eax
+    mov esi, ebx
+    lea rdx, [s_keys]
+    mov r8d, C_DIM
+    call textz
+.r: pop rbx
+    ret
+
+; start_view: la prima cosa da mostrare (la cartella, o l'indice per la ricerca)
+start_view:
+    cmp byte [smode], 0
+    je load_dir
+    mov edi, TOP
+    mov esi, 2
+    call w_req
+    lea rsi, [s_cerca_t]
+    call w_str
+    call w_end
+    mov word [path], '/'
+    mov edi, -1
+    xor esi, esi
+    call scan_dir
+    mov byte [indexing], 1
+    mov dword [qpos], 0
+    or dword [dirt], D_ALL | D_HDR | D_FTR
+    ret
+
+; start_arg: rdi = argomento: "--cerca", una cartella, o un file (si apre la sua cartella e lo si seleziona)
+start_arg:
+    push rbx
+    mov rbx, rdi
+    lea rsi, [s_cerca_arg]
+    call strcmp
+    jz .cerca
+    mov rdi, rbx
+    mov eax, 80
+    syscall
+    test eax, eax
+    jns .r
+    lea rdi, [path]             ; cartella + nome
+    mov rsi, rbx
+.cp: lodsb
+    stosb
+    test al, al
+    jnz .cp
+    dec rdi
+    lea rsi, [path]
+.f: cmp rdi, rsi
+    je .r
+    dec rdi
+    cmp byte [rdi], '/'
+    jne .f
+    lea rsi, [rdi + 1]          ; il nome va in want
+    push rdi
+    lea rdi, [want]
+.w: lodsb
+    stosb
+    test al, al
+    jnz .w
+    pop rdi
+    lea rax, [path]
+    cmp rdi, rax
+    jne .cut
+    inc rdi                     ; "/nome": la cartella e' "/"
+.cut: mov byte [rdi], 0
+    mov eax, 80
+    lea rdi, [path]
+    syscall
+    jmp .r
+.cerca: mov byte [smode], 1
+    mov dword [winw], SW_W
+    mov dword [winh], SW_H
+.r: pop rbx
+    ret
+
 ; ---------------------------------------------------------------- avvio
 _start:
     mov rax, [rsp]
     lea rbx, [rsp + 8]
     lea rcx, [rbx + rax * 8 + 8]
     mov [envp], rcx
+    xor edi, edi                ; voci e nomi
+    mov esi, MAXI * 16 + NAMESZ
+    mov edx, 3                  ; PROT_READ | PROT_WRITE
+    mov r10d, 0x22              ; MAP_PRIVATE | MAP_ANONYMOUS
+    mov r8, -1
+    xor r9d, r9d
+    mov eax, 9
+    syscall
+    test rax, rax
+    js die
+    mov [p_ents], rax
+    add rax, MAXI * 16
+    mov [p_names], rax
+    mov rax, [rbx - 8]          ; di nuovo argc
     mov byte [running], 1
     mov byte [focused], 1
     mov dword [winw], 640
@@ -3519,9 +4413,8 @@ _start:
     mov dword [rep_delay], 600
     cmp rax, 2
     jb .font
-    mov rdi, [rbx + 8]          ; stagno cartella
-    mov eax, 80
-    syscall
+    mov rdi, [rbx + 8]          ; stagno cartella | file | --cerca
+    call start_arg
 .font: lea rdi, [s_fontv]       ; STAGNO_FONT=file (fuori da Frog)
     call getenv
     test rax, rax
@@ -3715,7 +4608,7 @@ _start:
     mov eax, [winw]
     mov [clipx], eax
     call layout
-    call load_dir               ; anche il titolo
+    call start_view             ; la cartella (anche il titolo), o l'indice
     mov edi, SURFACE
     mov esi, 6
     call w_req
@@ -3725,14 +4618,21 @@ _start:
 
 .loop: cmp byte [running], 0
     je .bye
-    call redraw
+    cmp byte [indexing], 0
+    je .rd
+    call idx_step
+.rd: call redraw
     mov edi, -1
     call flush
     mov eax, [wlfd]
     mov [pfd], eax
     mov dword [pfd + 4], 1      ; POLLIN
     mov edx, -1
-    cmp dword [rep_key], 0
+    cmp byte [indexing], 0      ; indice in corso: non si aspetta
+    je .rk
+    xor edx, edx
+    jmp .poll
+.rk: cmp dword [rep_key], 0
     je .poll
     call now_ms
     mov rdx, [rep_at]
