@@ -355,7 +355,7 @@ installa da dentro Frog con `apk`:
         -initrd build/initramfs.cpio -append "root=/dev/vda" \
         -drive file=build/firefox.img,if=virtio,format=raw \
         -netdev user,id=n0 -device virtio-net-pci,netdev=n0
-    apk update && apk add firefox font-dejavu    # ~700 MiB, ~10 minuti con KVM
+    apk update && apk add firefox font-dejavu alsa-plugins   # ~700 MiB, ~10 minuti con KVM
     sh /root/firefox.sh https://example.com      # finestra dopo ~1-2 minuti
 
 `/root/firefox.sh` imposta `WAYLAND_DISPLAY`, un profilo leggero (un solo
@@ -365,7 +365,27 @@ gialla. Spegne anche il proxy Wayland di Firefox, con cui la connessione al
 compositore si chiude (da capire). Con 3 GiB di RAM e KVM la finestra arriva
 in circa 4 secondi e example.com in circa 7, anche al primo avvio dopo il boot;
 poi si naviga con mouse, rotella e tastiera (provati example.com,
-info.cern.ch, home.cern, gnu.org, Google).
+info.cern.ch, home.cern, gnu.org, Google, YouTube con l'audio).
+
+Audio: Firefox suona con ALSA (non c'e' PulseAudio). Il kernel ha `/dev/dsp`
+(OSS) e non `/dev/snd`; il plugin `oss` di `alsa-plugins`, con `plug` davanti
+per convertire il float di Firefox, fa da ponte (`/etc/asound.conf`, che
+`tools/mkfirefox.sh` copia da `alpine-firefox/`). Per ALSA `/dev/dsp` ha
+`SNDCTL_DSP_GETOPTR` (posizione che non torna mai indietro: ALSA prenderebbe
+un passo indietro per un giro intero del suo buffer), `SETTRIGGER`,
+`SETFRAGMENT` (i buffer della scheda seguono quello di ALSA), `write` non
+bloccante e `poll` con `POLLOUT` solo quando c'e' posto per un frammento.
+Lo stato si legge in `/proc/dsp`. Con QEMU bisogna anche far uscire il suono:
+`-audiodev pipewire` (o `pa`, `alsa`).
+
+Servivano anche, nel kernel: timer a 1 ms (prima 10: un `nanosleep` di 1 ms ne
+durava 10, e Firefox, che fa avanzare la riproduzione a passi di pochi ms,
+produceva meno della meta' dell'audio necessario); `poll` che non risponde
+`POLLNVAL` a un file valido ma non pronto (ALSA chiede sempre `POLLNVAL` e lo
+prende per un errore); `sendmsg` su un socket Unix pieno che fallisce prima di
+agganciare i file (`SCM_RIGHTS`: se no arrivavano doppi e l'IPC di Firefox si
+chiudeva); `waitid`; il padre di un processo e' il processo che l'ha creato e
+non il thread (Firefox crea i figli da thread che poi finiscono).
 
 Dove andavano i 100 secondi di una volta: l'heap del kernel cercava sempre dal
 primo blocco (con la cache dei blocchi piena, decine di migliaia: ora next-fit);

@@ -10,7 +10,7 @@ bits 64
 %include "vfs.inc"
 %include "task.inc"
 
-extern ext2_emit_mounts, gui_emit, kbd_layout, keytab_cur, font
+extern ext2_emit_mounts, gui_emit, dsp_emit, kbd_layout, keytab_cur, font
 global emit_str, emit_dec
 extern nic_present, nic_rx_bytes, nic_rx_packets, nic_tx_bytes, nic_tx_packets, nic_tx_drops
 extern kmalloc, kfree, inode_new, inode_put, dir_add, dir_remove, mknode_path
@@ -40,6 +40,7 @@ PK_SYSCALLS equ 17              ; chiamate di sistema: numero, chiamate, fallite
 PK_TASKS    equ 18              ; tutti i task, thread compresi
 PK_SYSERR   equ 19              ; le ultime chiamate di sistema fallite
 PK_USTACK   equ 20              ; indirizzi di ritorno sullo stack dei thread principali (diagnosi)
+PK_DSP      equ 21              ; stato della scheda audio (/dev/dsp)
 GEN_SIZE    equ 16384
 
 section .bss
@@ -59,7 +60,7 @@ s_cmdline:  db "cmdline", 0
 s_exe:      db "exe", 0
 align 8
 globals:    dq g1, PK_MEMINFO, g2, PK_CPUSTAT, g3, PK_UPTIME, g4, PK_LOADAVG
-            dq g5, PK_VERSION, g6, PK_MOUNTS, g7, PK_NETDEV, g8, PK_CPUINFO, g9, PK_GUI, g10, PK_KBD, g11, PK_KEYMAP, g12, PK_FONT, g13, PK_SYSCALLS, g14, PK_TASKS, g15, PK_SYSERR, g16, PK_USTACK, 0
+            dq g5, PK_VERSION, g6, PK_MOUNTS, g7, PK_NETDEV, g8, PK_CPUINFO, g9, PK_GUI, g10, PK_KBD, g11, PK_KEYMAP, g12, PK_FONT, g13, PK_SYSCALLS, g14, PK_TASKS, g15, PK_SYSERR, g16, PK_USTACK, g17, PK_DSP, 0
 g10: db "proc/kbd", 0
 g11: db "proc/keymap", 0
 g12: db "proc/font", 0
@@ -67,6 +68,7 @@ g13: db "proc/syscalls", 0
 g14: db "proc/tasks", 0
 g15: db "proc/syserr", 0
 g16: db "proc/ustack", 0
+g17: db "proc/dsp", 0
 g9: db "proc/gui", 0
 g7: db "proc/net/dev", 0
 g8: db "proc/cpuinfo", 0
@@ -585,6 +587,8 @@ proc_generate:
     je .syserr
     cmp eax, PK_USTACK
     je .ustack
+    cmp eax, PK_DSP
+    je .dsp
     test r12, r12               ; processo gia' raccolto: file vuoto
     jz .done
     cmp eax, PK_STAT
@@ -880,6 +884,12 @@ proc_generate:
     mov rsi, font
     mov ecx, 4096 / 8
     rep movsq
+    jmp .done
+.dsp:                           ; scheda audio: stato della coda e dei registri
+    pushfq
+    cli
+    call dsp_emit
+    popfq
     jmp .done
 .gui:                           ; schermo, puntatore e finestre del compositore
     pushfq

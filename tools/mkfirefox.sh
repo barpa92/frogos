@@ -2,7 +2,7 @@
 # Disco per Firefox (make firefox): Alpine minirootfs + i file di avvio di
 # Frog + /root/firefox.sh, ext2 da 3 GiB (file sparso). Firefox si installa
 # poi da dentro Frog, dai repository ufficiali:
-#   apk update && apk add firefox font-dejavu     (~700 MiB, ~10 min con KVM)
+#   apk update && apk add firefox font-dejavu alsa-plugins   (~700 MiB, ~10 min con KVM)
 #   sh /root/firefox.sh https://example.com &
 # Serve molta memoria: -m 3G.
 set -e

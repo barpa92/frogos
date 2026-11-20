@@ -364,6 +364,8 @@ file_poll:
     je ep_poll
     cmp qword [rax + I_DEV], DEV_EVENTFD
     je efd_poll
+    cmp qword [rax + I_DEV], DEV_DSP
+    je dsp_poll
     cmp qword [rax + I_DEV], DEV_CONSOLE
     jne .always
     call tty_readable
