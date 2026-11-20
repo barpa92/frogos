@@ -304,6 +304,19 @@ s_hold:   db '"$0" "$@"; printf "\n[fine di %s: Invio chiude]" "$0"; read x', 0
 s_pathdef: db "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", 0
 s_wld:    db "WAYLAND_DISPLAY=", 0
 s_wlddef: db "WAYLAND_DISPLAY=wayland-0", 0
+; GTK e Qt su Frog: Wayland diretto, niente OpenGL/Vulkan (sarebbe Mesa con LLVM,
+; ~200 MiB: GTK4 senza libGLESv2 si fermava), niente accessibilita' (nessun bus);
+; LibreOffice col backend GTK3 (senza X11). Come /etc/profile.d/frog-gui.sh.
+tkdefs:   dq tk1, tk2, tk3, tk4, tk5, tk6, tk7, tk8, tk9, 0
+tk1:      db "GDK_BACKEND=wayland", 0
+tk2:      db "GDK_DISABLE=gl,vulkan", 0
+tk3:      db "GSK_RENDERER=cairo", 0
+tk4:      db "NO_AT_BRIDGE=1", 0
+tk5:      db "GTK_A11Y=none", 0
+tk6:      db "QT_QPA_PLATFORM=wayland", 0
+tk7:      db "QT_ACCESSIBILITY=0", 0
+tk8:      db "QT_QUICK_BACKEND=software", 0
+tk9:      db "SAL_USE_VCLPLUGIN=gtk3", 0
 pathdirs: db "/bin", 0, "/sbin", 0, "/usr/bin", 0, "/usr/sbin", 0, "/usr/local/bin", 0, 0
 skiproot: db "proc", 0, "sys", 0, "dev", 0, 0
 guiapps:  db "girino", 0, "stagno", 0, "frogterm", 0, "wlraw", 0, "firefox", 0
@@ -4818,7 +4831,37 @@ super_main:
     lea rax, [s_wlddef]
     mov [rbx + rcx * 8], rax
     inc ecx
-.e2: mov rsi, [envp]            ; il resto, tranne il vecchio PATH
+.e2: lea r8, [tkdefs]           ; GTK e Qt leggeri (se non gia' scelti)
+.td: mov rdx, [r8]
+    test rdx, rdx
+    jz .e3
+    xor r9d, r9d                ; lunghezza di "NOME="
+.tl: cmp byte [rdx + r9], '='
+    je .tle
+    inc r9d
+    jmp .tl
+.tle: inc r9d
+    mov rsi, [envp]
+.ts: mov rax, [rsi]
+    test rax, rax
+    jz .tadd
+    xor r10d, r10d
+.tc: cmp r10d, r9d
+    jae .tnx                    ; c'e' gia'
+    mov r11b, [rax + r10]
+    cmp r11b, [rdx + r10]
+    jne .tdf
+    inc r10d
+    jmp .tc
+.tdf: add rsi, 8
+    jmp .ts
+.tadd: cmp ecx, 48
+    jae .tnx
+    mov [rbx + rcx * 8], rdx
+    inc ecx
+.tnx: add r8, 8
+    jmp .td
+.e3: mov rsi, [envp]            ; il resto, tranne il vecchio PATH
 .ce: mov rax, [rsi]
     test rax, rax
     jz .ced

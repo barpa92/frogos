@@ -399,6 +399,27 @@ pacchetto (Esc o Backspace la chiudono, Su/Giu passano agli altri); nella pagina
 pulsante) installa, toglie o aggiorna dopo una domanda di conferma; Canc toglie; Ctrl-U
 aggiorna tutto; F5 scarica indici e catalogo; Ctrl-Q esce. Nella griglia di Super e' "Bottega".
 
+## GTK e Qt su Frog
+I programmi GTK3, GTK4 e Qt 6 di Alpine girano cosi' come sono; il menu delle applicazioni
+(`stagno --super`) e la shell (`/etc/profile.d/frog-gui.sh`) danno loro un ambiente adatto a Frog,
+se non e' gia' scelto altrimenti:
+
+| Variabile | Perche' |
+|---|---|
+| `GDK_BACKEND=wayland`, `QT_QPA_PLATFORM=wayland` | Wayland diretto, senza provare X11 |
+| `GDK_DISABLE=gl,vulkan`, `GSK_RENDERER=cairo` | GTK4 disegna con cairo: senza GPU OpenGL sarebbe Mesa con LLVM (~200 MiB), e senza `libGLESv2` GTK4 si fermava (abort) |
+| `QT_QUICK_BACKEND=software` | Qt Quick senza OpenGL |
+| `NO_AT_BRIDGE=1`, `GTK_A11Y=none`, `QT_ACCESSIBILITY=0` | niente bus dell'accessibilita' (Frog non ha D-Bus) |
+| `SAL_USE_VCLPLUGIN=gtk3` | LibreOffice col backend GTK3 (serve `libreoffice-gtk`; bottega lo aggiunge) |
+
+Misure (KVM, finestra visibile; a freddo dopo il riavvio / di nuovo): mousepad (GTK3) 0,6 / 0,7 s,
+gnome-text-editor (GTK4) 3,5 / 0,7 s (prima non partiva), qimgv (Qt 6) 0,4 / 0,2 s, LibreOffice
+Writer 2,2 / 1,0 s. Strumenti: `run-ff/tempo-app.sh` e `run-ff/misura.sh` (dentro la VM).
+Cose da sapere: i file mappati (le librerie) entrano in memoria per intero al primo mmap
+(`pc_mmap`), quindi la memoria residente e' quella di tutte le librerie collegate (qimgv
+~230 MiB, Writer ~280 MiB) e il primo avvio le legge tutte; manca `inotify` (GLib e Qt lo
+segnalano e fanno a meno di sorvegliare i file).
+
 ## Firefox
 
 Il Firefox ufficiale di Alpine (142, pacchetto `firefox`, glibc no: musl)
