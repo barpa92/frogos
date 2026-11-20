@@ -148,6 +148,8 @@ cb_pending: dd 0
 input_only: dd 0                ; se non 0: gli eventi di input vanno solo a quest'id
 
 section .rodata
+; U+00C0..U+00FF senza accenti (per i titoli delle finestre)
+title_lat1: db "AAAAAAACEEEEIIII", "DNOOOOOxOUUUUYTs", "aaaaaaaceeeeiiii", "dnooooo/ouuuuyty"
 align 8
 handlers:   dq wl_bad, h_display, h_registry, h_compositor, h_shm, h_pool, h_simple
             dq h_surface, h_simple, h_seat, h_pointer, h_simple, h_simple, h_wmbase
@@ -2198,6 +2200,8 @@ h_toplevel:
     lodsb
     test al, al
     jz .tset
+    cmp al, 128                 ; UTF-8: un carattere, un segno (il font e' ASCII)
+    jae .tu
     cmp al, 32                  ; solo caratteri che il font sa disegnare
     jb .tq
     cmp al, 127
@@ -2208,6 +2212,73 @@ h_toplevel:
     stosb
     dec ecx
     jnz .tc
+    jmp .tset
+.tu:
+    movzx edx, al               ; il primo byte: quanti ne seguono
+    cmp edx, 0xC0
+    jb .tq
+    push r8
+    mov r8d, 1
+    and edx, 0x1F
+    cmp al, 0xE0
+    jb .tn
+    mov r8d, 2
+    and edx, 0x0F
+    cmp al, 0xF0
+    jb .tn
+    mov r8d, 3
+    and edx, 0x07
+.tn:
+    mov al, [rsi]               ; i seguenti: 10xxxxxx
+    and al, 0xC0
+    cmp al, 0x80
+    jne .tm
+    movzx eax, byte [rsi]
+    inc rsi
+    shl edx, 6
+    and eax, 0x3F
+    or edx, eax
+    dec r8d
+    jnz .tn
+.tm:
+    pop r8
+    cmp edx, 0xC0               ; il carattere ASCII piu' vicino               ; lettere accentate: senza accento
+    jb .t2
+    cmp edx, 0xFF
+    ja .t2
+    lea rax, [title_lat1]
+    mov al, [rax + rdx - 0xC0]
+    jmp .tk
+.t2:
+    lea eax, [rdx - 0x2010]     ; trattini
+    cmp eax, 5
+    ja .t3
+    mov al, '-'
+    jmp .tk
+.t3:
+    mov al, '-'
+    cmp edx, 0x2212
+    je .tk
+    mov al, "'"
+    cmp edx, 0x2018
+    je .tk
+    cmp edx, 0x2019
+    je .tk
+    mov al, '"'
+    cmp edx, 0x201C
+    je .tk
+    cmp edx, 0x201D
+    je .tk
+    mov al, '.'
+    cmp edx, 0x2026
+    je .tk
+    cmp edx, 0xA0
+    je .tsp
+    mov al, '?'
+    jmp .tk
+.tsp:
+    mov al, ' '
+    jmp .tk
 .tset:
     mov r13, [rbp + SU_WIN]
     test r13, r13
