@@ -10,6 +10,8 @@
 ; F2 rinomina, F7 nuova cartella, Canc elimina, F4 vi, F5 ricarica,
 ; Ctrl-H nascosti, Ctrl-T terminale, Ctrl-Q esce, F1 aiuto; lettere: salta.
 ; Super, Ctrl-F (o stagno --cerca): la griglia delle applicazioni (native e .desktop)
+; Lanciato come "ninfea" e' l'editor di testo, come "bottega" i programmi di
+; Alpine da installare (user/bottega.inc).
 ; con un campo che cerca anche programmi, file e cartelle.
 bits 64
 default rel
@@ -277,6 +279,7 @@ builtins: dq bn_file, s_stagno, IK_FOLDER << 8, 0
           dq bn_term, s_term, IK_TERM << 8, 0
           dq bn_top, be_top, 1 | IK_BARS << 8, 0
           dq bn_vi, s_ninfea, IK_PAGE << 8, 0
+          dq bn_shop, s_bottega, IK_LETTER << 8, 0xC64600
           dq 0
 tilecol:  dd 0xE66100, 0x9141AC, 0x1C71D8, 0x2E8B57, 0xC64600, 0x613583, 0x26A269, 0xA51D2D
 s_ph:     db "Cerca applicazioni, programmi, file e cartelle", 0
@@ -371,7 +374,7 @@ msgbuf:   resb 512
 inp:      resb 256              ; riga di inserimento
 statb:    resb 256
 sun:      resb 112              ; sockaddr_un
-pfd:      resq 1                ; pollfd
+pfd:      resq 2                ; pollfd: Wayland, apk (bottega)
 ts:       resq 2
 argv:     resq 16
 tokp:     resq 8
@@ -471,6 +474,7 @@ view:     resb 1                ; 0 griglia, 1 elenco
 hist_nav: resb 1
 alignb 8
 envp:     resq 1
+pfdn:     resd 1
 pix:      resq 1
 rep_at:   resq 1
 click_at: resq 1
@@ -1528,7 +1532,13 @@ draw_fit:
 ; layout: barra laterale, voci per riga e altezza delle righe secondo vista e finestra
 layout:
     xor eax, eax
-    cmp byte [emode], 0
+    cmp byte [kmode], 0
+    je .nk
+    mov [sbw], eax
+    mov dword [per], 1
+    mov dword [rowh], K_ROWH
+    ret
+.nk: cmp byte [emode], 0
     je .ne
     mov [sbw], eax
     mov dword [per], 1
@@ -1825,6 +1835,8 @@ icon_big:
 ; ---------------------------------------------------------------- disegno delle parti
 ; draw_header: indietro, avanti, il percorso a pezzi cliccabili, la vista
 draw_header:
+    cmp byte [kmode], 0
+    jne k_header
     cmp byte [emode], 0
     jne e_header
     cmp byte [smode], 0
@@ -2090,6 +2102,8 @@ draw_side:
 
 ; draw_vrow: edi = riga sullo schermo (griglia: una fila di celle)
 draw_vrow:
+    cmp byte [kmode], 0
+    jne k_row
     cmp byte [emode], 0
     jne e_row
     cmp byte [smode], 0
@@ -2236,6 +2250,8 @@ draw_vrow:
     ret
 
 draw_footer:
+    cmp byte [kmode], 0
+    jne k_footer
     cmp byte [emode], 0
     jne e_footer
     cmp byte [smode], 0
@@ -3414,7 +3430,12 @@ key_press:
     jne .mk0
     pop rbx
     ret
-.m0: cmp byte [emode], 0
+.m0: cmp byte [kmode], 0
+    je .m02
+    call k_key
+    pop rbx
+    ret
+.m02: cmp byte [emode], 0
     je .m01
     call e_key
     pop rbx
@@ -3675,6 +3696,8 @@ jump_to:
 
 ; click: tasto sinistro in (ptr_x, ptr_y)
 click:
+    cmp byte [kmode], 0
+    jne k_click
     cmp byte [emode], 0
     jne e_click
     push rbx
@@ -4874,6 +4897,8 @@ super_main:
 
 ; start_view: la prima cosa da mostrare (la cartella, o l'indice per la ricerca)
 start_view:
+    cmp byte [kmode], 0
+    jne k_init
     cmp byte [emode], 0
     jne e_init
     cmp byte [smode], 0
@@ -8717,7 +8742,18 @@ _start:
     jne .a0
     mov rdi, rsi
     jmp .a0
-.a1: lea rsi, [s_ninfea]
+.a1: push rdi
+    lea rsi, [s_bottega]
+    call strcmp
+    pop rdi
+    jnz .a3
+    pop rax
+    mov byte [kmode], 1         ; lanciato come "bottega": i pacchetti di Alpine
+    mov byte [view], 1
+    mov dword [winw], 820
+    mov dword [winh], 580
+    jmp .font
+.a3: lea rsi, [s_ninfea]
     call strcmp
     pop rax
     jnz .nn
@@ -8953,6 +8989,14 @@ _start:
     mov eax, [wlfd]
     mov [pfd], eax
     mov dword [pfd + 4], 1      ; POLLIN
+    mov esi, 1
+    cmp byte [k_busy], 0        ; bottega: apk al lavoro, la sua uscita
+    je .pf
+    mov eax, [k_fd]
+    mov [pfd + 8], eax
+    mov dword [pfd + 12], 1
+    mov esi, 2
+.pf: mov [pfdn], esi
     mov edx, -1
     cmp byte [indexing], 0      ; indice in corso: non si aspetta
     je .rk
@@ -8967,7 +9011,7 @@ _start:
     xor edx, edx
 .poll: mov eax, 7
     lea rdi, [pfd]
-    mov esi, 1
+    mov esi, [pfdn]
     syscall
     mov ebx, eax
     cmp dword [rep_key], 0      ; tasto tenuto premuto
@@ -8987,6 +9031,13 @@ _start:
     call key_press
 .ev: test ebx, ebx
     jle .loop
+    cmp dword [pfdn], 2
+    jb .wl
+    test word [pfd + 14], 0x19  ; apk: dati, fine o errore
+    jz .wl
+    call k_child
+.wl: test word [pfd + 6], 0x19   ; Wayland
+    jz .loop
     call wl_read
     test eax, eax
     jnz .loop
@@ -9021,3 +9072,5 @@ _start:
     mov edx, nowl_n
     syscall
     jmp die
+
+%include "user/bottega.inc"

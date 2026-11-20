@@ -19,5 +19,6 @@ cp -a alpine/. alpine-firefox/. "$root"/
 mkdir -p "$root/usr/local/bin"
 for p in frogterm kbd girino stagno; do cp build/rootfs/bin/$p "$root/usr/local/bin/"; done
 ln -sf stagno "$root/usr/local/bin/ninfea"
+ln -sf stagno "$root/usr/local/bin/bottega"  # i programmi di Alpine da installare
 rm -f "$out"
 mke2fs -q -t ext2 -b 4096 -L firefox -d "$root" "$out" ${FIREFOX_DISK:-3G}

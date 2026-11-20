@@ -343,6 +343,31 @@ un'altra finestra se questa ha un file); Ctrl-S salva (chiede il nome se non c'e
 esce (chiede se ci sono modifiche, anche chiudendo la finestra). Stagno apre con Ninfea i file
 che non sono pagine, immagini o programmi (e con F4); nella griglia di Super e' "Editor di testo".
 
+## Bottega: i programmi di Alpine
+`bottega` e' ancora `stagno` con un altro nome: installa, toglie e aggiorna i pacchetti di
+Alpine con la faccia di un negozio di applicazioni. Aggiunge ~16 KiB; la finestra arriva in
+~0,2 s con i 26 000 pacchetti di main e community.
+
+- niente database proprio: legge gli indici di apk (`/var/cache/apk/APKINDEX.*.tar.gz`,
+  aperti con `tar -xzOf`) e `/lib/apk/db/installed`; di ogni pacchetto tiene una voce di
+  48 byte e i soli testi che mostra (nome, versione, descrizione, licenza, indirizzo);
+- installare, togliere, aggiornare e scaricare gli indici li fa `apk` (dipendenze, firme):
+  bottega lo lancia, ne mostra le righe nella barra di stato mentre lavora (la finestra
+  resta viva: il tubo di apk sta nel `poll` insieme a Wayland) e alla fine rilegge solo i
+  pacchetti installati;
+- schede: **Applicazioni** (i pacchetti che forniscono comandi, senza -doc, -dev, -libs...),
+  **Tutti**, **Installati**, **Aggiornamenti** (versione installata diversa da quella degli
+  indici, col numero sulla scheda);
+- scrivere cerca a ogni tasto in tutti i pacchetti (pochi ms): prima quelli col testo nel nome,
+  poi quelli che lo hanno solo nella descrizione;
+- ogni riga: tessera con l'iniziale, nome, versione, descrizione, pulsante Installa / Rimuovi /
+  Aggiorna; sotto, dimensione, licenza e indirizzo del pacchetto scelto.
+
+Tasti: scrivere cerca, Esc toglie la ricerca (poi esce), Tab e Maiusc-Tab cambiano scheda,
+frecce, PagSu/PagGiu, Inizio/Fine; Invio (o il pulsante) installa, toglie o aggiorna, dopo
+una domanda di conferma; Canc toglie; F5 scarica gli indici (`apk update`); Ctrl-Q esce.
+Nella griglia di Super e' "Bottega".
+
 ## Firefox
 
 Il Firefox ufficiale di Alpine (142, pacchetto `firefox`, glibc no: musl)

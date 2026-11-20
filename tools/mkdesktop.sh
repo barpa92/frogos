@@ -51,6 +51,7 @@ done
 mkdir -p "$root/var/cache/fontconfig" "$root/root/.cache" "$root/usr/local/bin"
 for p in frogterm kbd wlraw girino stagno; do cp build/rootfs/bin/$p "$root/usr/local/bin/"; done
 ln -sf stagno "$root/usr/local/bin/ninfea"
+ln -sf stagno "$root/usr/local/bin/bottega"  # i programmi di Alpine da installare
 rm -f "$out"
 size=$(( $(du -sm "$root" | cut -f1) * 115 / 100 + 48 ))
 mke2fs -q -t ext2 -b 4096 -L scrivania -d "$root" "$out" ${size}M

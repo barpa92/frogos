@@ -69,7 +69,7 @@ build/rootfs/bin/ciao-pie: user/ciao.c
 	gcc -static-pie -fPIE -O2 -o $@ $<
 	strip $@
 
-build/rootfs/bin/%: user/%.asm
+build/rootfs/bin/%: user/%.asm $(wildcard user/*.inc)
 	@mkdir -p $(dir $@) build/user
 	$(ASM) -f elf64 $< -o build/user/$*.o
 	$(LD) -o $@ build/user/$*.o
@@ -89,6 +89,7 @@ $(INITRD): $(PROGS) $(ROOTFS_FILES) tools/mkinitramfs.py
 	cp -r rootfs/. build/rootfs/
 	ln -sfn ciao build/rootfs/bin/saluta
 	ln -sfn stagno build/rootfs/bin/ninfea
+	ln -sfn stagno build/rootfs/bin/bottega
 	if [ -x $(BUSYBOX) ]; then \
 	  cp $(BUSYBOX) build/rootfs/bin/busybox; \
 	  mkdir -p build/rootfs/sbin; ln -sfn ../bin/busybox build/rootfs/sbin/init; \
