@@ -498,18 +498,17 @@ sys_poll:
     js .store                   ; fd negativo: ignorato
     call fd_get
     test rax, rax
-    mov ecx, POLLNVAL
-    jz .mask
+    jz .nval
     mov rdi, rax
     call file_poll
-    movzx ecx, word [rsp + 4]   ; eventi richiesti
-    or ecx, POLLERR | POLLHUP
-.mask:
+    movzx ecx, word [rsp + 4]   ; eventi richiesti (POLLNVAL fra questi non vuol
+    or ecx, POLLERR | POLLHUP   ; dire niente: ALSA lo chiede sempre, e un file
+    and ecx, ~POLLNVAL          ; non pronto non e' un file non valido)
     and eax, ecx
-    jnz .ready
-    mov eax, ecx
-    and eax, POLLNVAL
     jz .store
+    jmp .ready
+.nval:                          ; descrittore che non c'e'
+    mov eax, POLLNVAL
 .ready:
     inc ebp
 .store:
