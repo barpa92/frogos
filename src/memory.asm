@@ -12,7 +12,7 @@
 bits 64
 
 extern mb_info_ptr, _kernel_end
-extern putc, puts, put_dec, put_dec_w, put_hex, nx_mask, pc_shrink
+extern putc, puts, put_dec, put_dec_w, put_hex, nx_mask, pc_shrink, pc_fault
 extern _text_start, _rodata_start, _data_start, ticks
 global kc_idle
 
@@ -428,8 +428,9 @@ vmm_pte:
     xor eax, eax
     ret
 
-; lazy_fault: rdi = indirizzo di un accesso a una pagina assente -> rax = 1 se
-; era una pagina "pigra" di mmap (ora c'e', azzerata: l'istruzione si ripete).
+; lazy_fault: rdi = indirizzo di un accesso a una pagina assente, rsi = cornice
+; del fault -> rax = 1 se era una pagina "pigra" di mmap (ora c'e', azzerata, o
+; dal file per le PTE di file: pc_fault; l'istruzione si ripete).
 ; Una pagina pigra e' una PTE senza P con PTE_LAZY e i permessi futuri (W, U,
 ; NX); senza U (PROT_NONE) l'accesso resta un errore.
 global lazy_fault
@@ -437,6 +438,8 @@ PTE_LAZY equ 1 << 10
 lazy_fault:
     push rbx
     push r12
+    push r13
+    mov r13, rsi
     mov r12, rdi
     and r12, -PAGE_SIZE
     mov rdi, r12
@@ -451,6 +454,8 @@ lazy_fault:
     jz .no
     test al, PTE_U
     jz .no
+    bt rax, 52                  ; pagina di un file: dalla cache dei file
+    jc .file
     call pmm_alloc_zero
     test rax, rax
     jz .no                      ; memoria finita
@@ -464,9 +469,17 @@ lazy_fault:
     invlpg [r12]
     mov eax, 1
     jmp .out
+.file:
+    mov rdi, rbx
+    mov rsi, r12
+    mov rdx, rax
+    mov rcx, r13
+    call pc_fault
+    jmp .out
 .no:
     xor eax, eax
 .out:
+    pop r13
     pop r12
     pop rbx
     ret

@@ -14,6 +14,7 @@ bits 64
 %include "task.inc"
 
 extern putc, puts, put_dec, put_dec_w, put_hex, signal_deliver
+extern fs_put
 extern flt_sig, flt_code, flt_addr, flt_err, flt_trap, pc_whois
 extern inode_data, inode_data_done, inode_put, inode_perm
 extern pmm_alloc_zero, pmm_free, vmm_map, vmm_lookup
@@ -1514,7 +1515,7 @@ free_table:
     add rax, rbx
     mov rax, [rax + r13*8]
     test al, 1
-    jz .next
+    jz .np
     mov rdx, PHYS_MASK
     and rax, rdx
     mov rdi, rax
@@ -1525,6 +1526,18 @@ free_table:
 .down:
     lea esi, [r12d - 1]
     call free_table
+    jmp .next
+.np:
+    cmp r12d, 1                 ; pagina di file mai toccata: lo slot ha una PTE in meno
+    jne .next
+    bt rax, 52
+    jnc .next
+    test eax, 1 << 10
+    jz .next
+    mov rdi, rax
+    shr rdi, 12
+    and edi, 0xFFFF
+    call fs_put
 .next:
     inc r13d
     jmp .entry

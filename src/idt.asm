@@ -252,6 +252,7 @@ isr_dispatch:
     mov rcx, 0x0000800000000000
     cmp rdi, rcx
     jae .not_lazy
+    mov rsi, rbx
     call lazy_fault
     test rax, rax
     jz .not_lazy

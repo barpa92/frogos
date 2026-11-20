@@ -17,6 +17,7 @@ bits 64
 %include "task.inc"
 
 extern putc, puts, put_dec, put_hex, getc
+extern fs_gc, fs_put
 extern pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap
 extern cur_kstack_top, uaccess_fixup, ticks, cur_task, timer_chan, tty_fg_pgrp, mticks
 extern do_exit, getc, kbd_avail, sleep_on, wakeup, signal_pending, signal_deliver, isr_return
@@ -1202,6 +1203,19 @@ MAP_ANONYMOUS equ 0x20
 sys_mmap:
     test rsi, rsi
     jz .inval
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    push r8
+    push r9
+    call fs_gc                  ; i file che nessuna PTE nomina piu'
+    pop r9
+    pop r8
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
     push rbx
     push r12
     push r13
@@ -1479,7 +1493,9 @@ apply_prot:
     jz .reserved
     test ecx, PTE_LAZY          ; pagina pigra: cambiano i permessi futuri
     jz .next
-    mov ecx, PTE_LAZY
+    mov rdx, 0x001FFFFFFFFFF000 ; (una pagina di file tiene file e pagina)
+    and rcx, rdx
+    or rcx, PTE_LAZY            ; (rcx: ecx azzererebbe la meta' alta)
 .lazy_perm:
     test ebx, ebx
     jz .store_np
@@ -1660,11 +1676,18 @@ sys_mremap:
     jmp .pg
 .lost:
     pop rdi                     ; niente memoria per le tabelle: la pagina e' persa
+    test edi, 1
+    jz .lost_np
     mov rax, 0x000FFFFFFFFFF000
     and rdi, rax
-    test rdi, rdi
-    jz .nomem
     call pmm_free
+    jmp .nomem
+.lost_np:
+    bt rdi, 52
+    jnc .nomem
+    shr rdi, 12
+    and edi, 0xFFFF
+    call fs_put
     jmp .nomem
 .tail:                          ; la parte nuova: memoria anonima "pigra"
     cmp r12, r13
@@ -1983,6 +2006,11 @@ rsv_cut:
 sys_munmap:
     test rdi, PAGE_SIZE - 1
     jnz .inval
+    push rdi
+    push rsi
+    call fs_gc                  ; i file che nessuna PTE nomina piu'
+    pop rsi
+    pop rdi
     push rbx
     push r12
     mov rbx, rdi
@@ -2018,11 +2046,18 @@ sys_munmap:
     jz .next
     mov qword [rax], 0          ; anche una pagina pigra mai usata sparisce
     test edi, 1
-    jz .next
+    jz .np
     invlpg [rbx]
     mov rax, 0x000FFFFFFFFFF000
     and rdi, rax
     call pmm_free
+    jmp .next
+.np:
+    bt rdi, 52                  ; pagina di file mai toccata: lo slot ha una PTE in meno
+    jnc .next
+    shr rdi, 12
+    and edi, 0xFFFF
+    call fs_put
 .next:
     add rbx, PAGE_SIZE
     jmp .page

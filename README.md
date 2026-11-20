@@ -412,13 +412,33 @@ se non e' gia' scelto altrimenti:
 | `NO_AT_BRIDGE=1`, `GTK_A11Y=none`, `QT_ACCESSIBILITY=0` | niente bus dell'accessibilita' (Frog non ha D-Bus) |
 | `SAL_USE_VCLPLUGIN=gtk3` | LibreOffice col backend GTK3 (serve `libreoffice-gtk`; bottega lo aggiunge) |
 
-Misure (KVM, finestra visibile; a freddo dopo il riavvio / di nuovo): mousepad (GTK3) 0,6 / 0,7 s,
-gnome-text-editor (GTK4) 3,5 / 0,7 s (prima non partiva), qimgv (Qt 6) 0,4 / 0,2 s, LibreOffice
-Writer 2,2 / 1,0 s. Strumenti: `run-ff/tempo-app.sh` e `run-ff/misura.sh` (dentro la VM).
-Cose da sapere: i file mappati (le librerie) entrano in memoria per intero al primo mmap
-(`pc_mmap`), quindi la memoria residente e' quella di tutte le librerie collegate (qimgv
-~230 MiB, Writer ~280 MiB) e il primo avvio le legge tutte; manca `inotify` (GLib e Qt lo
-segnalano e fanno a meno di sorvegliare i file).
+Le librerie arrivano in memoria una pagina alla volta, quando servono (vedi "Pagine dei file
+a richiesta"). Misure (KVM, finestra visibile; a freddo dopo il riavvio / di nuovo; memoria
+residente):
+
+| Programma | finestra | memoria (prima: tutte le librerie intere) |
+|---|---|---|
+| mousepad (GTK3) | 0,4 / 0,8 s | 33 MB (40) |
+| gnome-text-editor (GTK4) | 2,2 / 0,7 s | prima non partiva |
+| qimgv (Qt 6) | 0,7 / 0,4 s | 74 MB (230) |
+| LibreOffice Writer | 2,4 / 1,0 s | 230 MB (277) |
+| Firefox (finestra / example.com, a freddo) | 6,7 / 12,2 s | 100-180 MB di RAM libera in piu' |
+
+Strumenti: `run-ff/tempo-app.sh` e `run-ff/misura.sh` (dentro la VM), `run-ff/tempo2.sh` per
+Firefox. Manca ancora `inotify` (GLib e Qt lo segnalano e fanno a meno di sorvegliare i file).
+
+### Pagine dei file a richiesta
+`mmap` privato di un file ext2 non legge niente: crea PTE assenti "di file" (`PTE_LAZY` piu'
+il bit 52, con lo slot del file nei bit 12-27 e il numero della pagina nei bit 28-51). Al primo
+accesso il page fault (`pc_fault` in `pcache.asm`) prende la pagina dalla cache dei file o la
+legge (fino a 4 MiB di seguito, fermandosi alla prima gia' in cache), la mappa condivisa
+(copy-on-write se scrivibile) e mappa anche le vicine gia' in cache (16 allineate). Ogni file
+mappato ha uno slot (`fs_get`) che tiene vivo il suo inode finche' qualche PTE pigra lo nomina:
+fork, munmap, mremap, l'uscita dei processi ne tengono il conto; gli slot a zero si rendono in
+`fs_gc`, da mmap e munmap. Un fault del kernel su memoria utente (una syscall che legge una
+stringa di una libreria) legge dal disco anch'esso, tranne se tiene gia' il disco: allora
+`-EFAULT`. Prima: tutto il file al primo mmap, quindi la memoria di tutte le librerie collegate
+e la lettura di tutte all'avvio.
 
 ## Firefox
 

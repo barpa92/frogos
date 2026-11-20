@@ -15,7 +15,7 @@ bits 64
 %include "task.inc"
 
 extern kmalloc, kfree, pmm_alloc, pmm_alloc_zero, pmm_free, file_put, inode_put, pmm_share
-extern vmm_pte
+extern vmm_pte, fs_ref
 extern copy_to_user, copy_from_user, putc, puts, ext2_idle, kc_idle
 extern proc_cr3, proc_pid, proc_brk_start, proc_brk, proc_brk_mapped, proc_mmap_next
 extern cwd_inode, umask_val, fd_table, fd_cloexec, kernel_cr3, fd_hi
@@ -1929,6 +1929,12 @@ copy_table:
     mov rcx, HHDM
     add rcx, r13
     mov [rcx + r14*8], rdx
+    bt rdx, 52                  ; pagina di file: una PTE in piu' per il suo slot
+    jnc .next
+    mov rdi, rdx
+    shr rdi, 12
+    and edi, 0xFFFF
+    call fs_ref
     jmp .next
 .present:
     push rdx

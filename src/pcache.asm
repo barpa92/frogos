@@ -12,6 +12,14 @@
 ;
 ;  Tabella: indirizzamento aperto a scansione lineare, voci (inode, pagina,
 ;  frame). Inode 0 = libera, 1 = cancellata.
+;
+;  Le pagine arrivano solo quando servono (come Linux): mmap crea PTE "pigre"
+;  di file (assenti, PTE_LAZY + PTE_FILE, con lo slot del file e il numero
+;  della pagina); il primo accesso (pc_fault, dal page fault) prende la pagina
+;  dalla cache o la legge (a blocchi di 256 KiB) e mappa anche le vicine gia'
+;  in cache (16, allineate). Uno slot tiene vivo l'inode (I_REFS) finche' ci
+;  sono PTE pigre che lo nominano; quelli rimasti a zero si rilasciano in
+;  fs_gc (da mmap e munmap, mai dentro un page fault).
 ; =============================================================================
 bits 64
 %include "vfs.inc"
@@ -20,15 +28,23 @@ PAGE_SIZE   equ 4096
 PTE_U       equ 4
 PTE_W       equ 2
 PTE_LAZY    equ 1 << 10
-PC_BATCH    equ 64                  ; pagine lette in una volta (256 KiB)
+PC_BATCH    equ 1024                ; pagine lette in una volta (4 MiB)
 PC_E        equ 24                  ; voce: inode, pagina, frame
 PC_TOMB     equ 1
 PC_MIN      equ 1 << 14             ; voci della tabella: almeno...
 PC_MAX      equ 1 << 21             ; ...e al massimo
+PTE_P       equ 1
+PTE_COW     equ 1 << 9
+PTE_FILE_B  equ 52                  ; PTE assente: pagina di un file (vedi sopra)
+FS_MAX      equ 4096                ; slot dei file mappati (12 bit nella PTE)
+PG_MAX      equ 1 << 24             ; pagine di un file nella PTE (64 GiB)
+F_CS        equ 144                 ; cornice del page fault (idt.asm)
 
 extern kmalloc, kfree, pmm_alloc, pmm_free, pmm_share, pmm_refs
 extern pmm_total_frames, pmm_free_frames, vmm_map, ext2_kpread, yield_disk
+extern vmm_pte, nx_mask, cur_task, disk_owner, disk_lock, disk_unlock, inode_put
 global pc_mmap, pc_purge, pc_shrink, pc_live, pc_hits, pc_misses
+global pc_fault, fs_ref, fs_put, fs_gc, pc_faults
 
 section .bss
 pc_table:   resq 1
@@ -38,6 +54,10 @@ pc_slots:   resq 1                  ; voci usate: vive + cancellate
 pc_stage:   resq 1                  ; PC_BATCH pagine lette dal disco
 pc_hits:    resq 1
 pc_misses:  resq 1
+pc_faults:  resq 1                  ; pagine di file arrivate al primo accesso
+fs_inode:   resq FS_MAX             ; slot: inode (0 = libero)
+fs_count:   resq FS_MAX             ; slot: PTE pigre che lo nominano
+fs_dead:    resq 1                  ; qualche slot e' sceso a zero
 
 section .text
 
@@ -463,12 +483,14 @@ pc_fill:
     ret
 
 ; pc_mmap: rdi = inode ext2, rsi = indirizzo (pagina), rdx = offset nel file
-; (pagina intera), rcx = byte (pagine intere) -> le pagine dalla cache,
-; mappate in sola lettura (i permessi veri li mette apply_prot). Oltre la
-; fine del file: memoria anonima pigra. -> rax = 0 o -errno (chi chiama
-; toglie quanto mappato).
+; (pagina intera), rcx = byte (pagine intere) -> PTE pigre di file (le pagine
+; arrivano al primo accesso, pc_fault); i permessi veri li mette apply_prot.
+; Oltre la fine del file: memoria anonima pigra. Senza slot liberi, o oltre
+; PG_MAX pagine, come prima: subito dalla cache. -> rax = 0 o -errno (chi
+; chiama toglie quanto mappato).
 pc_mmap:
     push rbx
+    push rbp
     push r12
     push r13
     push r14
@@ -483,6 +505,9 @@ pc_mmap:
     test rax, rax
     jnz .out
 .go:
+    mov rdi, rbx
+    call fs_get
+    mov ebp, eax                    ; slot (-1: nessuno)
     xor r15d, r15d
 .page:
     cmp r15, r14
@@ -490,6 +515,29 @@ pc_mmap:
     lea rax, [r13 + r15]
     cmp rax, [rbx + I_SIZE]
     jae .beyond
+    cmp ebp, -1
+    je .eager
+    shr rax, 12
+    cmp rax, PG_MAX
+    jb .lazy
+    lea rax, [r13 + r15]
+    jmp .eager
+.lazy:
+    shl rax, 28                     ; la PTE pigra: pagina, slot, U (i permessi
+    mov edx, ebp                    ; veri li mette apply_prot)
+    shl rdx, 12
+    or rdx, rax
+    bts rdx, PTE_FILE_B
+    or rdx, PTE_LAZY | PTE_U
+    lea rdi, [r12 + r15]
+    xor esi, esi
+    call vmm_map
+    test rax, rax
+    jnz .nomem
+    inc qword [fs_count + rbp*8]
+    add r15, PAGE_SIZE
+    jmp .page
+.eager:
     mov rdi, rbx
     mov rsi, rax
     shr rsi, 12
@@ -500,7 +548,7 @@ pc_mmap:
     lea rsi, [r13 + r15]
     mov rdx, r14
     sub rdx, r15
-    call pc_fill
+    call pc_lfill
     test rax, rax
     jnz .out
     jmp .page
@@ -541,7 +589,255 @@ pc_mmap:
     pop r14
     pop r13
     pop r12
+    pop rbp
     pop rbx
+    ret
+
+; pc_lfill: come pc_fill, col lock del disco: il buffer di lettura (pc_stage)
+; e' uno solo, e chi legge puo' dormire; si rilegge solo se la pagina manca
+; ancora (un altro thread puo' averla portata nel frattempo).
+; rdi = inode, rsi = offset (pagina intera), rdx = byte -> rax = 0 o -errno
+pc_lfill:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+    call disk_lock
+    mov rdi, rbx
+    mov rsi, r12
+    shr rsi, 12
+    call pc_find
+    xor ecx, ecx
+    test rax, rax
+    jnz .done
+    mov rdi, rbx
+    mov rsi, r12
+    mov rdx, r13
+    call pc_fill
+    mov rcx, rax
+.done:
+    push rcx
+    call disk_unlock
+    pop rax
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; ---------------------------------------------------------------- slot dei file
+; fs_get: rdi = inode -> eax = suo slot (preso alla prima volta, con un
+; riferimento all'inode), -1 se sono finiti
+fs_get:
+    xor ecx, ecx
+.l: cmp ecx, FS_MAX
+    jae .new
+    cmp [fs_inode + rcx*8], rdi
+    je .found
+    inc ecx
+    jmp .l
+.new:
+    xor ecx, ecx
+.n: cmp ecx, FS_MAX
+    jae .full
+    cmp qword [fs_inode + rcx*8], 0
+    je .take
+    inc ecx
+    jmp .n
+.take:
+    mov [fs_inode + rcx*8], rdi
+    mov qword [fs_count + rcx*8], 0
+    inc qword [rdi + I_REFS]
+    mov byte [fs_dead], 1           ; se poi nessuna PTE lo usa, fs_gc lo rende
+.found:
+    mov eax, ecx
+    ret
+.full:
+    mov eax, -1
+    ret
+
+; fs_ref: edi = slot -> una PTE pigra in piu' lo nomina (fork)
+fs_ref:
+    cmp edi, FS_MAX
+    jae .r
+    inc qword [fs_count + rdi*8]
+.r: ret
+
+; fs_put: edi = slot -> una PTE pigra in meno (si puo' chiamare ovunque)
+fs_put:
+    cmp edi, FS_MAX
+    jae .r
+    dec qword [fs_count + rdi*8]
+    jnz .r
+    mov byte [fs_dead], 1
+.r: ret
+
+; fs_gc: gli slot senza piu' PTE lasciano il loro inode (da mmap e munmap:
+; inode_put puo' scrivere sul disco)
+fs_gc:
+    cmp byte [fs_dead], 0
+    je .ret
+    push rbx
+    mov byte [fs_dead], 0
+    xor ebx, ebx
+.l: cmp ebx, FS_MAX
+    jae .out
+    mov rdi, [fs_inode + rbx*8]
+    test rdi, rdi
+    jz .n
+    cmp qword [fs_count + rbx*8], 0
+    jne .n
+    mov qword [fs_inode + rbx*8], 0
+    dec qword [rdi + I_REFS]
+    call inode_put
+.n: inc ebx
+    jmp .l
+.out:
+    pop rbx
+.ret:
+    ret
+
+; pc_fault: una PTE pigra di file al primo accesso. rdi = PTE, rsi = indirizzo
+; (pagina), rdx = valore della PTE, rcx = cornice del fault -> rax = 1 se la
+; pagina c'e' (l'istruzione si ripete), 0 se no (errore). Si puo' leggere dal
+; disco come in una syscall; dal kernel (copy_from_user...) solo se non tiene
+; gia' il disco (ext2 che copia nella memoria del programma).
+pc_fault:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+    mov rbp, rcx
+    mov r14, r13                    ; slot
+    shr r14, 12
+    and r14d, 0xFFFF
+    mov r15, r13                    ; pagina del file
+    shr r15, 28
+    and r15d, 0xFFFFFF
+    cmp r14d, FS_MAX
+    jae .no
+    mov rdi, [fs_inode + r14*8]
+    test rdi, rdi
+    jz .no
+    mov rsi, r15
+    call pc_find
+    test rax, rax
+    jnz .hit
+    test byte [rbp + F_CS], 3       ; da leggere: dal programma sempre; dal
+    jnz .io                         ; kernel (syscall che legge memoria utente,
+    mov rax, [cur_task]             ; e dorme come in ogni lettura) se non sta
+    cmp [disk_owner], rax           ; gia' usando il disco
+    je .no
+.io:
+    sti
+    mov rdi, [fs_inode + r14*8]
+    mov rsi, r15
+    shl rsi, 12
+    mov edx, PC_BATCH * PAGE_SIZE
+    call pc_lfill
+    cli
+    test rax, rax
+    jnz .no
+    mov rdi, r12                    ; si e' dormito: la PTE e' ancora quella?
+    call vmm_pte
+    test rax, rax
+    jz .again
+    mov rbx, rax
+    cmp [rbx], r13
+    jne .again                      ; cambiata (un altro thread, munmap...): si riprova
+    mov rdi, [fs_inode + r14*8]
+    mov rsi, r15
+    call pc_find
+    test rax, rax
+    jz .no
+.hit:
+    inc qword [pc_hits]
+    call .install                   ; rax = voce della cache, rbx = PTE, r13 = valore
+    test eax, eax
+    jz .no
+    invlpg [r12]
+    inc qword [pc_faults]
+    ; le vicine (16 pagine allineate) gia' in cache: niente altri fault
+    mov rax, r12
+    shr rax, 12
+    and eax, 15
+    shl rax, 3
+    sub rbx, rax                    ; prima PTE del gruppo
+    xor ebp, ebp
+.near:
+    cmp ebp, 16
+    jae .again
+    mov r13, [rbx + rbp*8]
+    test r13b, PTE_P
+    jnz .nn
+    bt r13, PTE_FILE_B
+    jnc .nn
+    test r13d, PTE_LAZY
+    jz .nn
+    test r13b, PTE_U
+    jz .nn
+    mov rax, r13
+    shr rax, 12
+    and eax, 0xFFFF
+    cmp eax, r14d
+    jne .nn
+    mov rsi, r13
+    shr rsi, 28
+    and esi, 0xFFFFFF
+    mov rdi, [fs_inode + r14*8]
+    call pc_find
+    test rax, rax
+    jz .nn
+    push rbx
+    lea rbx, [rbx + rbp*8]
+    call .install
+    pop rbx
+.nn:
+    inc ebp
+    jmp .near
+.again:
+    mov eax, 1
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+; .install: rax = voce della cache, rbx = PTE, r13 = suo valore, r14 = slot ->
+; la PTE presente sul frame condiviso (scrivibile = copy-on-write); eax = 0 se
+; troppi proprietari
+.install:
+    mov rdi, [rax + 16]
+    push rdi
+    call pmm_share
+    pop rdx
+    jc .ifail
+    or rdx, PTE_P | PTE_U
+    mov rcx, [nx_mask]
+    and rcx, r13
+    or rdx, rcx
+    test r13b, PTE_W
+    jz .iro
+    or rdx, PTE_COW
+.iro:
+    mov [rbx], rdx
+    mov edi, r14d
+    call fs_put
+    mov eax, 1
+    ret
+.ifail:
+    xor eax, eax
     ret
 
 ; pc_whois: rdi = indirizzo fisico di un frame -> rax = inode del file di cui
