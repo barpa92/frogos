@@ -1551,6 +1551,20 @@ h_surface:
     and dword [rbp + SU_FLAGS], ~SUF_DAMAGE
 .setbuf:
     call crop
+    cmp eax, [r15 + W_GX]       ; la geometria si sposta (ombre si', ombre no):
+    jne .regx                   ; le sottosuperfici vanno rimesse a posto
+    cmp edx, [r15 + W_GY]
+    je .samegx
+.regx:
+    mov [r15 + W_GX], eax
+    mov [r15 + W_GY], edx
+    push rax
+    push rdx
+    mov rdi, r15
+    call win_place_children
+    pop rdx
+    pop rax
+.samegx:
     mov [r15 + W_GX], eax
     mov [r15 + W_GY], edx
     mov ecx, [r14 + B_STRIDE]

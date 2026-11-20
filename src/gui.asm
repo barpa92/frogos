@@ -1047,12 +1047,10 @@ win_create:
     mov [rbx + W_PARENT], rdx   ; figlia: dove dice la superficie, rispetto alla madre
     mov eax, [r13 + SU_PX]
     mov [rbx + W_RX], eax
-    add eax, [rdx + W_X]
-    mov [rbx + W_X], eax
     mov eax, [r13 + SU_PY]
     mov [rbx + W_RY], eax
-    add eax, [rdx + W_Y]
-    mov [rbx + W_Y], eax
+    mov rdi, rbx
+    call child_xy
     mov rdi, rbx
     call win_append
     jmp .shown
@@ -1182,12 +1180,8 @@ win_place_children:
     jne .n
     mov rdi, rbx
     call win_damage
-    mov eax, [r12 + W_X]
-    add eax, [rbx + W_RX]
-    mov [rbx + W_X], eax
-    mov eax, [r12 + W_Y]
-    add eax, [rbx + W_RY]
-    mov [rbx + W_Y], eax
+    mov rdi, rbx
+    call child_xy
     mov rdi, rbx
     call win_damage
     mov rdi, rbx
@@ -1198,6 +1192,28 @@ win_place_children:
 .out:
     pop r12
     pop rbx
+    ret
+
+; child_xy: rdi = finestra figlia -> W_X/W_Y dalla madre e da W_RX/W_RY. Un
+; popup e' rispetto alla geometria della madre (W_X, W_Y); una sottosuperficie
+; rispetto all'origine della sua superficie, che sta W_GX/W_GY prima (le ombre
+; che Firefox disegna attorno a una finestra non massimizzata)
+child_xy:
+    mov rdx, [rdi + W_PARENT]
+    mov eax, [rdx + W_X]
+    add eax, [rdi + W_RX]
+    mov ecx, [rdx + W_Y]
+    add ecx, [rdi + W_RY]
+    mov r8, [rdi + W_SURF]
+    test r8, r8
+    jz .set
+    cmp dword [r8 + SU_ROLE], SR_SUB
+    jne .set
+    sub eax, [rdx + W_GX]
+    sub ecx, [rdx + W_GY]
+.set:
+    mov [rdi + W_X], eax
+    mov [rdi + W_Y], ecx
     ret
 
 ; win_destroy: rdi = finestra -> sparisce dallo schermo e dalla memoria
