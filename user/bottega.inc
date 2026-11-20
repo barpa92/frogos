@@ -51,6 +51,8 @@ KE_DEP  equ 48                  ; dipendenze (D:)
 KE_DPLEN equ 52                 ; word
 KE_QST  equ 54                  ; byte: 1 = in coda
 KE_APP  equ 56                  ; applicazione del catalogo + 1 (0 = nessuna)
+KE_IPATH equ 60                 ; installato: il suo PNG migliore (posizione nel pool, 0 = nessuno)
+K_MAXLIC equ 512                ; icone locali in memoria
 ; applicazione del catalogo (file): pacchetto, categorie, nome, icona, riassunto, descrizione
 KA_PKG  equ 0
 KA_PLEN equ 4
@@ -197,6 +199,30 @@ s_kb_of:   db " di ", 0
 s_kb_apps: db " applicazioni nel catalogo", 10, 0
 s_kb_noxml: db "nessun catalogo: prima scaricarlo (F5 in bottega)", 10, 0
 s_knl:     db 10, 0
+s_khic:    db "usr/share/icons/hicolor/"
+s_kpixd:   db "usr/share/pixmaps"
+s_kcdir:   db "/var/cache/bottega", 0
+s_kldir:   db "/var/cache/bottega/locali", 0
+s_klocp:   db "/var/cache/bottega/locali/", 0
+; misure delle icone dei temi e quanto ci piacciono (48 e' quella delle celle)
+k_hisz:    db 5, "48x48", 10, 5, "64x64", 9, 7, "128x128", 8, 5, "96x96", 7
+           db 7, "256x256", 6, 5, "32x32", 5, 7, "512x512", 4, 5, "24x24", 2
+           db 5, "22x22", 2, 5, "16x16", 1, 0
+; dove cercare l'icona di un .desktop (Icon=nome)
+k_hidirs:  dq s_kh48, s_kh64, s_kh128, s_kh96, s_kh256, s_kh32, s_kh512, s_khpx
+           dq s_kh24, s_kh22, s_kh16, 0
+s_kh48:    db "/usr/share/icons/hicolor/48x48/apps/", 0
+s_kh64:    db "/usr/share/icons/hicolor/64x64/apps/", 0
+s_kh128:   db "/usr/share/icons/hicolor/128x128/apps/", 0
+s_kh96:    db "/usr/share/icons/hicolor/96x96/apps/", 0
+s_kh256:   db "/usr/share/icons/hicolor/256x256/apps/", 0
+s_kh32:    db "/usr/share/icons/hicolor/32x32/apps/", 0
+s_kh512:   db "/usr/share/icons/hicolor/512x512/apps/", 0
+s_khpx:    db "/usr/share/pixmaps/", 0
+s_kh24:    db "/usr/share/icons/hicolor/24x24/apps/", 0
+s_kh22:    db "/usr/share/icons/hicolor/22x22/apps/", 0
+s_kh16:    db "/usr/share/icons/hicolor/16x16/apps/", 0
+s_kdpng:   db ".png", 0
 ; suffissi dei pacchetti accessori (nascosti tra le applicazioni)
 k_aux:     db 4, "-doc", 4, "-dev", 4, "-dbg", 5, "-lang", 7, "-openrc", 5, "-libs"
            db 7, "-static", 4, "-pyc", 11, "-completion", 6, "-tests", 4, "-lib", 0
@@ -254,6 +280,24 @@ k_quea:    resb K_QMAX          ; coda: azione
 alignb 4
 k_queu:    resd K_QMAX          ; coda: voce
 k_icn:     resq K_MAXAPP        ; il file dell'icona di ogni applicazione (posizione, byte)
+; icone locali (dai temi, ridotte e tenute in /var/cache/bottega/locali)
+k_lic:     resq 1               ; K_MAXLIC icone K_IS x K_IS
+k_lslot:   resq 1               ; bottega: voce -> icona locale + 1 (-1 = nessuna)
+k_fdir:    resq 1               ; k_parse: la cartella F: in corso
+k_ibdir:   resq 1               ; e il PNG migliore della voce
+k_ibname:  resq 1
+k_dicon:   resq 1               ; parse_desktop: il valore di Icon=
+k_licn:    resd 1
+k_fdirl:   resd 1
+k_ibdirl:  resd 1
+k_ibnl:    resd 1
+k_fscore:  resb 1
+k_ibest:   resb 1
+alignb 8
+k_lstat:   resb 144
+k_lstat2:  resb 144
+k_lkey:    resb 256             ; nome dell'icona (file in locali/)
+k_lpng:    resb 512             ; il suo PNG
 
 section .text
 
@@ -367,6 +411,8 @@ k_commit:
     mov [rax + KE_IVER], ecx
     mov cx, [k_tmp + KE_VLEN]
     mov [rax + KE_ILEN], cx
+    mov ecx, [k_tmp + KE_IPATH]
+    mov [rax + KE_IPATH], ecx
     jmp .r
 .new: mov ebx, [k_npk]
     cmp ebx, K_MAXPK
@@ -461,12 +507,14 @@ k_parse:
     mov rcx, r14
     sub rcx, r13
     jnz .field
+    call k_ipfin
     call k_commit               ; riga vuota: fine della voce
     lea rdi, [k_tmp]
     xor eax, eax
     mov ecx, K_ESZ / 8
     rep stosq
     mov byte [k_hcmd], 0
+    mov byte [k_ibest], 0
     jmp .line
 .field: cmp rcx, 2
     jb .line
@@ -482,8 +530,8 @@ k_parse:
     je .name
     cmp al, 'V'
     je .ver
-    cmp byte [k_inst], 0        ; dei pacchetti installati bastano nome e versione
-    jne .line
+    cmp byte [k_inst], 0        ; dei pacchetti installati: nome, versione e icona
+    jne .instf
     cmp al, 'T'
     je .desc
     cmp al, 'U'
@@ -540,12 +588,136 @@ k_parse:
     jmp .pv
 .pc: mov byte [k_hcmd], 1
     jmp .line
-.end: call k_commit
+.instf: cmp al, 'F'            ; una cartella dei suoi file
+    je .fdir
+    cmp al, 'R'                 ; un file della cartella
+    jne .line
+    cmp byte [k_fscore], 0
+    je .line
+    cmp ecx, 5                  ; un .png
+    jb .line
+    cmp dword [rsi + rcx - 4], '.png'
+    jne .line
+    movzx eax, byte [k_fscore]
+    lea edx, [rcx - 4]          ; col nome del pacchetto: meglio
+    cmp dx, [k_tmp + KE_NLEN]
+    jne .rs
+    push rsi
+    push rcx
+    mov edi, [k_tmp + KE_NAME]
+    add rdi, [k_pool]
+    mov ecx, edx
+    repe cmpsb
+    pop rcx
+    pop rsi
+    jne .rs
+    add eax, 16
+.rs: cmp al, [k_ibest]
+    jbe .line
+    mov [k_ibest], al
+    mov [k_ibname], rsi
+    mov [k_ibnl], ecx
+    mov rax, [k_fdir]
+    mov [k_ibdir], rax
+    mov eax, [k_fdirl]
+    mov [k_ibdirl], eax
+    jmp .line
+.fdir: mov [k_fdir], rsi
+    mov [k_fdirl], ecx
+    call k_dirscore
+    mov [k_fscore], al
+    jmp .line
+.end: call k_ipfin
+    call k_commit
     pop r14
     pop r13
     pop r12
     pop rbx
     ret
+
+; k_dirscore: rsi = cartella (senza "/" davanti), ecx = byte -> al = quanto ci
+; piacciono le sue icone (0 = non e' una cartella di icone)
+k_dirscore:
+    push rsi
+    push rcx
+    lea rdi, [s_khic]           ; usr/share/icons/hicolor/NxN/apps
+    mov edx, 24
+    cmp ecx, edx
+    jbe .pix
+    push rsi
+    push rcx
+    mov ecx, edx
+    repe cmpsb
+    pop rcx
+    pop rsi
+    jne .pix
+    add rsi, 24
+    sub ecx, 24
+    cmp ecx, 6
+    jb .no
+    lea rdx, [rsi + rcx - 5]    ; deve finire con "/apps"
+    cmp dword [rdx + 1], 'apps'
+    jne .no
+    cmp byte [rdx], '/'
+    jne .no
+    sub ecx, 5                  ; la misura
+    lea rdi, [k_hisz]
+.t: movzx edx, byte [rdi]
+    test edx, edx
+    jz .no
+    cmp edx, ecx
+    jne .tn
+    push rsi
+    push rdi
+    push rcx
+    inc rdi
+    repe cmpsb
+    pop rcx
+    pop rdi
+    pop rsi
+    jne .tn
+    mov al, [rdi + rdx + 1]
+    jmp .r
+.tn: lea rdi, [rdi + rdx + 2]
+    jmp .t
+.pix: cmp ecx, 17               ; usr/share/pixmaps
+    jne .no
+    lea rdi, [s_kpixd]
+    repe cmpsb
+    jne .no
+    mov al, 3
+    jmp .r
+.no: xor eax, eax
+.r: pop rcx
+    pop rsi
+    ret
+
+; k_ipfin: fine di una voce dei pacchetti installati: il PNG migliore nel pool
+k_ipfin:
+    cmp byte [k_ibest], 0
+    je .r
+    mov rdi, [k_pool]
+    add rdi, [k_pooln]
+    mov rdx, rdi
+    mov byte [rdi], '/'
+    inc rdi
+    mov rsi, [k_ibdir]
+    mov ecx, [k_ibdirl]
+    rep movsb
+    mov byte [rdi], '/'
+    inc rdi
+    mov rsi, [k_ibname]
+    mov ecx, [k_ibnl]
+    rep movsb
+    mov byte [rdi], 0
+    inc rdi
+    mov rax, rdx
+    sub rax, [k_pool]
+    mov [k_tmp + KE_IPATH], eax
+    sub rdi, rdx
+    add [k_pooln], rdi
+    mov byte [k_ibest], 0
+.r: ret
 
 ; k_atoi: rsi = cifre, ecx = quante -> eax (saturato a 4 GiB)
 k_atoi:
@@ -704,6 +876,7 @@ k_load:
     push r13
     mov dword [k_npk], 0
     mov qword [k_pooln], 0
+    call k_licreset
     mov rdi, [k_hash]
     xor eax, eax
     mov ecx, K_HSZ
@@ -880,9 +1053,11 @@ k_reinst:
     call k_ent
     and word [rax + KE_FLAGS], ~(KF_INST | KF_UPD)
     mov word [rax + KE_ILEN], 0
+    mov dword [rax + KE_IPATH], 0
     inc ebx
     jmp .c
-.rd: mov ebx, [k_npk]
+.rd: call k_licreset
+    mov ebx, [k_npk]
     mov byte [k_inst], 1
     lea rdi, [s_kinst]
     xor esi, esi
@@ -1450,8 +1625,11 @@ k_icon:
     mov eax, [rbp + KE_APP]
     call k_catico
     test rdx, rdx
+    jnz .blit
+    call k_pkico                ; installato: l'icona dei suoi file
+    test rdx, rdx
     jz .tile
-    mov edi, r12d
+.blit: mov edi, r12d
     mov esi, r13d
     mov ecx, r14d
     shl ecx, 5                  ; 32 o 64
@@ -3031,17 +3209,8 @@ k_build:
     mov [k_cico], rax
     mov dword [k_ncapps], 0
     mov qword [k_pooln], 0
-    lea rax, [s_kgir1]          ; quale girino
-    mov [k_girp], rax
-    lea rdi, [s_kgir1]
-    xor esi, esi
-    mov eax, 21                 ; access
-    syscall
-    test eax, eax
-    jz .g
-    lea rax, [s_kgir2]
-    mov [k_girp], rax
-.g: lea r12, [s_krepos]         ; i due cataloghi
+    call k_girsel
+    lea r12, [s_krepos]         ; i due cataloghi
     xor r13d, r13d              ; numero del repo
 .repo: mov rsi, [r12]
     test rsi, rsi
@@ -3894,3 +4063,295 @@ k_deskapp:
     pop rbp
     pop rbx
 .ret: ret
+
+; ================================================================ icone locali
+; Per le applicazioni senza icona nel catalogo: il PNG dei temi
+; (/usr/share/icons/hicolor/NxN/apps, /usr/share/pixmaps), decodificato da girino
+; una volta sola e tenuto ridotto in /var/cache/bottega/locali/<nome> (K_IS x K_IS
+; ARGB, rifatto se il PNG e' piu' nuovo).
+
+; k_girsel: quale girino decodifica le immagini
+k_girsel:
+    lea rax, [s_kgir1]
+    mov [k_girp], rax
+    lea rdi, [s_kgir1]
+    xor esi, esi
+    mov eax, 21                 ; access
+    syscall
+    test eax, eax
+    jz .r
+    lea rax, [s_kgir2]
+    mov [k_girp], rax
+.r: ret
+
+; k_licinit: la memoria (pigra) la prima volta
+k_licinit:
+    cmp qword [k_lic], 0
+    jne .r
+    mov rsi, K_MAXLIC * K_ICON
+    call k_mmap
+    mov [k_lic], rax
+    mov rsi, K_MAXPK * 4
+    call k_mmap
+    mov [k_lslot], rax
+    cmp qword [k_buf], 0
+    jne .g
+    mov rsi, K_BUFSZ
+    call k_mmap
+    mov [k_buf], rax
+.g: call k_girsel
+.r: ret
+
+; k_licreset: via le icone locali in memoria (le voci sono cambiate)
+k_licreset:
+    mov dword [k_licn], 0
+    mov rdi, [k_lslot]
+    test rdi, rdi
+    jz .r
+    xor eax, eax
+    mov ecx, K_MAXPK
+    rep stosd
+.r: ret
+
+; k_licptr: eax = icona locale + 1 -> rdx = i suoi punti (0 se nessuna)
+k_licptr:
+    xor edx, edx
+    test eax, eax
+    jz .r
+    dec eax
+    imul rdx, rax, K_ICON
+    add rdx, [k_lic]
+.r: ret
+
+; k_licget: k_lpng = PNG, k_lkey = nome -> eax = icona locale + 1 (0 se non va)
+k_licget:
+    push rbx
+    call k_licinit
+    mov eax, [k_licn]
+    cmp eax, K_MAXLIC
+    jae .no
+    imul rbx, rax, K_ICON
+    add rbx, [k_lic]            ; il posto
+    lea rdi, [k_lpng]
+    lea rsi, [k_lstat]
+    mov eax, 4                  ; stat
+    syscall
+    test eax, eax
+    js .no
+    call .cpath
+    lea rdi, [k_path]           ; gia' ridotta, e non piu' vecchia del PNG?
+    lea rsi, [k_lstat2]
+    mov eax, 4
+    syscall
+    test eax, eax
+    js .make
+    cmp qword [k_lstat2 + 48], K_ICON
+    jne .make
+    mov rax, [k_lstat2 + 88]    ; st_mtime
+    cmp rax, [k_lstat + 88]
+    jl .make
+    lea rdi, [k_path]
+    xor esi, esi
+    mov eax, 2
+    syscall
+    test eax, eax
+    js .make
+    push rax
+    mov edi, eax
+    mov rsi, rbx
+    mov edx, K_ICON
+    xor eax, eax
+    syscall
+    pop rdi
+    push rax
+    mov eax, 3
+    syscall
+    pop rax
+    cmp rax, K_ICON
+    je .ok
+.make: lea rdi, [k_path]        ; da decodificare
+    lea rsi, [k_lpng]
+    call k_cpy
+    mov rdi, rbx
+    call k_geticon
+    test eax, eax
+    jz .no
+    lea rdi, [s_kcdir]          ; e da tenere (se si puo')
+    mov esi, 0o755
+    mov eax, 83                 ; mkdir
+    syscall
+    lea rdi, [s_kldir]
+    mov esi, 0o755
+    mov eax, 83
+    syscall
+    call .cpath
+    lea rdi, [k_path]
+    mov esi, 0x241              ; O_WRONLY | O_CREAT | O_TRUNC
+    mov edx, 0o644
+    mov eax, 2
+    syscall
+    test eax, eax
+    js .ok
+    push rax
+    mov edi, eax
+    mov rsi, rbx
+    mov edx, K_ICON
+    mov eax, 1
+    syscall
+    pop rdi
+    mov eax, 3
+    syscall
+.ok: inc dword [k_licn]
+    mov eax, [k_licn]
+    jmp .r
+.no: xor eax, eax
+.r: pop rbx
+    ret
+.cpath: lea rdi, [k_path]       ; k_path = /var/cache/bottega/locali/<nome>
+    lea rsi, [s_klocp]
+    call k_cpy
+    lea rsi, [k_lkey]
+    jmp k_cpy
+
+; k_setkey: rsi = nome o percorso di un PNG -> k_lkey = il nome, senza cartella
+; ne' ".png" (e niente nomi strani)
+k_setkey:
+    mov rdx, rsi
+.b: lodsb
+    test al, al
+    jz .bd
+    cmp al, '/'
+    jne .b
+    mov rdx, rsi
+    jmp .b
+.bd: mov rsi, rdx
+    lea rdi, [k_lkey]
+    mov ecx, 200
+.c: lodsb
+    test al, al
+    jz .e
+    cmp al, '.'
+    jne .s
+    cmp dword [rsi], 'png'      ; ".png" e lo zero
+    je .e
+.s: stosb
+    loop .c
+.e: mov byte [rdi], 0
+    cmp byte [k_lkey], 0
+    je .no
+    cmp byte [k_lkey], '.'
+    je .no
+    or eax, 1                   ; zf = 0: va bene
+    ret
+.no: xor eax, eax
+    ret
+
+; k_pkico: rbp = voce di bottega -> rdx = l'icona dei file del pacchetto installato (0)
+k_pkico:
+    xor edx, edx
+    mov eax, [rbp + KE_IPATH]
+    test eax, eax
+    jz .r
+    push rbx
+    call k_licinit
+    mov rbx, rbp                ; numero della voce
+    sub rbx, [k_pk]
+    shr rbx, 6
+    mov rcx, [k_lslot]
+    mov eax, [rcx + rbx * 4]
+    cmp eax, -1
+    je .none
+    test eax, eax
+    jnz .have
+    mov esi, [rbp + KE_IPATH]   ; la prima volta: il PNG, ridotto
+    add rsi, [k_pool]
+    lea rdi, [k_lpng]
+    push rsi
+    call k_cpy
+    pop rsi
+    call k_setkey
+    jz .fail
+    call k_licget
+    test eax, eax
+    jz .fail
+    mov rcx, [k_lslot]
+    mov [rcx + rbx * 4], eax
+.have: call k_licptr
+    pop rbx
+.r: ret
+.fail: mov rcx, [k_lslot]
+    mov dword [rcx + rbx * 4], -1
+.none: xor edx, edx
+    pop rbx
+    ret
+
+; k_deskloc: l'ultima applicazione aggiunta da un .desktop, senza icona del
+; catalogo -> l'icona del suo Icon= nei temi (apps +20)
+k_deskloc:
+    mov eax, [napps]
+    test eax, eax
+    jz .ret
+    push rbx
+    dec eax
+    shl rax, 5
+    lea rbx, [apps]
+    add rbx, rax
+    mov dword [rbx + 20], 0
+    cmp dword [rbx + 16], 0
+    jne .r
+    mov rsi, [k_dicon]
+    test rsi, rsi
+    jz .r
+    cmp byte [rsi], 0
+    je .r
+    cmp byte [rsi], '/'         ; un percorso: quel file
+    jne .name
+    lea rdi, [k_lpng]
+    push rsi
+    call k_cpy
+    pop rsi
+    call k_setkey
+    jz .r
+    jmp .get
+.name: call k_setkey            ; un nome: il primo PNG nelle cartelle dei temi
+    jz .r
+    push r12
+    lea r12, [k_hidirs]
+.d: mov rsi, [r12]
+    test rsi, rsi
+    jz .nf
+    lea rdi, [k_lpng]
+    call k_cpy
+    lea rsi, [k_lkey]
+    call k_cpy
+    lea rsi, [s_kdpng]
+    call k_cpy
+    lea rdi, [k_lpng]
+    lea rsi, [k_lstat]
+    mov eax, 4
+    syscall
+    test eax, eax
+    jz .found
+    add r12, 8
+    jmp .d
+.nf: pop r12
+    jmp .r
+.found: pop r12
+.get: call k_licget
+    mov [rbx + 20], eax
+.r: pop rbx
+.ret: ret
+
+; k_appico: rdx = applicazione della griglia -> rdx = la sua icona (catalogo o
+; temi), 0 se non ne ha
+k_appico:
+    push rbx
+    mov rbx, rdx
+    mov eax, [rbx + 16]
+    call k_catico
+    test rdx, rdx
+    jnz .r
+    mov eax, [rbx + 20]
+    call k_licptr
+.r: pop rbx
+    ret

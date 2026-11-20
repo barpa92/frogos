@@ -262,6 +262,7 @@ s_dent:   db "[Desktop Entry]", 0
 k_name:   db "Name=", 0
 k_nameit: db "Name[it]=", 0
 k_exec:   db "Exec=", 0
+k_iconkey: db "Icon=", 0
 k_term:   db "Terminal=true", 0
 k_nodisp: db "NoDisplay=true", 0
 k_hidden: db "Hidden=true", 0
@@ -414,7 +415,7 @@ xpath:    resb 512              ; programma cercato nelle cartelle (nel figlio)
 senv:     resq 66               ; ambiente per i figli del servizio
 spid:     resd 1                ; la finestra di ricerca aperta dal servizio
 apps:     resb MAXAPP * 32      ; +0 nome, +4 comando (in apool), +8 opzioni, +9 disegno, +12 colore,
-                                ; +16 icona del catalogo di bottega + 1
+                                ; +16 icona del catalogo di bottega + 1, +20 icona dei temi + 1
 atmp:     resb 32
 apool:    resb APOOLSZ
 dfile:    resb DFILESZ
@@ -5085,6 +5086,7 @@ app_add:
     mov [rbx + 8], ecx
     mov [rbx + 12], r9d
     mov dword [rbx + 16], 0
+    mov dword [rbx + 20], 0
     mov rsi, r12
     call apool_put
     test eax, eax
@@ -5150,6 +5152,7 @@ parse_desktop:
     xor r14d, r14d              ; Exec=
     xor r15d, r15d              ; 1 terminale, 2 da non mostrare
     xor ebp, ebp                ; dentro [Desktop Entry]
+    mov qword [k_dicon], 0      ; Icon=
 .line: cmp byte [rbx], 0
     je .done
     mov rdi, rbx                ; fine della riga
@@ -5190,8 +5193,14 @@ parse_desktop:
 .k3: mov rdi, rbx
     lea rsi, [k_exec]
     call pfx
-    jnz .k4
+    jnz .k3b
     mov r14, rax
+    jmp .nx
+.k3b: mov rdi, rbx
+    lea rsi, [k_iconkey]
+    call pfx
+    jnz .k4
+    mov [k_dicon], rax
     jmp .nx
 .k4: mov rdi, rbx
     lea rsi, [k_term]
@@ -5237,6 +5246,7 @@ parse_desktop:
     or ecx, IK_LETTER << 8
     call app_add
     call k_deskapp              ; l'icona vera, se il catalogo di bottega ce l'ha
+    call k_deskloc              ; se no quella dei temi (Icon=)
 .r: pop r15
     pop r14
     pop r13
@@ -5458,8 +5468,8 @@ app_icon:
     mov rbx, rdx
     movzx r14d, byte [rbx + 9]  ; disegno
     push rcx
-    mov eax, [rbx + 16]         ; l'icona del catalogo, se c'e'
-    call k_catico
+    mov rdx, rbx                ; l'icona del catalogo o dei temi, se c'e'
+    call k_appico
     pop rcx
     test rdx, rdx
     jz .draw

@@ -365,6 +365,12 @@ Alpine con la faccia di un negozio di applicazioni. La finestra arriva in ~0,2 s
   punti): un'applicazione di un file `.desktop` prende l'icona dell'applicazione del
   catalogo con lo stesso `.desktop`, o del pacchetto che si chiama come il suo comando;
   le applicazioni di Frog restano disegnate;
+- senza icona nel catalogo si usa quella dei temi installati: per un `.desktop` il PNG di
+  `Icon=` (un percorso, o il nome cercato in `/usr/share/icons/hicolor/NxN/apps`, 48 per
+  primo, e in `/usr/share/pixmaps`), per un pacchetto installato il PNG migliore tra i suoi
+  file (righe `F:`/`R:` di `/lib/apk/db/installed`; meglio se si chiama come il pacchetto).
+  Il PNG si decodifica una volta sola: ridotto a 48x48 resta in
+  `/var/cache/bottega/locali/<nome>` (9 KiB, rifatto se il PNG e' piu' nuovo);
 - installare, togliere, aggiornare e scaricare gli indici li fa `apk` (dipendenze, firme):
   bottega lo lancia, ne mostra le righe nella barra di stato mentre lavora (la finestra
   resta viva: il tubo di apk sta nel `poll` insieme a Wayland) e alla fine rilegge solo i
