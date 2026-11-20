@@ -53,7 +53,7 @@ extern sys_rename, sys_renameat, sys_renameat2, sys_link, sys_linkat
 extern sys_symlink, sys_symlinkat, sys_chdir, sys_fchdir, sys_getcwd
 extern sys_dup, sys_dup2, sys_dup3, sys_fcntl, sys_truncate, sys_ftruncate
 extern sys_chmod, sys_fchmod, sys_fchmodat, sys_umask, sys_utimensat
-extern sys_wait4, sys_clone, sys_fork, sys_vfork, sys_kill, sys_tgkill, sys_tkill
+extern sys_wait4, sys_waitid, sys_clone, sys_fork, sys_vfork, sys_kill, sys_tgkill, sys_tkill
 extern sys_getppid, sys_getpgid, sys_setpgid, sys_getpgrp, sys_setsid, sys_getsid
 extern sys_rt_sigaction, sys_execve, sys_pipe, sys_pipe2, sys_poll, sys_ppoll
 
@@ -184,6 +184,7 @@ sys_list:
     dq 58, sys_vfork
     dq 59, sys_execve
     dq 61, sys_wait4
+    dq 247, sys_waitid
     dq 62, sys_kill
     dq 98, sys_getrusage
     dq 99, sys_sysinfo
@@ -314,6 +315,7 @@ sys_names:
     dq 58, n_vfork
     dq 59, n_execve
     dq 61, n_wait4
+    dq 247, n_waitid
     dq 62, n_kill
     dq 98, n_getrusage
     dq 99, n_sysinfo
@@ -518,6 +520,7 @@ n_fork: db "fork", 0
 n_vfork: db "vfork", 0
 n_execve: db "execve", 0
 n_wait4: db "wait4", 0
+n_waitid: db "waitid", 0
 n_kill: db "kill", 0
 n_getrusage: db "getrusage", 0
 n_sysinfo: db "sysinfo", 0

@@ -900,6 +900,7 @@ spawn:
     mov rax, MMAP_BASE
     mov [rbx + T_MMAP_NEXT], rax
     mov rax, [cur_task]
+    mov rax, [rax + T_LEADER]   ; il padre e' il processo
     mov [rbx + T_PARENT], rax
     mov rax, [rbx + T_PID]
     mov [rbx + T_PGID], rax

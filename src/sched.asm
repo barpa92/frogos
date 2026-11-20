@@ -63,7 +63,7 @@ extern scratch_start, scratch_end
 global sched_init, schedule, sleep_on, wakeup, preempt, check_kill
 global kill_group
 global do_exit, proc_exit, do_kill, tty_intr, kwait, task_new, task_link
-global sys_wait4, sys_clone, sys_fork, sys_vfork, sys_kill, sys_tgkill, sys_tkill
+global sys_wait4, sys_waitid, sys_clone, sys_fork, sys_vfork, sys_kill, sys_tgkill, sys_tkill
 global sys_getppid, sys_getpgid, sys_setpgid, sys_getpgrp, sys_setsid, sys_getsid
 global sys_rt_sigaction, fx_clean, child_entry, sig_reset_on_exec
 extern signal_pending
@@ -1064,13 +1064,16 @@ reap:
 ; find_child: rdi = pid cercato (-1 = qualunque) -> rax = zombie da raccogliere,
 ; oppure 0 con edx = 1 se esistono figli, 0 se no
 find_child:
-    mov rcx, [cur_task]
+    mov rcx, [cur_task]         ; i figli sono del processo: li aspetta
+    mov rcx, [rcx + T_LEADER]   ; qualunque suo thread
     mov rax, [task_list]
     xor edx, edx
 .t:
     test rax, rax
     jz .out
     cmp [rax + T_PARENT], rcx
+    jne .n
+    cmp [rax + T_LEADER], rax   ; i thread dei figli non sono figli
     jne .n
     cmp rdi, -1
     je .match
@@ -1113,7 +1116,8 @@ sys_wait4:
     call signal_pending
     test rax, rax
     jnz .eintr
-    mov rdi, [cur_task]
+    mov rdi, [cur_task]         ; chi esce sveglia il capogruppo del padre
+    mov rdi, [rdi + T_LEADER]
     call sleep_on
     jmp .again
 .got:
@@ -1162,6 +1166,119 @@ sys_wait4:
 .none:
     sti
     xor eax, eax
+    jmp .out
+.echild:
+    sti
+    mov rax, -ECHILD
+    jmp .out
+.eintr:
+    sti
+    mov rax, -EINTR
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; waitid(idtype, id, siginfo, options, rusage): come wait4, ma il risultato in
+; un siginfo; con WNOWAIT il figlio resta da raccogliere (Firefox controlla cosi'
+; i suoi processi). P_ALL, P_PID, P_PGID (= qualunque); WEXITED, WNOHANG, WNOWAIT.
+sys_waitid:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rdx                ; siginfo
+    mov r13d, ecx               ; opzioni
+    mov rbx, -1
+    cmp edi, 0                  ; P_ALL
+    je .id
+    xor ebx, ebx
+    cmp edi, 2                  ; P_PGID: qui vale qualunque
+    je .id
+    mov rax, -EINVAL
+    cmp edi, 1                  ; P_PID
+    jne .out
+    movsxd rbx, esi
+.id:
+    mov rax, -EINVAL
+    test r13d, 4                ; WEXITED: gli altri eventi qui non ci sono
+    jz .out
+.again:
+    cli
+    mov rdi, rbx
+    call find_child
+    test rax, rax
+    jnz .got
+    test edx, edx
+    jz .echild
+    test r13d, 1                ; WNOHANG: niente, siginfo a zero
+    jnz .none
+    call signal_pending
+    test rax, rax
+    jnz .eintr
+    mov rdi, [cur_task]
+    mov rdi, [rdi + T_LEADER]
+    call sleep_on
+    jmp .again
+.got:
+    mov r14, rax
+    sub rsp, 128
+    mov rdi, rsp
+    xor eax, eax
+    mov ecx, 16
+    rep stosq
+    mov dword [rsp], SIGCHLD    ; si_signo
+    mov rax, [r14 + T_PID]
+    mov [rsp + 16], eax         ; si_pid
+    mov eax, [r14 + T_STATUS]   ; stato nel formato di wait4
+    mov ecx, eax
+    and ecx, 0x7F
+    jnz .killed
+    shr eax, 8
+    and eax, 0xFF
+    mov dword [rsp + 8], 1      ; CLD_EXITED
+    jmp .st
+.killed:
+    mov dword [rsp + 8], 2      ; CLD_KILLED
+    test eax, 0x80
+    jz .k1
+    mov dword [rsp + 8], 3      ; CLD_DUMPED
+.k1:
+    mov eax, ecx
+.st:
+    mov [rsp + 24], eax         ; si_status
+    test r13d, 0x01000000       ; WNOWAIT: resta zombie
+    jnz .keep
+    mov rdi, r14
+    call reap
+.keep:
+    sti
+    xor eax, eax
+    test r12, r12
+    jz .gfree
+    mov rdi, r12
+    mov rsi, rsp
+    mov edx, 128
+    call copy_to_user
+.gfree:
+    add rsp, 128
+    jmp .out
+.none:
+    sti
+    xor eax, eax
+    test r12, r12
+    jz .out
+    sub rsp, 128
+    mov rdi, rsp
+    mov ecx, 16
+    rep stosq
+    mov rdi, r12
+    mov rsi, rsp
+    mov edx, 128
+    call copy_to_user
+    add rsp, 128
     jmp .out
 .echild:
     sti
@@ -1823,8 +1940,15 @@ sys_clone:
     jne .fd
     mov rax, [rbx + T_CWD]
     inc qword [rax + I_REFS]
+    mov rcx, [cur_task]         ; il padre e' il processo, non il thread che
+    mov rcx, [rcx + T_LEADER]   ; chiama (Firefox crea i figli da thread che poi
+    mov rax, rcx                ; finiscono: il padre restava un task liberato)
+    cmp [rbx + T_LEADER], rbx
+    je .parent
+    mov rax, [rcx + T_PARENT]   ; un thread: il padre del suo processo
+.parent:
+    mov [rbx + T_PARENT], rax
     mov rcx, [cur_task]
-    mov [rbx + T_PARENT], rcx
     mov rax, [rcx + T_PGID]
     mov [rbx + T_PGID], rax
     mov rax, [rcx + T_SID]
