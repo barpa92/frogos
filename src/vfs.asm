@@ -16,6 +16,7 @@ bits 64
 
 extern kmalloc, kfree, putc, puts, put_dec, put_dec_w, ticks, boot_epoch, pc_purge
 extern sock_release, shm_free, shm_pread, pty_release, dsp_release
+extern inh_create, inh_delete, inh_close, in_release
 extern cpio_entry, skip_root, initrd_phys, pipe_release, proc_init, proc_self_target
 
 ; ----------------------------------------------------------------------------
@@ -364,6 +365,20 @@ dir_ready:
 ; -> rax = 0 o -errno. Su una cartella ext2 la voce va prima sul disco
 ; (l'inode, se nuovo, viene creato li'); poi in RAM.
 dir_add:
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    call .add
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    test rax, rax
+    jnz .r
+    jmp inh_create              ; inotify: IN_CREATE / IN_MOVED_TO (rax resta 0)
+.r: ret
+.add:
     cmp qword [rdi + I_EINO], 0
     jne .ext2
     cmp qword [rcx + I_EINO], 0
@@ -430,6 +445,7 @@ dir_link_mem:
 
 ; dir_remove: rdi = directory, rsi = voce -> rax = inode (nlink gia' calato)
 dir_remove:
+    call inh_delete             ; inotify: IN_DELETE / IN_MOVED_FROM (/ DELETE_SELF)
     cmp qword [rdi + I_EINO], 0
     je dir_unlink_mem
     push rdi
@@ -534,6 +550,7 @@ file_new:
 file_put:
     dec qword [rdi + F_REFS]
     jnz .out
+    call inh_close              ; inotify: IN_CLOSE_WRITE / IN_CLOSE_NOWRITE
     mov rax, [rdi + F_INODE]
     mov ecx, [rax + I_MODE]
     and ecx, S_IFMT
@@ -560,6 +577,13 @@ file_put:
     pop rdi
     jmp .close
 .notdsp:
+    cmp qword [rax + I_DEV], DEV_INOTIFY
+    jne .notin
+    push rdi
+    call in_release             ; inotify: via le sorveglianze e la coda
+    pop rdi
+    jmp .close
+.notin:
     mov rcx, [rax + I_DEV]
     sub rcx, DEV_PTM
     cmp rcx, 1                  ; DEV_PTM o DEV_PTS: un capo di un terminale

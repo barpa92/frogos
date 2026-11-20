@@ -425,7 +425,22 @@ residente):
 | Firefox (finestra / example.com, a freddo) | 6,7 / 12,2 s | 100-180 MB di RAM libera in piu' |
 
 Strumenti: `run-ff/tempo-app.sh` e `run-ff/misura.sh` (dentro la VM), `run-ff/tempo2.sh` per
-Firefox. Manca ancora `inotify` (GLib e Qt lo segnalano e fanno a meno di sorvegliare i file).
+Firefox.
+
+### inotify
+`inotify_init`/`init1`, `inotify_add_watch`, `inotify_rm_watch` come Linux (`src/inotify.asm`):
+read di struct inotify_event (nomi con zeri fino a un multiplo di 16, eventi uguali di seguito
+fusi, `IN_Q_OVERFLOW` oltre 16 KiB), poll/epoll, `FIONREAD`, `IN_NONBLOCK`/`IN_CLOEXEC`,
+`IN_ONLYDIR`, `IN_DONT_FOLLOW`, `IN_MASK_ADD`, `IN_MASK_CREATE`, `IN_ONESHOT`. Eventi:
+`IN_CREATE`, `IN_DELETE`, `IN_MOVED_FROM`/`IN_MOVED_TO` (stesso cookie, in coda insieme: GLib li
+accoppia in un "renamed"), `IN_MODIFY`, `IN_ATTRIB` (chmod, chown, utimensat, un link in meno),
+`IN_CLOSE_WRITE`/`IN_CLOSE_NOWRITE`, `IN_DELETE_SELF`, `IN_MOVE_SELF`, `IN_IGNORED`; quelli di
+un file arrivano anche alle cartelle sorvegliate che lo contengono, col nome. Nascono negli
+agganci del VFS (`dir_add`, `dir_remove`, write, l'ultima close, chmod/chown/utimensat,
+rename): senza sorveglianze costano un confronto. Una sorveglianza tiene vivo l'inode (un
+mount sorvegliato non si smonta). Mancano `IN_ACCESS`, `IN_OPEN` e `IN_UNMOUNT`.
+Prova: `tools/inotify-prova.c` da' le stesse righe di Linux (`tools/inotify-prova.txt`) su ext2
+e in RAM; GLib (`gio monitor`) e Qt (qimgv che vede comparire e sparire le immagini) funzionano.
 
 ### Pagine dei file a richiesta
 `mmap` privato di un file ext2 non legge niente: crea PTE assenti "di file" (`PTE_LAZY` piu'

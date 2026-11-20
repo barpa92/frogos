@@ -8,6 +8,8 @@ bits 64
 %include "vfs.inc"
 
 extern efd_read, efd_write
+extern inh_file, inh_attr, inh_move_begin, inh_move_end, inh_move_abort, in_read, in_ioctl
+extern inh_moved_from
 extern dsp_write, dsp_ioctl
 extern pty_open, pty_opened, pty_mread, pty_sread, pty_mwrite, pty_swrite, pty_ioctl
 extern copy_to_user, copy_from_user, tty_read, tty_write, tty_ioctl, sys_getrandom
@@ -377,6 +379,8 @@ vfs_read:
     je pty_sread
     cmp eax, DEV_EVENTFD
     je efd_read
+    cmp eax, DEV_INOTIFY
+    je in_read
     xor eax, eax                ; /dev/null: sempre fine file
     ret
 .tty:
@@ -442,7 +446,7 @@ vfs_write:
     cmp eax, S_IFREG
     jne ret_einval
     cmp qword [r9 + I_EINO], 0
-    jne ext2_write
+    jne .ext2w
     cmp qword [r9 + I_DEV], DEV_SHM
     je shm_write
     test rdx, rdx
@@ -493,6 +497,8 @@ vfs_write:
 .time:
     call now_sec
     mov [r12 + I_MTIME], rax
+    mov rdi, r12
+    call inh_file               ; inotify: IN_MODIFY
     mov rax, r14
     jmp .out
 .efbig:
@@ -503,6 +509,15 @@ vfs_write:
     pop r13
     pop r12
     pop rbx
+    ret
+.ext2w:
+    push r9
+    call ext2_write
+    pop rdi
+    test rax, rax
+    jle .ext2r
+    call inh_file               ; inotify: IN_MODIFY
+.ext2r:
     ret
 .pipe:
     mov rdi, r8
@@ -1604,13 +1619,22 @@ sys_renameat2:
     mov rdi, rax
     call inode_put
 .move:
+    call inh_move_begin         ; inotify: MOVED_FROM, poi MOVED_TO
+    mov rdi, rbx
+    mov rsi, name_save
+    mov rdx, r13
+    mov rcx, rbp
+    call inh_moved_from
     mov rdi, r12                ; prima il nome nuovo (puo' fallire), poi via il vecchio
     mov rsi, r14
     mov rdx, r15
     mov rcx, rbp
     call dir_add
     test rax, rax
-    jnz .out
+    jz .moved
+    call inh_move_abort
+    jmp .out
+.moved:
     mov rdi, rbx
     mov rsi, name_save
     mov rdx, r13
@@ -1618,6 +1642,8 @@ sys_renameat2:
     mov rdi, rbx
     mov rsi, rcx
     call dir_remove
+    mov rdi, rbp
+    call inh_move_end           ; inotify: IN_MOVE_SELF
     TYPE eax, rbp
     cmp eax, S_IFDIR
     jne .ok
@@ -1979,6 +2005,7 @@ set_mode:
     or ecx, edx
     mov [rax + I_MODE], ecx
     mov rdi, rax
+    call inh_attr               ; inotify: IN_ATTRIB
     jmp ext2_dirty              ; ext2: anche sul disco (altrimenti 0)
 .err:
     mov rax, rcx
@@ -2013,9 +2040,14 @@ vfs_ioctl:
     jmp pty_ioctl
 .cons:
     cmp qword [rax + I_DEV], DEV_DSP
-    jne .cons2
+    jne .cons1
     mov rdi, r8
     jmp dsp_ioctl
+.cons1:
+    cmp qword [rax + I_DEV], DEV_INOTIFY
+    jne .cons2
+    mov rdi, r8
+    jmp in_ioctl
 .cons2:
     cmp qword [rax + I_DEV], DEV_CONSOLE
     jne .notty
@@ -2111,6 +2143,7 @@ sys_utimensat:
     mov [rbx + I_MTIME], rax
 .ok:
     mov rdi, rbx
+    call inh_attr               ; inotify: IN_ATTRIB
     call ext2_dirty
 .out:
     pop r12
@@ -2225,6 +2258,7 @@ set_owner:
     mov [rbx + I_GID], ecx
 .write:
     mov rdi, rbx
+    call inh_attr               ; inotify: IN_ATTRIB
     call ext2_dirty
 .out:
     pop rbx

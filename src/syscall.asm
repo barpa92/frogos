@@ -17,6 +17,7 @@ bits 64
 %include "task.inc"
 
 extern putc, puts, put_dec, put_hex, getc
+extern sys_inotify_init, sys_inotify_init1, sys_inotify_add_watch, sys_inotify_rm_watch
 extern fs_gc, fs_put
 extern pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap
 extern cur_kstack_top, uaccess_fixup, ticks, cur_task, timer_chan, tty_fg_pgrp, mticks
@@ -174,6 +175,10 @@ sys_list:
     dq 281, sys_epoll_pwait
     dq 284, sys_eventfd
     dq 290, sys_eventfd2
+    dq 253, sys_inotify_init
+    dq 294, sys_inotify_init1
+    dq 254, sys_inotify_add_watch
+    dq 255, sys_inotify_rm_watch
     dq 27, sys_mincore
     dq 157, sys_prctl
     dq 229, sys_clock_getres
@@ -344,6 +349,10 @@ sys_names:
     dq 293, n_pipe2
     dq 0, n_read
     dq 1, n_write
+    dq 253, n_inotify_init
+    dq 294, n_inotify_init1
+    dq 254, n_inotify_add_watch
+    dq 255, n_inotify_rm_watch
     dq 2, n_open
     dq 3, n_close
     dq 4, n_stat
@@ -428,6 +437,10 @@ sys_names:
     dq -1
 n_read: db "read", 0
 n_write: db "write", 0
+n_inotify_init: db "inotify_init", 0
+n_inotify_init1: db "inotify_init1", 0
+n_inotify_add_watch: db "inotify_add_watch", 0
+n_inotify_rm_watch: db "inotify_rm_watch", 0
 n_open: db "open", 0
 n_close: db "close", 0
 n_stat: db "stat", 0

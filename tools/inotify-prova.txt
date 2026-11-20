@@ -1,0 +1,31 @@
+watch cartella: 1
+-- creat (FIONREAD>0: 1, poll: 1)
+   wd=1 CREATE  nome=a.txt
+-- 2 write (FIONREAD>0: 1, poll: 1)
+   wd=1 MODIFY  nome=a.txt
+-- close (FIONREAD>0: 1, poll: 1)
+   wd=1 CLOSE_WRITE  nome=a.txt
+watch file: 2 (stesso di prima? no)
+-- chmod (FIONREAD>0: 1, poll: 1)
+   wd=1 ATTRIB  nome=a.txt
+   wd=2 ATTRIB 
+-- rename (FIONREAD>0: 1, poll: 1)
+   wd=1 MOVED_FROM  nome=a.txt cookie=nuovo
+   wd=1 MOVED_TO  nome=b.txt cookie=uguale
+   wd=2 MOVE_SELF 
+-- unlink (FIONREAD>0: 1, poll: 1)
+   wd=2 ATTRIB 
+   wd=2 DELETE_SELF 
+   wd=2 IGNORED 
+   wd=1 DELETE  nome=b.txt
+-- mkdir+rmdir (FIONREAD>0: 1, poll: 1)
+   wd=1 CREATE ISDIR  nome=sotto
+   wd=1 DELETE ISDIR  nome=sotto
+rm_watch: 0
+-- rm_watch (FIONREAD>0: 1, poll: 1)
+   wd=1 IGNORED 
+read con 8 byte: -1 Invalid argument
+-- dopo (FIONREAD>0: 1, poll: 1)
+   wd=3 CREATE  nome=a.txt
+-- fine (FIONREAD>0: 1, poll: 1)
+   wd=3 IGNORED 

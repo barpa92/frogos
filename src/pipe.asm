@@ -11,6 +11,7 @@ bits 64
 %include "task.inc"
 
 extern kmalloc, kfree, inode_new, file_new, file_put, fd_alloc, fd_get
+extern in_poll
 extern copy_to_user, copy_from_user, sleep_on, wakeup, do_kill
 extern signal_pending
 extern pty_poll, ep_poll, efd_poll, dsp_poll
@@ -366,6 +367,8 @@ file_poll:
     je efd_poll
     cmp qword [rax + I_DEV], DEV_DSP
     je dsp_poll
+    cmp qword [rax + I_DEV], DEV_INOTIFY
+    je in_poll
     cmp qword [rax + I_DEV], DEV_CONSOLE
     jne .always
     call tty_readable
