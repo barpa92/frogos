@@ -116,7 +116,6 @@ s_kapk:    db "/sbin/apk", 0
 s_kapkn:   db "apk", 0
 s_kadd:    db "add", 0
 s_kdel:    db "del", 0
-s_kupg:    db "-u", 0
 s_kupgr:   db "upgrade", 0
 s_knop:    db "--no-progress", 0
 s_ksh:     db "/bin/sh", 0
@@ -199,6 +198,9 @@ s_kb_of:   db " di ", 0
 s_kb_apps: db " applicazioni nel catalogo", 10, 0
 s_kb_noxml: db "nessun catalogo: prima scaricarlo (F5 in bottega)", 10, 0
 s_knl:     db 10, 0
+; pacchetti da aggiungere a un'installazione (prefisso del nome, pacchetto):
+; Frog non ha X11, e LibreOffice senza libreoffice-gtk sa usare solo X11
+k_extras:  db "libreoffice", 0, "libreoffice-gtk", 0, 0
 s_khic:    db "usr/share/icons/hicolor/"
 s_kpixd:   db "usr/share/pixmaps"
 s_kcdir:   db "/var/cache/bottega", 0
@@ -244,6 +246,7 @@ k_pool:    resq 1               ; i testi delle voci
 k_pooln:   resq 1
 k_hash:    resq 1               ; nome -> voce + 1
 k_sorted:  resq 1               ; voci in ordine di nome
+k_rk:      resq 1               ; k_refilter: il voto di ognuna
 k_res:     resq 1               ; quelle mostrate
 k_buf:     resq 1               ; l'uscita dei figli, il file dei pacchetti installati
 k_bufn:    resq 1
@@ -1228,25 +1231,6 @@ k_has:
 .no: xor eax, eax
     ret
 
-; k_hasname: rax = voce -> zf = 0 se la ricerca e' nel nome (del pacchetto o
-; dell'applicazione)
-k_hasname:
-    push rax
-    mov esi, [rax + KE_NAME]
-    add rsi, [k_pool]
-    movzx ecx, word [rax + KE_NLEN]
-    call k_has
-    pop rax
-    jnz .r
-    call k_app
-    test rax, rax
-    jz .r                       ; zf = 1
-    mov esi, [rax + KA_NAME]
-    add rsi, [k_cstr]
-    movzx ecx, word [rax + KA_NLEN]
-    jmp k_has
-.r: ret
-
 ; k_hasdesc: rax = voce -> zf = 0 se la ricerca e' nella descrizione o nel riassunto
 k_hasdesc:
     push rax
@@ -1323,39 +1307,43 @@ k_refilter:
     mov [rdx + rcx], r8b
     inc ecx
     jmp .q
-.q2: xor r13d, r13d             ; risultati
-    xor r14d, r14d              ; passata: 0 nomi, 1 descrizioni
-.pass: xor ebx, ebx
-.l: cmp ebx, [k_npk]
-    jae .pe
+.q2: xor ebx, ebx              ; un voto per ogni voce, nell'ordine dei nomi:
+.l: cmp ebx, [k_npk]            ; 0 nome uguale, 1 comincia cosi', 2 lo contiene,
+    jae .p0                     ; 3 nella descrizione, 255 fuori
     mov rax, [k_sorted]
-    mov r12d, [rax + rbx * 4]
-    mov eax, r12d
+    mov eax, [rax + rbx * 4]
     call k_ent
     push rax
     call k_intab
     pop rax
-    jz .n
-    push rax
-    call k_hasname
-    pop rax
-    jnz .nm
-    test r14d, r14d             ; nessuna corrispondenza nel nome
-    jz .n
-    cmp dword [k_qn], 0
-    je .n
-    call k_hasdesc
-    jz .n
-    jmp .add
-.nm: test r14d, r14d            ; col nome: solo nella prima passata
-    jnz .n
-.add: mov rax, [k_res]
-    mov [rax + r13 * 4], r12d
+    mov ecx, 255
+    jz .v
+    call k_rank
+    mov ecx, eax
+    cmp ecx, 4
+    jb .v
+    mov ecx, 255
+.v: mov rax, [k_rk]
+    mov [rax + rbx], cl
+    inc ebx
+    jmp .l
+.p0: xor r13d, r13d             ; risultati: prima i voti migliori
+    xor r14d, r14d
+.pass: xor ebx, ebx
+    mov rdx, [k_rk]
+.pl: cmp ebx, [k_npk]
+    jae .pe
+    cmp [rdx + rbx], r14b
+    jne .n
+    mov rax, [k_sorted]
+    mov eax, [rax + rbx * 4]
+    mov rcx, [k_res]
+    mov [rcx + r13 * 4], eax
     inc r13d
 .n: inc ebx
-    jmp .l
+    jmp .pl
 .pe: inc r14d
-    cmp r14d, 2
+    cmp r14d, 4
     jb .pass
     mov [nitems], r13d
     mov dword [sel], 0
@@ -1365,6 +1353,82 @@ k_refilter:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; k_match: rsi = testo, ecx = byte -> eax = 0 uguale alla ricerca, 1 comincia
+; cosi', 2 la contiene, 4 no (maiuscole = minuscole)
+k_match:
+    push rbx
+    mov ebx, ecx
+    mov edx, [k_qn]
+    mov eax, 4
+    sub ecx, edx
+    jl .r
+    xor r8d, r8d
+.p: cmp r8d, ecx
+    jg .no
+    xor r9d, r9d
+.c: cmp r9d, edx
+    jae .yes
+    lea r10, [r8 + r9]
+    movzx eax, byte [rsi + r10]
+    lea r11d, [rax - 'A']
+    cmp r11d, 26
+    jae .lc
+    or eax, 32
+.lc: lea r10, [k_q]
+    cmp al, [r10 + r9]
+    jne .nx
+    inc r9d
+    jmp .c
+.nx: inc r8d
+    jmp .p
+.yes: mov eax, 2
+    test r8d, r8d
+    jnz .r
+    mov eax, 1
+    cmp ebx, edx
+    jne .r
+    xor eax, eax
+    jmp .r
+.no: mov eax, 4
+.r: pop rbx
+    ret
+
+; k_rank: rax = voce -> eax = quanto corrisponde alla ricerca (vedi k_refilter)
+k_rank:
+    cmp dword [k_qn], 0
+    je .zero
+    push rbx
+    push r12
+    mov rbx, rax
+    mov esi, [rbx + KE_NAME]    ; il nome del pacchetto
+    add rsi, [k_pool]
+    movzx ecx, word [rbx + KE_NLEN]
+    call k_match
+    mov r12d, eax
+    mov rax, rbx                ; quello dell'applicazione
+    call k_app
+    test rax, rax
+    jz .d
+    mov esi, [rax + KA_NAME]
+    add rsi, [k_cstr]
+    movzx ecx, word [rax + KA_NLEN]
+    call k_match
+    cmp eax, r12d
+    jae .d
+    mov r12d, eax
+.d: cmp r12d, 4                 ; nel nome no: la descrizione
+    jb .r
+    mov rax, rbx
+    call k_hasdesc
+    jz .r
+    mov r12d, 3
+.r: mov eax, r12d
+    pop r12
+    pop rbx
+    ret
+.zero: xor eax, eax
     ret
 
 ; k_selent: -> rax = voce selezionata (0 se non ce n'e'), edx = suo numero
@@ -1437,6 +1501,9 @@ k_mem:
     mov [k_sorted], rax
     add rax, K_MAXPK * 4
     mov [k_res], rax
+    mov rsi, K_MAXPK
+    call k_mmap
+    mov [k_rk], rax
     mov rsi, K_BUFSZ
     call k_mmap
     mov [k_buf], rax
@@ -2980,12 +3047,10 @@ k_run:
     cmp eax, KA_DEL
     jne .p1
     lea rcx, [s_kdel]
-.p1: mov [rbx], rcx
-    add rbx, 8
-    cmp eax, KA_UPG
-    jne .p2
-    lea rcx, [s_kupg]
-    mov [rbx], rcx
+.p1: cmp eax, KA_UPG            ; "upgrade nome": aggiorna senza metterlo in world
+    jne .p0
+    lea rcx, [s_kupgr]
+.p0: mov [rbx], rcx
     add rbx, 8
 .p2: mov eax, [k_target]        ; il nome, con lo zero, in k_path
     call k_ent
@@ -3001,7 +3066,10 @@ k_run:
     lea rax, [k_path]
     mov [rbx], rax
     mov qword [rbx + 8], 0
-    lea rbx, [s_kapk]
+    cmp byte [k_act], KA_ADD    ; installando: i pacchetti che servono a Frog
+    jne .p4
+    call k_extra
+.p4: lea rbx, [s_kapk]
 .fork: mov eax, 57
     syscall
     test eax, eax
@@ -4355,3 +4423,37 @@ k_appico:
     call k_licptr
 .r: pop rbx
     ret
+
+; k_extra: rbx = l'ultimo argomento di apk (il nome, in k_path) -> dopo di lui
+; il pacchetto da aggiungere, se il nome comincia come uno di k_extras (e non e'
+; gia' quello)
+k_extra:
+    lea rdx, [k_extras]
+.e: cmp byte [rdx], 0
+    je .r
+    lea rsi, [k_path]           ; il prefisso?
+    mov rdi, rdx
+.c: mov al, [rdi]
+    test al, al
+    jz .pre
+    cmp al, [rsi]
+    jne .nx
+    inc rdi
+    inc rsi
+    jmp .c
+.pre: inc rdi                   ; rdi = il pacchetto da aggiungere
+    push rdi
+    lea rsi, [k_path]
+    call strcmp
+    pop rdi
+    jz .r                       ; e' proprio lui
+    mov [rbx + 8], rdi
+    mov qword [rbx + 16], 0
+.r: ret
+.nx: mov rdi, rdx               ; la prossima coppia
+    xor eax, eax
+    mov rcx, -1
+    repne scasb
+    repne scasb
+    mov rdx, rdi
+    jmp .e

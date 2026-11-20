@@ -381,8 +381,12 @@ Alpine con la faccia di un negozio di applicazioni. La finestra arriva in ~0,2 s
   catalogo i pacchetti che forniscono comandi), **Tutti**, **Installati**, **Aggiornamenti**
   (versione installata diversa da quella degli indici, col numero sulla scheda e il pulsante
   **Aggiorna tutto**, cioe' `apk upgrade` dopo una conferma);
-- scrivere cerca a ogni tasto (pochi ms): prima quelli col testo nel nome del pacchetto o
-  dell'applicazione, poi quelli che lo hanno solo nella descrizione o nel riassunto;
+- scrivere cerca a ogni tasto (pochi ms): prima il nome uguale alla ricerca, poi i nomi
+  (del pacchetto o dell'applicazione) che cominciano cosi', poi quelli che la contengono,
+  infine quelli che la hanno solo nella descrizione o nel riassunto;
+- "Aggiorna" su un pacchetto e' `apk upgrade nome` (non lo aggiunge a `/etc/apk/world`);
+  installando un pacchetto di LibreOffice si aggiunge `libreoffice-gtk` (senza, LibreOffice
+  sa usare solo X11, che Frog non ha: tabella `k_extras`);
 - ogni riga: icona (o tessera con l'iniziale), nome, pacchetto e versione, riassunto, pulsante
   Installa / Rimuovi / Aggiorna;
 - la **pagina del pacchetto** (Invio, o un secondo clic sulla riga): icona grande, nome,
