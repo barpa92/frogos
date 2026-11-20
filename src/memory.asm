@@ -36,6 +36,7 @@ MAGIC_USED  equ 0x4445535547_4F5246     ; "FROGUSED"
 MAGIC_CACHED equ 0x4843414347_4F5246    ; "FROGCACH": libero, in una lista per misura
 KC_MAX      equ 16400                   ; blocchi (header compreso) tenuti nelle liste
 KC_LIMIT    equ 32 << 20                ; byte al massimo nelle liste
+TRIM_FULL_MAX equ 8 << 20               ; heap_trim_full solo sotto questa misura
 
 ; ----------------------------------------------------------------------------
 section .bss
@@ -1273,6 +1274,8 @@ kc_idle:
     push r9
     push r10
     push r11
+    push r12
+    mov r12d, 256               ; blocchi per volta: interrupt spenti poco
     xor ebx, ebx
 .c:
     cmp rbx, KC_MAX / 16 + 1
@@ -1280,6 +1283,8 @@ kc_idle:
     mov rsi, [kc_lists + rbx*8]
     test rsi, rsi
     jz .nc
+    dec r12d
+    js .part
     mov rax, [rsi + HDR]
     mov [kc_lists + rbx*8], rax
     mov rax, MAGIC_USED         ; di nuovo "in uso", poi kfree_raw normale
@@ -1295,7 +1300,14 @@ kc_idle:
     jmp .c
 .done:
     mov qword [trim_pending], 0
-    call heap_trim_full         ; anche i liberi prima della coda
+    mov rax, [heap_brk]         ; anche i liberi prima della coda, ma solo se
+    mov rcx, HEAP_BASE          ; l'heap e' piccolo: scorrerlo tutto a
+    sub rax, rcx                ; interrupt spenti (Firefox: 90 MB) fa perdere i
+    cmp rax, TRIM_FULL_MAX      ; byte del mouse e del resto
+    ja .part
+    call heap_trim_full
+.part:
+    pop r12
     pop r11
     pop r10
     pop r9
