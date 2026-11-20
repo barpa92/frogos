@@ -345,28 +345,43 @@ che non sono pagine, immagini o programmi (e con F4); nella griglia di Super e' 
 
 ## Bottega: i programmi di Alpine
 `bottega` e' ancora `stagno` con un altro nome: installa, toglie e aggiorna i pacchetti di
-Alpine con la faccia di un negozio di applicazioni. Aggiunge ~16 KiB; la finestra arriva in
-~0,2 s con i 26 000 pacchetti di main e community.
+Alpine con la faccia di un negozio di applicazioni. La finestra arriva in ~0,2 s con i
+26 000 pacchetti di main e community.
 
 - niente database proprio: legge gli indici di apk (`/var/cache/apk/APKINDEX.*.tar.gz`,
   aperti con `tar -xzOf`) e `/lib/apk/db/installed`; di ogni pacchetto tiene una voce di
-  48 byte e i soli testi che mostra (nome, versione, descrizione, licenza, indirizzo);
+  64 byte e i soli testi che mostra (nome, versione, descrizione, licenza, indirizzo, dipendenze);
+- le applicazioni vengono dal catalogo AppStream di Alpine
+  (`appstream.alpinelinux.org/data/vX.Y/{main,community}`: `Components-x86_64.xml.gz` e
+  `icons-64x64.tar.gz`). F5 scarica indici e catalogo, poi `bottega --catalogo` (senza
+  finestra) li riduce a un solo file, `/var/cache/bottega/catalogo` (~2 MiB per ~700
+  applicazioni): per ognuna pacchetto, nome e riassunto (in italiano se ci sono), primo
+  paragrafo della descrizione, categorie e un'icona 32x32 ARGB (decodificata da
+  `girino --img`, ridotta con la media pesata dall'alfa). All'avvio il file si mappa e basta.
+  Sul PC la costruzione richiede ~2 s;
 - installare, togliere, aggiornare e scaricare gli indici li fa `apk` (dipendenze, firme):
   bottega lo lancia, ne mostra le righe nella barra di stato mentre lavora (la finestra
   resta viva: il tubo di apk sta nel `poll` insieme a Wayland) e alla fine rilegge solo i
-  pacchetti installati;
-- schede: **Applicazioni** (i pacchetti che forniscono comandi, senza -doc, -dev, -libs...),
-  **Tutti**, **Installati**, **Aggiornamenti** (versione installata diversa da quella degli
-  indici, col numero sulla scheda);
-- scrivere cerca a ogni tasto in tutti i pacchetti (pochi ms): prima quelli col testo nel nome,
-  poi quelli che lo hanno solo nella descrizione;
-- ogni riga: tessera con l'iniziale, nome, versione, descrizione, pulsante Installa / Rimuovi /
-  Aggiorna; sotto, dimensione, licenza e indirizzo del pacchetto scelto.
+  pacchetti installati. Le richieste fatte mentre apk lavora vanno **in coda** (fino a 64:
+  il pulsante dice "In coda", la barra di stato quante ne aspettano) e partono una dopo l'altra;
+- schede: **Applicazioni** (quelle del catalogo, con la colonna delle categorie: Audio e video,
+  Grafica, Internet, Giochi, Ufficio, Sviluppo, Istruzione, Scienza, Sistema, Accessori; senza
+  catalogo i pacchetti che forniscono comandi), **Tutti**, **Installati**, **Aggiornamenti**
+  (versione installata diversa da quella degli indici, col numero sulla scheda e il pulsante
+  **Aggiorna tutto**, cioe' `apk upgrade` dopo una conferma);
+- scrivere cerca a ogni tasto (pochi ms): prima quelli col testo nel nome del pacchetto o
+  dell'applicazione, poi quelli che lo hanno solo nella descrizione o nel riassunto;
+- ogni riga: icona (o tessera con l'iniziale), nome, pacchetto e versione, riassunto, pulsante
+  Installa / Rimuovi / Aggiorna;
+- la **pagina del pacchetto** (Invio, o un secondo clic sulla riga): icona grande, nome,
+  riassunto, pacchetto e versione, versione installata, dimensioni, licenza, sito, descrizione
+  e dipendenze (`so:libx.so.1` diventa `libx.so.1`, senza versioni).
 
 Tasti: scrivere cerca, Esc toglie la ricerca (poi esce), Tab e Maiusc-Tab cambiano scheda,
-frecce, PagSu/PagGiu, Inizio/Fine; Invio (o il pulsante) installa, toglie o aggiorna, dopo
-una domanda di conferma; Canc toglie; F5 scarica gli indici (`apk update`); Ctrl-Q esce.
-Nella griglia di Super e' "Bottega".
+Ctrl-Su/Giu cambiano categoria, frecce, PagSu/PagGiu, Inizio/Fine; Invio apre la pagina del
+pacchetto (Esc o Backspace la chiudono, Su/Giu passano agli altri); nella pagina Invio (o il
+pulsante) installa, toglie o aggiorna dopo una domanda di conferma; Canc toglie; Ctrl-U
+aggiorna tutto; F5 scarica indici e catalogo; Ctrl-Q esce. Nella griglia di Super e' "Bottega".
 
 ## Firefox
 

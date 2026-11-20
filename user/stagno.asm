@@ -1533,11 +1533,7 @@ draw_fit:
 layout:
     xor eax, eax
     cmp byte [kmode], 0
-    je .nk
-    mov [sbw], eax
-    mov dword [per], 1
-    mov dword [rowh], K_ROWH
-    ret
+    jne k_layout
 .nk: cmp byte [emode], 0
     je .ne
     mov [sbw], eax
@@ -2020,6 +2016,8 @@ draw_header:
 
 ; draw_side: la barra laterale con i luoghi
 draw_side:
+    cmp byte [kmode], 0
+    jne k_side
     cmp dword [sbw], 0
     je .ret
     push rbx
@@ -8749,6 +8747,17 @@ _start:
     jnz .a3
     pop rax
     mov byte [kmode], 1         ; lanciato come "bottega": i pacchetti di Alpine
+    cmp rax, 2                  ; bottega --catalogo: solo il catalogo, niente finestra
+    jb .a4
+    mov rdi, [rbx + 8]
+    lea rsi, [s_kcarg]
+    call strcmp
+    jnz .a4
+    call k_build
+    mov edi, eax
+    mov eax, 231
+    syscall
+.a4:
     mov byte [view], 1
     mov dword [winw], 820
     mov dword [winh], 580
