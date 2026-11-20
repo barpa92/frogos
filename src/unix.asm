@@ -1423,6 +1423,20 @@ ux_sendmsg:
     mov rax, -ENOTCONN
     cmp qword [rbx + S_RXBUF], 0
     je .done
+    mov rdi, [rbx + S_RXBUF]    ; stream non bloccante e l'altro capo pieno:
+    cmp dword [rdi + U_KIND], UK_CONN   ; EAGAIN prima di agganciare i file. Se
+    jne .ctl                    ; no restavano in coda senza i loro byte, e al
+    mov rsi, [rdi + U_PEER]     ; nuovo tentativo (Firefox: IPC) arrivavano
+    test rsi, rsi               ; doppi, sfasati rispetto ai messaggi
+    jz .ctl
+    cmp qword [rsi + U_LEN], UBUF
+    jb .ctl
+    mov rax, -EAGAIN
+    test r14d, MSG_DONTWAIT
+    jnz .done
+    test dword [r15 + F_FLAGS], O_NONBLOCK
+    jnz .done
+.ctl:
     mov rdx, [rsp + 40]         ; msg_controllen: file in viaggio (SCM_RIGHTS)?
     cmp rdx, 16
     jb .data
