@@ -9,7 +9,7 @@ bits 64
 
 extern efd_read, efd_write
 extern inh_file, inh_attr, inh_move_begin, inh_move_end, inh_move_abort, in_read, in_ioctl
-extern inh_moved_from
+extern inh_moved_from, inh_open, inh_access
 extern dsp_write, dsp_ioctl
 extern pty_open, pty_opened, pty_mread, pty_sread, pty_mwrite, pty_swrite, pty_ioctl
 extern copy_to_user, copy_from_user, tty_read, tty_write, tty_ioctl, sys_getrandom
@@ -231,6 +231,7 @@ sys_openat:
     jz .nomem
     mov r13, rax
     mov rdi, rax
+    call inh_open               ; inotify: IN_OPEN
     mov esi, r12d
     call pty_opened             ; lo slave di un terminale conta chi lo apre
     mov rax, r13
@@ -316,6 +317,15 @@ vfs_read:
     je .blk
     cmp eax, S_IFREG
     jne ret_einval
+    push r9
+    call .reg
+    pop rdi
+    test rax, rax
+    jle .acc
+    call inh_access             ; inotify: IN_ACCESS
+.acc:
+    ret
+.reg:
     cmp qword [r9 + I_EINO], 0
     jne ext2_read               ; file sul disco: si legge dai blocchi
     cmp qword [r9 + I_DEV], DEV_SHM
@@ -768,6 +778,11 @@ sys_getdents64:
     mov [rbx + F_POS], r15
     mov rax, r14
 .out:
+    test rax, rax               ; inotify: IN_ACCESS sulla cartella
+    jle .o2
+    mov rdi, rbp
+    call inh_access
+.o2:
     pop r15
     pop r14
     pop r13

@@ -434,13 +434,17 @@ fusi, `IN_Q_OVERFLOW` oltre 16 KiB), poll/epoll, `FIONREAD`, `IN_NONBLOCK`/`IN_C
 `IN_ONLYDIR`, `IN_DONT_FOLLOW`, `IN_MASK_ADD`, `IN_MASK_CREATE`, `IN_ONESHOT`. Eventi:
 `IN_CREATE`, `IN_DELETE`, `IN_MOVED_FROM`/`IN_MOVED_TO` (stesso cookie, in coda insieme: GLib li
 accoppia in un "renamed"), `IN_MODIFY`, `IN_ATTRIB` (chmod, chown, utimensat, un link in meno),
-`IN_CLOSE_WRITE`/`IN_CLOSE_NOWRITE`, `IN_DELETE_SELF`, `IN_MOVE_SELF`, `IN_IGNORED`; quelli di
+`IN_CLOSE_WRITE`/`IN_CLOSE_NOWRITE`, `IN_OPEN`, `IN_ACCESS` (read che legge qualcosa, getdents),
+`IN_DELETE_SELF`, `IN_MOVE_SELF`, `IN_UNMOUNT`, `IN_IGNORED`; quelli di
 un file arrivano anche alle cartelle sorvegliate che lo contengono, col nome. Nascono negli
 agganci del VFS (`dir_add`, `dir_remove`, write, l'ultima close, chmod/chown/utimensat,
-rename): senza sorveglianze costano un confronto. Una sorveglianza tiene vivo l'inode (un
-mount sorvegliato non si smonta). Mancano `IN_ACCESS`, `IN_OPEN` e `IN_UNMOUNT`.
-Prova: `tools/inotify-prova.c` da' le stesse righe di Linux (`tools/inotify-prova.txt`) su ext2
-e in RAM; GLib (`gio monitor`) e Qt (qimgv che vede comparire e sparire le immagini) funzionano.
+rename, open, read, getdents, umount): senza sorveglianze costano un confronto. Una
+sorveglianza tiene vivo l'inode ma non tiene occupato il disco: umount la ignora (`in_busy`) e,
+se nient'altro lo usa, smonta mandando `IN_UNMOUNT` e `IN_IGNORED` a chi sorvegliava i suoi file;
+con file aperti rifiuta come prima e le sorveglianze restano.
+Prove: `tools/inotify-prova.c` e `tools/inotify-prova2.c` danno le stesse righe di Linux
+(`tools/inotify-prova*.txt`) su ext2 e in RAM; GLib (`gio monitor`) e Qt (qimgv che vede
+comparire e sparire le immagini) funzionano.
 
 ### Pagine dei file a richiesta
 `mmap` privato di un file ext2 non legge niente: crea PTE assenti "di file" (`PTE_LAZY` piu'

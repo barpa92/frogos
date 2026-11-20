@@ -33,6 +33,7 @@ bits 64
 
 extern blk_read, blk_write, blk_present, blk_count, blk_dev, disk_lock, disk_unlock
 extern disk_owner, kmalloc, kfree, inode_new, puts, dir_link_mem, dir_lookup
+extern in_busy, in_unmount
 extern now_sec, strlen, get_user_path, resolve_path, build_path, root_inode
 extern copy_to_user, copy_from_user, fd_get, upath, upath2, cwd_buf
 extern pmm_usable_frames, pmm_free_frames, ticks, pc_purge
@@ -3606,7 +3607,9 @@ do_umount:
 .child_ok:
     mov rdi, rbp
     call ctx_switch
-    cmp qword [rbx + I_REFS], 0
+    mov rdi, rbx                ; riferimenti veri (non le sorveglianze inotify)
+    call in_busy
+    test rax, rax
     jne .busy
     xor r12d, r12d
 .chk:
@@ -3616,7 +3619,11 @@ do_umount:
 .chk_l:
     test rax, rax
     jz .chk_n
-    cmp qword [rax + I_REFS], 0
+    push rax
+    mov rdi, rax
+    call in_busy
+    test rax, rax
+    pop rax
     jne .busy
     mov rax, [rax + I_HNEXT]
     jmp .chk_l
@@ -3624,6 +3631,8 @@ do_umount:
     inc r12
     jmp .chk
 .write:
+    mov rdi, rbp                ; inotify: IN_UNMOUNT, e le sorveglianze finiscono
+    call in_unmount
     cmp qword [ro], 0
     jne .synced
     mov rax, [orig_state]

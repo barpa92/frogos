@@ -1,0 +1,16 @@
+watch 1 2
+-- open
+   wd=1 OPEN  nome=x
+   wd=2 OPEN 
+-- 3 read (l'ultima a fine file)
+   wd=1 ACCESS  nome=x
+   wd=2 ACCESS 
+   wd=1 ACCESS  nome=x
+   wd=2 ACCESS 
+-- close
+   wd=1 CLOSE_NOWRITE  nome=x
+   wd=2 CLOSE_NOWRITE 
+-- opendir+readdir+closedir
+   wd=1 OPEN ISDIR 
+   wd=1 ACCESS ISDIR 
+   wd=1 CLOSE_NOWRITE ISDIR 

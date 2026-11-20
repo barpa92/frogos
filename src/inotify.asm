@@ -12,6 +12,9 @@
 ;                    se il file non ha piu' nomi
 ;    write        -> IN_MODIFY        chmod/chown/utimensat -> IN_ATTRIB
 ;    ultima close -> IN_CLOSE_WRITE / IN_CLOSE_NOWRITE
+;    open         -> IN_OPEN          read, getdents -> IN_ACCESS
+;    umount       -> IN_UNMOUNT + IN_IGNORED a chi sorveglia quel disco (le
+;                    sorveglianze non lo tengono occupato: in_busy)
 ;    rename       -> IN_MOVE_SELF sul file spostato
 ;  Gli eventi di un file arrivano anche a chi sorveglia una cartella che lo
 ;  contiene, col suo nome. Senza nessuna sorveglianza ogni aggancio costa un
@@ -26,7 +29,7 @@ extern resolve_path, upath, copy_to_user, sleep_on, wakeup, poll_chan, signal_pe
 global sys_inotify_init, sys_inotify_init1, sys_inotify_add_watch, sys_inotify_rm_watch
 global in_read, in_poll, in_ioctl, in_release
 global inh_create, inh_delete, inh_file, inh_close, inh_attr, inh_move_begin, inh_move_end
-global inh_move_abort, inh_moved_from
+global inh_move_abort, inh_moved_from, inh_open, inh_access, in_busy, in_unmount
 
 IN_ACCESS        equ 0x1
 IN_MODIFY        equ 0x2
@@ -41,6 +44,7 @@ IN_DELETE        equ 0x200
 IN_DELETE_SELF   equ 0x400
 IN_MOVE_SELF     equ 0x800
 IN_ALL_EVENTS    equ 0xFFF
+IN_UNMOUNT       equ 0x2000
 IN_Q_OVERFLOW    equ 0x4000
 IN_IGNORED       equ 0x8000
 IN_ONLYDIR       equ 0x01000000
@@ -890,6 +894,98 @@ inh_move_end:
     xor ecx, ecx
     xor r8d, r8d
     call in_event
+    RESTORE
+.ret:
+    ret
+
+; inh_open: rdi = file appena aperto (openat) -> IN_OPEN
+inh_open:
+    cmp qword [in_nwatch], 0
+    je .ret
+    SAVE
+    mov rax, [rdi + F_INODE]
+    mov ecx, [rax + I_MODE]
+    and ecx, S_IFMT
+    cmp ecx, S_IFREG
+    je .go
+    cmp ecx, S_IFDIR
+    jne .out
+.go:
+    mov rdi, rax
+    mov esi, IN_OPEN
+    call in_child
+.out:
+    RESTORE
+.ret:
+    ret
+
+; inh_access: rdi = inode letto (read, getdents) -> IN_ACCESS
+inh_access:
+    cmp qword [in_nwatch], 0
+    je .ret
+    SAVE
+    mov esi, IN_ACCESS
+    call in_child
+    RESTORE
+.ret:
+    ret
+
+; in_busy: rdi = inode -> rax = riferimenti che non sono sorveglianze (umount:
+; una sorveglianza non tiene occupato il disco, come Linux). Tocca solo rax.
+in_busy:
+    mov rax, [rdi + I_REFS]
+    cmp qword [in_nwatch], 0
+    je .ret
+    push rcx
+    xor ecx, ecx
+.l: cmp ecx, IW_MAX
+    jae .out
+    cmp qword [iw_inst + rcx*8], 0
+    je .n
+    cmp [iw_inode + rcx*8], rdi
+    jne .n
+    dec rax
+.n: inc ecx
+    jmp .l
+.out:
+    pop rcx
+.ret:
+    ret
+
+; in_unmount: rdi = mount che si smonta -> a ogni sorveglianza di un suo inode
+; IN_UNMOUNT e IN_IGNORED; la sorveglianza finisce (l'inode lo butta umount)
+in_unmount:
+    cmp qword [in_nwatch], 0
+    je .ret
+    SAVE
+    push rbx
+    push r12
+    mov r12, rdi
+    xor ebx, ebx
+.l: cmp ebx, IW_MAX
+    jae .out
+    cmp qword [iw_inst + rbx*8], 0
+    je .n
+    mov rax, [iw_inode + rbx*8]
+    cmp qword [rax + I_EINO], 0
+    je .n
+    cmp [rax + I_EMNT], r12
+    jne .n
+    mov rdi, [iw_inst + rbx*8]
+    mov esi, [iw_wd + rbx*4]
+    mov edx, IN_UNMOUNT
+    xor ecx, ecx
+    xor r8d, r8d
+    xor r9d, r9d
+    call in_queue
+    mov edi, ebx
+    xor esi, esi
+    call iw_remove
+.n: inc ebx
+    jmp .l
+.out:
+    pop r12
+    pop rbx
     RESTORE
 .ret:
     ret
