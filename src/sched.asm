@@ -860,6 +860,8 @@ sys_futex:
     je .requeue
     cmp eax, 4
     je .cmp_requeue
+    cmp eax, 5
+    je .wake_op
     mov rax, -ENOSYS
     jmp .out
 .wake:
@@ -871,6 +873,133 @@ sys_futex:
     mov esi, r12d
     call futex_wake
     sti
+    jmp .out
+.wake_op:                       ; *uaddr2 = vecchio OP arg; sveglia val su uaddr,
+    push r9                     ; e val2 su uaddr2 se vecchio CMP arg (Qt 6: QSemaphore)
+    mov rdi, r14
+    mov esi, r15d
+    call futex_key
+    push rax                    ; chiave di uaddr2
+    mov rdi, rbx
+    mov esi, r15d
+    call futex_key
+    push rax                    ; chiave di uaddr
+    sub rsp, 16                 ; [rsp] appoggio, [rsp+8] vecchio valore,
+    cli                         ; [rsp+16] chiave 1, [rsp+24] chiave 2, [rsp+32] val3
+    mov rdi, rsp
+    mov rsi, r14
+    mov edx, 4
+    call copy_from_user
+    test rax, rax
+    jnz .wo_end
+    mov r8d, [rsp]
+    mov [rsp + 8], r8d
+    mov r9d, [rsp + 32]
+    mov r11d, r9d
+    shr r11d, 28                ; operazione (bit 3: l'argomento e' uno spostamento)
+    mov r10d, r9d
+    shl r10d, 8
+    sar r10d, 20                ; argomento (12 bit con segno)
+    test r11d, 8
+    jz .wo_op
+    and r11d, 7
+    mov ecx, r10d
+    mov r10d, 1
+    shl r10d, cl
+.wo_op:
+    mov edx, r8d
+    cmp r11d, 0                 ; SET
+    jne .wo_1
+    mov edx, r10d
+    jmp .wo_st
+.wo_1:
+    cmp r11d, 1                 ; ADD
+    jne .wo_2
+    add edx, r10d
+    jmp .wo_st
+.wo_2:
+    cmp r11d, 2                 ; OR
+    jne .wo_3
+    or edx, r10d
+    jmp .wo_st
+.wo_3:
+    cmp r11d, 3                 ; ANDN
+    jne .wo_4
+    not r10d
+    and edx, r10d
+    jmp .wo_st
+.wo_4:
+    mov rax, -ENOSYS
+    cmp r11d, 4                 ; XOR
+    jne .wo_end
+    xor edx, r10d
+.wo_st:
+    mov [rsp], edx
+    mov rdi, r14
+    mov rsi, rsp
+    mov edx, 4
+    call copy_to_user
+    test rax, rax
+    jnz .wo_end
+    mov rdi, [rsp + 16]         ; sveglia su uaddr
+    mov esi, r12d
+    call futex_wake
+    mov [rsp], rax
+    mov r9d, [rsp + 32]         ; il confronto sul vecchio valore
+    mov ecx, r9d
+    shr ecx, 24
+    and ecx, 15
+    mov r10d, r9d
+    shl r10d, 20
+    sar r10d, 20
+    mov r8d, [rsp + 8]
+    test ecx, ecx
+    jz .wo_eq
+    cmp ecx, 1
+    je .wo_ne
+    cmp ecx, 2
+    je .wo_lt
+    cmp ecx, 3
+    je .wo_le
+    cmp ecx, 4
+    je .wo_gt
+    cmp ecx, 5
+    je .wo_ge
+    jmp .wo_done
+.wo_eq:
+    cmp r8d, r10d
+    je .wo_2nd
+    jmp .wo_done
+.wo_ne:
+    cmp r8d, r10d
+    jne .wo_2nd
+    jmp .wo_done
+.wo_lt:
+    cmp r8d, r10d
+    jl .wo_2nd
+    jmp .wo_done
+.wo_le:
+    cmp r8d, r10d
+    jle .wo_2nd
+    jmp .wo_done
+.wo_gt:
+    cmp r8d, r10d
+    jg .wo_2nd
+    jmp .wo_done
+.wo_ge:
+    cmp r8d, r10d
+    jge .wo_2nd
+    jmp .wo_done
+.wo_2nd:
+    mov rdi, [rsp + 24]         ; e su uaddr2 (val2 sta nel posto del timeout)
+    mov esi, r13d
+    call futex_wake
+    add [rsp], rax
+.wo_done:
+    mov rax, [rsp]
+.wo_end:
+    sti
+    add rsp, 40
     jmp .out
 .cmp_requeue:
     sub rsp, 8
