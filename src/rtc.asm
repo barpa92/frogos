@@ -4,7 +4,7 @@
 ; =============================================================================
 bits 64
 
-extern ticks
+extern ticks, mticks
 
 section .bss
 global boot_epoch
@@ -170,10 +170,10 @@ rtc_init:
     ret
 
 ; epoch_now: rax = secondi Unix adesso, rdx = centesimi
-epoch_now:
-    mov rax, [ticks]
+epoch_now:                      ; -> rax = ora Unix, rdx = millisecondi
+    mov rax, [mticks]
     xor edx, edx
-    mov ecx, 100
+    mov ecx, 1000
     div rcx
     add rax, [boot_epoch]
     ret

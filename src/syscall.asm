@@ -18,7 +18,7 @@ bits 64
 
 extern putc, puts, put_dec, put_hex, getc
 extern pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap
-extern cur_kstack_top, uaccess_fixup, ticks, cur_task, timer_chan, tty_fg_pgrp
+extern cur_kstack_top, uaccess_fixup, ticks, cur_task, timer_chan, tty_fg_pgrp, mticks
 extern do_exit, getc, kbd_avail, sleep_on, wakeup, signal_pending, signal_deliver, isr_return
 extern sys_alarm, sys_setitimer, sys_getitimer, sys_memfd_create, shm_frame, shm_convert, pmm_share, pc_mmap
 extern sys_epoll_create, sys_epoll_create1, sys_epoll_ctl, sys_epoll_wait, sys_epoll_pwait, sys_eventfd, sys_eventfd2
@@ -2440,10 +2440,10 @@ sys_reboot:
 ;  non leggeremo l'RTC)
 ; ----------------------------------------------------------------------------
 ; split_ticks -> rax = secondi, rdx = centesimi
-split_ticks:
-    mov rax, [ticks]
+split_ticks:                    ; -> rax = secondi dall'avvio, rdx = millisecondi
+    mov rax, [mticks]
     xor edx, edx
-    mov ecx, 100
+    mov ecx, 1000
     div rcx
     ret
 
@@ -2470,7 +2470,7 @@ sys_clock_gettime:
     call split_ticks
 .have:
     mov [kbuf], rax
-    imul rdx, rdx, 10000000
+    imul rdx, rdx, 1000000      ; ms -> ns
     mov [kbuf + 8], rdx
     pop rdi
     mov rsi, kbuf
@@ -2483,7 +2483,7 @@ sys_gettimeofday:
     push rdi
     call epoch_now
     mov [kbuf], rax
-    imul rdx, rdx, 10000
+    imul rdx, rdx, 1000         ; ms -> us
     mov [kbuf + 8], rdx
     pop rdi
     mov rsi, kbuf
@@ -2518,8 +2518,8 @@ sys_clock_nanosleep:
     xor r9d, r9d                ; assoluto: non si somma il tempo attuale...
     call is_realtime
     jne .mono
-    mov r9, [boot_epoch]        ; ...ma l'ora Unix va riportata ai tick
-    imul r9, r9, -100
+    mov r9, [boot_epoch]        ; ...ma l'ora Unix va riportata ai ms dall'avvio
+    imul r9, r9, -1000
 .mono:
     mov rdi, rdx
     test esi, 1
@@ -2528,8 +2528,8 @@ sys_clock_nanosleep:
 
 ; nanosleep(req, rem)
 sys_nanosleep:
-    mov r9, [ticks]
-sleep_req:                      ; rdi = timespec utente, r9 = tick di partenza
+    mov r9, [mticks]
+sleep_req:                      ; rdi = timespec utente, r9 = ms di partenza
     mov rsi, rdi
     mov rdi, kbuf
     mov edx, 16
@@ -2539,12 +2539,12 @@ sleep_req:                      ; rdi = timespec utente, r9 = tick di partenza
     test rax, rax
     jnz .out
     mov rax, [kbuf]             ; secondi
-    imul rax, rax, 100
+    imul rax, rax, 1000
     mov rcx, rax
-    mov rax, [kbuf + 8]         ; nanosecondi -> tick (per eccesso)
-    add rax, 9999999
+    mov rax, [kbuf + 8]         ; nanosecondi -> ms (per eccesso)
+    add rax, 999999
     xor edx, edx
-    mov r8d, 10000000
+    mov r8d, 1000000
     div r8
     add rax, rcx
     add rax, r9
@@ -2552,20 +2552,26 @@ sleep_req:                      ; rdi = timespec utente, r9 = tick di partenza
     mov rbx, rax
 .wait:
     cli
-    cmp [ticks], rbx
+    cmp [mticks], rbx
     jae .done
     call signal_pending
     test rax, rax
     jnz .intr
+    mov rax, [cur_task]         ; fine_deadlines sveglia al millisecondo giusto
+    mov [rax + T_DEADLINE], rbx
     mov rdi, timer_chan
     call sleep_on
     jmp .wait
 .intr:
+    mov rax, [cur_task]
+    mov qword [rax + T_DEADLINE], 0
     sti
     pop rbx
     mov rax, -EINTR
     ret
 .done:
+    mov rax, [cur_task]
+    mov qword [rax + T_DEADLINE], 0
     sti
     pop rbx
     xor eax, eax

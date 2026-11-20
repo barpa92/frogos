@@ -8,9 +8,11 @@
 ; =============================================================================
 bits 64
 %include "vfs.inc"
+%include "task.inc"
 
 extern kmalloc, inode_new, file_new, file_put, fd_alloc, fd_get, fd_cloexec, file_poll, file_gen
-extern copy_to_user, copy_from_user, sleep_on, wakeup, poll_chan, ticks, signal_pending
+extern cur_task
+extern copy_to_user, copy_from_user, sleep_on, wakeup, poll_chan, ticks, signal_pending, mticks
 
 EP_MAX      equ 128
 E_FD        equ 0               ; dword (-1 = libero)
@@ -321,15 +323,11 @@ sys_epoll_wait:
     cmp rax, -4095
     jae .out
     mov rbx, rax
-    xor r15d, r15d              ; scadenza in tick
+    xor r15d, r15d              ; scadenza in ms
     test r14, r14
     jle .scan
-    lea rax, [r14 + 9]
-    xor edx, edx
-    mov ecx, 10
-    div rcx
-    add rax, [ticks]
-    mov r15, rax
+    mov r15, r14
+    add r15, [mticks]
 .scan:
     call ep_scan
     test rax, rax
@@ -337,7 +335,7 @@ sys_epoll_wait:
     test r14, r14
     jz .out
     js .sleep
-    mov rax, [ticks]
+    mov rax, [mticks]
     cmp rax, r15
     mov eax, 0
     jae .out
@@ -345,8 +343,17 @@ sys_epoll_wait:
     call signal_pending
     test rax, rax
     jnz .eintr
+    mov rax, [cur_task]         ; con scadenza: fine_deadlines sveglia in orario
+    xor ecx, ecx
+    test r14, r14
+    jle .nodl
+    mov rcx, r15
+.nodl:
+    mov [rax + T_DEADLINE], rcx
     mov rdi, poll_chan
     call sleep_on
+    mov rax, [cur_task]
+    mov qword [rax + T_DEADLINE], 0
     jmp .scan
 .eintr:
     mov rax, -EINTR

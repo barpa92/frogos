@@ -19,7 +19,7 @@ extern vmm_pte
 extern copy_to_user, copy_from_user, putc, puts, ext2_idle, kc_idle
 extern proc_cr3, proc_pid, proc_brk_start, proc_brk, proc_brk_mapped, proc_mmap_next
 extern cwd_inode, umask_val, fd_table, fd_cloexec, kernel_cr3, fd_hi
-extern tss_rsp0, kstack_top, proc_free_space, free_table, ticks
+extern tss_rsp0, kstack_top, proc_free_space, free_table, ticks, mticks
 extern proc_add_task, proc_remove_task, cpu_idle
 
 PHYS_MASK   equ 0x000FFFFFFFFFF000
@@ -632,24 +632,41 @@ futex_wake:
 .out:
     ret
 
-; timer_deadlines: a ogni tick, sveglia chi ha un'attesa a tempo scaduta
+; fine_deadlines: a ogni millisecondo, sveglia chi ha un'attesa a tempo
+; scaduta (T_DEADLINE in millisecondi: futex, nanosleep, poll, select, epoll)
+; -> eax = 1 se ha svegliato qualcuno
+global fine_deadlines
+fine_deadlines:
+    mov rdx, [mticks]
+    mov rcx, [task_list]
+    xor eax, eax
+.t:
+    test rcx, rcx
+    jz .out
+    cmp dword [rcx + T_STATE], TS_BLOCKED
+    jne .n
+    mov r8, [rcx + T_DEADLINE]
+    test r8, r8
+    jle .n
+    cmp rdx, r8
+    jb .n
+    mov dword [rcx + T_STATE], TS_READY
+    mov qword [rcx + T_WCHAN], 0
+    mov qword [rcx + T_DEADLINE], -1
+    mov eax, 1
+.n:
+    mov rcx, [rcx + T_NEXT]
+    jmp .t
+.out:
+    ret
+
+; timer_deadlines: a ogni tick (10 ms), alarm e setitimer
 timer_deadlines:
     mov rdx, [ticks]
     mov rax, [task_list]
 .t:
     test rax, rax
     jz .out
-    cmp dword [rax + T_STATE], TS_BLOCKED
-    jne .n
-    mov rcx, [rax + T_DEADLINE]
-    test rcx, rcx
-    jle .n
-    cmp rdx, rcx
-    jb .n
-    mov dword [rax + T_STATE], TS_READY
-    mov qword [rax + T_WCHAN], 0
-    mov qword [rax + T_DEADLINE], -1
-.n:
     mov rcx, [rax + T_ALARM]    ; alarm / setitimer: SIGALRM alla scadenza
     test rcx, rcx
     jz .next
@@ -922,31 +939,31 @@ sys_futex:
     pop r8                      ; nanosecondi
     test rax, rax
     jnz .out
-    mov rax, r8
-    add rax, 9999999
+    mov rax, r8                 ; in millisecondi, per eccesso
+    add rax, 999999
     xor edx, edx
-    mov r9d, 10000000
+    mov r9d, 1000000
     div r9
-    imul rcx, rcx, 100
+    imul rcx, rcx, 1000
     add rax, rcx
     mov r14, rax
     mov eax, r15d
     and eax, 0x7F
     cmp eax, 9
     je .absolute
-    add r14, [ticks]            ; FUTEX_WAIT: durata
+    add r14, [mticks]           ; FUTEX_WAIT: durata
     jmp .limit
 .absolute:
-    test r15d, 256              ; FUTEX_CLOCK_REALTIME: dall'ora Unix ai tick
+    test r15d, 256              ; FUTEX_CLOCK_REALTIME: dall'ora Unix ai ms dall'avvio
     jz .limit
     mov rax, [boot_epoch]
-    imul rax, rax, 100
+    imul rax, rax, 1000
     sub r14, rax
 .limit:
     mov rax, -ETIMEDOUT
     cmp r14, 0
     jle .out
-    cmp r14, [ticks]
+    cmp r14, [mticks]
     jbe .out
 .nolimit:
     call signal_pending

@@ -18,7 +18,7 @@ bits 64
 
 extern kmalloc, kfree, inode_new, file_new, file_put, fd_alloc, fd_get, fd_cloexec
 extern copy_to_user, copy_from_user, sleep_on, wakeup, do_kill, signal_pending
-extern cur_task, poll_chan, ticks, file_poll, rand64
+extern cur_task, poll_chan, ticks, file_poll, rand64, mticks
 extern ip_output, ip_src_for, csum, csum_fold
 extern tcp_connect, tcp_close, tcp_shutdown_wr, tcp_output, tcp_window_update
 extern net_up, my_ip, my_mask, my_gw, my_mac, nic_present
@@ -2635,12 +2635,13 @@ sys_pselect6:
     pop rdi
     test rax, rax
     jnz sel_ret
-    imul r8, r8, 100            ; secondi -> tick
+    imul r8, r8, 1000           ; secondi -> ms
     mov rax, r9
     push rdx
+    add rax, 999999
     xor edx, edx
-    mov r9d, 10000000
-    div r9                      ; nanosecondi -> tick
+    mov r9d, 1000000
+    div r9                      ; nanosecondi -> ms (per eccesso)
     pop rdx
     add r8, rax
     jmp sel_go
@@ -2667,12 +2668,12 @@ sys_select:
     pop rdi
     test rax, rax
     jnz sel_ret
-    imul r8, r8, 100
+    imul r8, r8, 1000
     mov rax, r9
     push rdx
     xor edx, edx
-    mov r9d, 10000
-    div r9                      ; microsecondi -> tick
+    mov r9d, 1000
+    div r9                      ; microsecondi -> ms
     test rdx, rdx
     jz .exact
     inc rax
@@ -2730,7 +2731,7 @@ sel_go:
     cmp r14, -1
     je .scan
     mov r15, r14
-    add r15, [ticks]
+    add r15, [mticks]
 .scan:
     lea rdi, [rsp + SEL_OUT]    ; risultati
     xor eax, eax
@@ -2777,15 +2778,24 @@ sel_go:
     jz .result                  ; attesa zero: solo una verifica
     cmp r15, -1
     je .sleep
-    cmp [ticks], r15
+    cmp [mticks], r15
     jae .result
 .sleep:
     cli
     call signal_pending
     test rax, rax
     jnz .eintr
+    mov rax, [cur_task]         ; con scadenza: fine_deadlines sveglia in orario
+    xor ecx, ecx
+    cmp r15, -1
+    je .nodl
+    mov rcx, r15
+.nodl:
+    mov [rax + T_DEADLINE], rcx
     mov rdi, poll_chan
     call sleep_on
+    mov rax, [cur_task]
+    mov qword [rax + T_DEADLINE], 0
     sti
     jmp .scan
 .result:

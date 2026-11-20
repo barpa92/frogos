@@ -13,8 +13,8 @@ bits 64
 extern kmalloc, kfree, inode_new, file_new, file_put, fd_alloc, fd_get
 extern copy_to_user, copy_from_user, sleep_on, wakeup, do_kill
 extern signal_pending
-extern pty_poll, ep_poll, efd_poll
-extern cur_task, poll_chan, ticks, fd_cloexec, fd_table, tty_readable
+extern pty_poll, ep_poll, efd_poll, dsp_poll
+extern cur_task, poll_chan, ticks, fd_cloexec, fd_table, tty_readable, mticks
 
 P_HEAD      equ 0               ; prossimo byte da leggere
 P_COUNT     equ 8               ; byte presenti
@@ -475,15 +475,11 @@ sys_poll:
     mov r12, rdi
     mov r13, rsi
     movsxd r14, edx             ; timeout in ms (-1 = infinito)
-    xor r15d, r15d              ; scadenza in tick
+    xor r15d, r15d              ; scadenza in ms
     test r14, r14
     jle .scan
-    lea rax, [r14 + 9]
-    xor edx, edx
-    mov ecx, 10
-    div rcx
-    add rax, [ticks]
-    mov r15, rax
+    mov r15, r14
+    add r15, [mticks]
 .scan:
     xor ebx, ebx                ; indice
     xor ebp, ebp                ; fd pronti
@@ -533,15 +529,19 @@ sys_poll:
     test r14, r14
     jz .out                     ; timeout 0: solo una verifica
     js .sleep
-    mov rax, [ticks]
+    mov rax, [mticks]
     cmp rax, r15
     mov eax, 0
     jae .out
 .sleep:
     cli
     IF_KILLED .eintr
+    mov rax, [cur_task]         ; con scadenza: fine_deadlines sveglia in orario
+    mov [rax + T_DEADLINE], r15
     mov rdi, poll_chan          ; svegliato da tastiera, pipe e timer
     call sleep_on
+    mov rax, [cur_task]
+    mov qword [rax + T_DEADLINE], 0
     sti
     jmp .scan
 .eintr:

@@ -6,7 +6,7 @@
 bits 64
 
 extern putc, puts, put_hex, put_dec, set_color, proc_fault
-extern wakeup, preempt, check_kill, timer_chan, poll_chan, signal_deliver, timer_deadlines, net_tick
+extern wakeup, preempt, check_kill, timer_chan, poll_chan, signal_deliver, timer_deadlines, net_tick, fine_deadlines
 extern gui_tick
 extern cur_task, in_idle, cpu_user, cpu_sys, cpu_idle, cow_fault, lazy_fault
 
@@ -15,7 +15,8 @@ PIC1_CMD    equ 0x20
 PIC1_DATA   equ 0x21
 PIC2_CMD    equ 0xA0
 PIC2_DATA   equ 0xA1
-PIT_HZ      equ 100
+PIT_HZ      equ 1000            ; 1 ms: le attese brevi (futex, poll, nanosleep) finiscono in tempo;
+                                ; il resto (ticks, preemption, grafica, rete) va ogni 10 interrupt
 PIT_DIVISOR equ 1193182 / PIT_HZ
 
 ; offset nel frame salvato da isr_common
@@ -33,8 +34,11 @@ F_SS  equ 168
 section .bss
 align 16
 idt:        resb 16 * 48
-global ticks
-ticks:      resq 1
+global ticks, mticks
+ticks:      resq 1              ; centesimi di secondo dall'avvio
+mticks:     resq 1              ; millisecondi dall'avvio
+subtick:    resb 1              ; interrupt che mancano al prossimo tick da 10 ms
+fine_woke:  resb 1              ; l'ultimo interrupt ha svegliato qualcuno
 
 section .data
 global uaccess_fixup
@@ -224,7 +228,12 @@ isr_dispatch:
     jz .irq_out
     cmp qword [rbx + F_VEC], 32
     jne .irq_kill
-    call preempt                ; timer: tocca a un altro processo
+    cmp byte [subtick], 10      ; timer: ogni 10 ms tocca a un altro processo,
+    je .pre                     ; o subito se una scadenza ha svegliato qualcuno
+    cmp byte [fine_woke], 0
+    je .irq_kill
+.pre:
+    call preempt
     jmp .irq_kill
 .irq_kill:
     call check_kill             ; es. Ctrl-C mentre il processo calcola
@@ -405,7 +414,7 @@ idt_init:
     out PIC1_DATA, al
     out PIC2_DATA, al
 
-    ; --- PIT canale 0, modo 3, 100 Hz ---
+    ; --- PIT canale 0, modo 3, 1000 Hz ---
     mov al, 0x36
     out 0x43, al
     mov ax, PIT_DIVISOR
@@ -442,6 +451,16 @@ irq_install:
     ret
 
 timer_irq:                      ; rdi = frame interrotto
+    inc qword [mticks]
+    push rdi
+    call fine_deadlines         ; attese a tempo scadute (al millisecondo)
+    pop rdi
+    mov [fine_woke], al
+    dec byte [subtick]
+    jle .tick
+    ret
+.tick:
+    mov byte [subtick], 10
     inc qword [ticks]
     mov rax, [cur_task]         ; contabilita' del tempo di CPU (per top)
     test byte [rdi + F_CS], 3
