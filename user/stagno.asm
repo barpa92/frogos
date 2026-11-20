@@ -413,7 +413,8 @@ qlow:     resb 256
 xpath:    resb 512              ; programma cercato nelle cartelle (nel figlio)
 senv:     resq 66               ; ambiente per i figli del servizio
 spid:     resd 1                ; la finestra di ricerca aperta dal servizio
-apps:     resb MAXAPP * 32      ; +0 nome, +4 comando (in apool), +8 opzioni, +9 disegno, +12 colore
+apps:     resb MAXAPP * 32      ; +0 nome, +4 comando (in apool), +8 opzioni, +9 disegno, +12 colore,
+                                ; +16 icona del catalogo di bottega + 1
 atmp:     resb 32
 apool:    resb APOOLSZ
 dfile:    resb DFILESZ
@@ -5083,6 +5084,7 @@ app_add:
     add rbx, rax
     mov [rbx + 8], ecx
     mov [rbx + 12], r9d
+    mov dword [rbx + 16], 0
     mov rsi, r12
     call apool_put
     test eax, eax
@@ -5234,6 +5236,7 @@ parse_desktop:
     and ecx, 1
     or ecx, IK_LETTER << 8
     call app_add
+    call k_deskapp              ; l'icona vera, se il catalogo di bottega ce l'ha
 .r: pop r15
     pop r14
     pop r13
@@ -5329,6 +5332,7 @@ apps_load:
     push rbx
     push r12
     push r13
+    call k_catmap               ; le icone del catalogo di bottega (se c'e')
     lea rbx, [builtins]
 .b: mov rsi, [rbx]
     test rsi, rsi
@@ -5453,7 +5457,22 @@ app_icon:
     mov r13d, esi
     mov rbx, rdx
     movzx r14d, byte [rbx + 9]  ; disegno
+    push rcx
+    mov eax, [rbx + 16]         ; l'icona del catalogo, se c'e'
+    call k_catico
+    pop rcx
+    test rdx, rdx
+    jz .draw
+    mov edi, r12d
+    mov esi, r13d
     test ecx, ecx
+    mov ecx, 48
+    jz .cat
+    add esi, 2
+    mov ecx, 16
+.cat: call k_blitn
+    jmp .r
+.draw: test ecx, ecx
     jnz .small
     cmp r14d, IK_FOLDER
     je .folder

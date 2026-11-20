@@ -354,11 +354,17 @@ Alpine con la faccia di un negozio di applicazioni. La finestra arriva in ~0,2 s
 - le applicazioni vengono dal catalogo AppStream di Alpine
   (`appstream.alpinelinux.org/data/vX.Y/{main,community}`: `Components-x86_64.xml.gz` e
   `icons-64x64.tar.gz`). F5 scarica indici e catalogo, poi `bottega --catalogo` (senza
-  finestra) li riduce a un solo file, `/var/cache/bottega/catalogo` (~2 MiB per ~700
+  finestra) li riduce a un solo file, `/var/cache/bottega/catalogo` (~6,5 MiB per ~700
   applicazioni): per ognuna pacchetto, nome e riassunto (in italiano se ci sono), primo
-  paragrafo della descrizione, categorie e un'icona 32x32 ARGB (decodificata da
-  `girino --img`, ridotta con la media pesata dall'alfa). All'avvio il file si mappa e basta.
-  Sul PC la costruzione richiede ~2 s;
+  paragrafo della descrizione, categorie, il file `.desktop` e un'icona 48x48 ARGB
+  (decodificata da `girino --img`, ridotta con la media pesata dall'alfa). All'avvio il file
+  si mappa e basta (si leggono solo le pagine delle icone mostrate); le icone si disegnano
+  alla misura che serve (32 nelle righe, 64 nella pagina del pacchetto). Sul PC la
+  costruzione richiede ~3 s;
+- le stesse icone le usano la griglia di Super e la ricerca delle applicazioni (48 e 16
+  punti): un'applicazione di un file `.desktop` prende l'icona dell'applicazione del
+  catalogo con lo stesso `.desktop`, o del pacchetto che si chiama come il suo comando;
+  le applicazioni di Frog restano disegnate;
 - installare, togliere, aggiornare e scaricare gli indici li fa `apk` (dipendenze, firme):
   bottega lo lancia, ne mostra le righe nella barra di stato mentre lavora (la finestra
   resta viva: il tubo di apk sta nel `poll` insieme a Wayland) e alla fine rilegge solo i

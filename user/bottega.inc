@@ -27,8 +27,9 @@ K_SBW   equ 150                 ; colonna delle categorie
 K_CATH  equ 26
 K_NCAT  equ 10
 K_MAXAPP equ 4096
-K_ASZ   equ 32                  ; applicazione del catalogo
-K_ICON  equ 32 * 32 * 4
+K_ASZ   equ 48                  ; applicazione del catalogo
+K_IS    equ 48                  ; lato delle icone del catalogo
+K_ICON  equ K_IS * K_IS * 4
 K_QMAX  equ 64
 ; voce: nome, versione, descrizione, url, licenza, dimensioni, versione installata
 KE_NAME equ 0                   ; dword posizione, word lunghezza
@@ -61,7 +62,9 @@ KA_SUM  equ 16
 KA_SLEN equ 20
 KA_DESC equ 24
 KA_DSLEN equ 28
-KA_REPO equ 30                  ; (per la costruzione) repo dell'icona
+KA_DID  equ 32                  ; il file .desktop ("firefox.desktop")
+KA_DIDLEN equ 36
+KA_REPO equ 38                  ; (per la costruzione) repo dell'icona
 KF_INST equ 1
 KF_CMD  equ 2
 KF_UPD  equ 4
@@ -144,7 +147,7 @@ s_kc8:     db "Scienza", 0
 s_kc9:     db "Sistema", 0
 s_kc10:    db "Accessori", 0
 ; categorie freedesktop -> bit: lunghezza, nome, bit
-k_catmap:  db 10, "AudioVideo", 0, 5, "Audio", 0, 5, "Video", 0, 8, "Graphics", 1
+k_cattab:  db 10, "AudioVideo", 0, 5, "Audio", 0, 5, "Video", 0, 8, "Graphics", 1
            db 7, "Network", 2, 4, "Game", 3, 6, "Office", 4, 11, "Development", 5
            db 9, "Education", 6, 7, "Science", 7, 6, "System", 8, 8, "Settings", 8
            db 7, "Utility", 9, 0
@@ -241,7 +244,7 @@ k_cnt:     resd 4               ; voci per scheda
 k_tabx:    resd 5               ; dove cominciano le schede (e dove finisce l'ultima)
 alignb 8
 k_tmp:     resb K_ESZ
-k_cur:     resb 72              ; il componente che si legge (vedi k_xml)
+k_cur:     resb 80              ; il componente che si legge (vedi k_xml)
 k_line:    resb 256             ; l'ultima riga di apk
 k_q:       resb 256             ; la ricerca, in minuscolo
 k_argv:    resq 8
@@ -279,7 +282,7 @@ k_app:
     test eax, eax
     jz .r
     dec eax
-    shl rax, 5
+    imul rax, rax, K_ASZ
     add rax, [k_capps]
 .r: ret
 
@@ -773,9 +776,36 @@ k_load:
     pop rbx
     ret
 
-; k_catload: il catalogo delle applicazioni (se c'e'): si mappa, e ogni sua
-; applicazione si lega al suo pacchetto
+; k_catload: il catalogo delle applicazioni (se c'e'), e ogni sua applicazione
+; legata al suo pacchetto
 k_catload:
+    push r12
+    call k_catmap
+    xor r12d, r12d
+.a: cmp r12d, [k_ncapps]
+    jae .r
+    imul rax, r12, K_ASZ
+    add rax, [k_capps]
+    mov esi, [rax + KA_PKG]
+    add rsi, [k_cstr]
+    movzx ecx, word [rax + KA_PLEN]
+    call k_find
+    cmp eax, -1
+    je .an
+    call k_ent
+    cmp dword [rax + KE_APP], 0 ; piu' applicazioni nello stesso pacchetto: la prima
+    jne .an
+    lea ecx, [r12 + 1]
+    mov [rax + KE_APP], ecx
+.an: inc r12d
+    jmp .a
+.r: pop r12
+    ret
+
+; k_catmap: /var/cache/bottega/catalogo mappato (k_capps, k_cstr, k_cico,
+; k_ncapps; 0 applicazioni se manca o non torna). Lo usano anche la griglia di
+; Super e la ricerca, per le icone.
+k_catmap:
     push rbx
     push r12
     mov dword [k_ncapps], 0
@@ -814,7 +844,7 @@ k_catload:
     js .cl
     mov [k_cmap], rax
     mov [k_cmapn], r12
-    cmp dword [rax], 'BOT1'
+    cmp dword [rax], 'BOT2'
     jne .cl
     mov ecx, [rax + 4]          ; applicazioni
     mov edx, [rax + 8]          ; byte dei testi
@@ -827,32 +857,12 @@ k_catload:
     jne .cl
     lea rsi, [rax + 16]
     mov [k_capps], rsi
-    mov r8, rcx
-    shl r8, 5
+    imul r8, rcx, K_ASZ
     add rsi, r8
     mov [k_cstr], rsi
     add rsi, rdx
     mov [k_cico], rsi
     mov [k_ncapps], ecx
-    xor r12d, r12d              ; ogni applicazione al suo pacchetto
-.a: cmp r12d, [k_ncapps]
-    jae .cl
-    mov rax, r12
-    shl rax, 5
-    add rax, [k_capps]
-    mov esi, [rax + KA_PKG]
-    add rsi, [k_cstr]
-    movzx ecx, word [rax + KA_PLEN]
-    call k_find
-    cmp eax, -1
-    je .an
-    call k_ent
-    cmp dword [rax + KE_APP], 0 ; piu' applicazioni nello stesso pacchetto: la prima
-    jne .an
-    lea ecx, [r12 + 1]
-    mov [rax + KE_APP], ecx
-.an: inc r12d
-    jmp .a
 .cl: mov edi, ebx
     mov eax, 3
     syscall
@@ -1258,59 +1268,111 @@ k_mem:
     ret
 
 ; ---------------------------------------------------------------- disegno
-; k_blit: edi = x, esi = y, rdx = icona 32x32 ARGB, ecx = 1 o 2 (doppia) -> fusa
-; con cio' che c'e' sotto secondo l'alfa
-k_blit:
+; k_blitn: edi = x, esi = y, rdx = icona K_IS x K_IS ARGB, ecx = lato N ->
+; disegnata N x N (ogni punto e' la media della sua zona, i colori pesati
+; dall'alfa) e fusa con cio' che c'e' sotto
+k_blitn:
     push rbx
     push rbp
     push r12
     push r13
     push r14
     push r15
+    sub rsp, 40                 ; zona in y, somme: alfa, rosso, verde, blu, punti
     mov r12d, edi
     mov r13d, esi
     mov rbx, rdx
-    lea ebp, [rcx - 1]          ; 0 normale, 1 doppia
+    mov ebp, ecx
     xor r14d, r14d              ; riga di destinazione
-.y: mov eax, 32
-    mov ecx, ebp
-    shl eax, cl
-    cmp r14d, eax
+.y: cmp r14d, ebp
     jae .r
     lea eax, [r13 + r14]
     mov ecx, [winh]
     sub ecx, FTR
     cmp eax, ecx
     jae .r
+    mov eax, r14d
+    call .lo
+    mov [rsp], eax
+    lea eax, [r14 + 1]
+    call .hi
+    mov [rsp + 4], eax
     xor r15d, r15d
-.x: mov eax, 32
-    mov ecx, ebp
-    shl eax, cl
-    cmp r15d, eax
+.x: cmp r15d, ebp
     jae .ny
     lea eax, [r12 + r15]
     cmp eax, [winw]
     jae .nx
-    mov ecx, ebp                ; il pixel dell'icona
-    mov r8d, r14d
-    shr r8d, cl
-    shl r8d, 5
     mov eax, r15d
-    shr eax, cl
-    add r8d, eax
-    mov r9d, [rbx + r8 * 4]
-    mov r10d, r9d
-    shr r10d, 24                ; alfa
-    jz .nx
-    lea eax, [r13 + r14]        ; il pixel della finestra
+    call .lo
+    mov r8d, eax                ; x0
+    lea eax, [r15 + 1]
+    call .hi
+    mov r9d, eax                ; x1
+    xor eax, eax
+    mov [rsp + 8], rax
+    mov [rsp + 16], rax
+    mov [rsp + 24], eax
+    mov r10d, [rsp]
+.sy: cmp r10d, [rsp + 4]
+    jae .avg
+    mov r11d, r8d
+.sx: cmp r11d, r9d
+    jae .nsy
+    imul eax, r10d, K_IS
+    add eax, r11d
+    mov eax, [rbx + rax * 4]
+    mov ecx, eax
+    shr ecx, 24
+    add [rsp + 8], ecx
+    mov edx, eax
+    shr edx, 16
+    and edx, 255
+    imul edx, ecx
+    add [rsp + 12], edx
+    mov edx, eax
+    shr edx, 8
+    and edx, 255
+    imul edx, ecx
+    add [rsp + 16], edx
+    mov edx, eax
+    and edx, 255
+    imul edx, ecx
+    add [rsp + 20], edx
+    inc dword [rsp + 24]
+    inc r11d
+    jmp .sx
+.nsy: inc r10d
+    jmp .sy
+.avg: mov ecx, [rsp + 8]
+    test ecx, ecx
+    jz .nx                      ; tutto trasparente
+    mov eax, ecx
+    xor edx, edx
+    div dword [rsp + 24]
+    mov r10d, eax               ; alfa media
+    mov eax, [rsp + 12]
+    xor edx, edx
+    div ecx
+    shl eax, 16
+    mov r9d, eax
+    mov eax, [rsp + 16]
+    xor edx, edx
+    div ecx
+    shl eax, 8
+    or r9d, eax
+    mov eax, [rsp + 20]
+    xor edx, edx
+    div ecx
+    or r9d, eax                 ; colore
+    lea eax, [r13 + r14]        ; il punto della finestra
     imul eax, [winw]
     lea ecx, [r12 + r15]
     add eax, ecx
     mov r11, [pix]
     lea r11, [r11 + rax * 4]
     cmp r10d, 255
-    jne .mix
-    and r9d, 0xFFFFFF
+    jb .mix
     mov [r11], r9d
     jmp .nx
 .mix: mov r8d, [r11]            ; ogni canale: (s * a + d * (255 - a)) / 255
@@ -1340,13 +1402,40 @@ k_blit:
     jmp .x
 .ny: inc r14d
     jmp .y
-.r: pop r15
+.r: add rsp, 40
+    pop r15
     pop r14
     pop r13
     pop r12
     pop rbp
     pop rbx
     ret
+.lo: imul eax, eax, K_IS        ; eax * K_IS / N, per difetto
+    xor edx, edx
+    div ebp
+    ret
+.hi: imul eax, eax, K_IS        ; per eccesso
+    add eax, ebp
+    dec eax
+    xor edx, edx
+    div ebp
+    ret
+
+; k_catico: eax = applicazione del catalogo + 1 -> rdx = la sua icona (0 se non ce l'ha)
+k_catico:
+    xor edx, edx
+    test eax, eax
+    jz .r
+    dec eax
+    cmp eax, [k_ncapps]
+    jae .r
+    imul rcx, rax, K_ASZ
+    add rcx, [k_capps]
+    cmp word [rcx + KA_ICO], 0
+    je .r
+    imul rdx, rax, K_ICON
+    add rdx, [k_cico]
+.r: ret
 
 ; k_icon: edi = x, esi = y, rbp = voce, ecx = 1 o 2 (doppia): l'icona del
 ; catalogo, o una tessera col colore dal nome e l'iniziale
@@ -1358,21 +1447,15 @@ k_icon:
     mov r12d, edi
     mov r13d, esi
     mov r14d, ecx
-    mov rax, rbp
-    call k_app
-    test rax, rax
+    mov eax, [rbp + KE_APP]
+    call k_catico
+    test rdx, rdx
     jz .tile
-    cmp word [rax + KA_ICO], 0
-    je .tile
-    sub rax, [k_capps]          ; numero dell'applicazione -> la sua icona
-    shr rax, 5
-    imul rax, rax, K_ICON
-    mov rdx, [k_cico]
-    add rdx, rax
     mov edi, r12d
     mov esi, r13d
     mov ecx, r14d
-    call k_blit
+    shl ecx, 5                  ; 32 o 64
+    call k_blitn
     jmp .r
 .tile: mov esi, [rbp + KE_NAME]
     add rsi, [k_pool]
@@ -2994,8 +3077,7 @@ k_build:
 .ic: xor r14d, r14d             ; le icone, una a una
 .il: cmp r14d, [k_ncapps]
     jae .write
-    mov r15, r14
-    shl r15, 5
+    imul r15, r14, K_ASZ
     add r15, [k_capps]
     cmp word [r15 + KA_ICO], 0
     je .in
@@ -3084,7 +3166,7 @@ k_iconpath:
     mov byte [rdi], 0
     ret
 
-; k_geticon: k_path = PNG, rdi = 32x32 ARGB da riempire -> eax = 1 se riuscita.
+; k_geticon: k_path = PNG, rdi = icona K_IS x K_IS ARGB da riempire -> eax = 1 se riuscita.
 ; Ogni pixel e' la media della sua zona, coi colori pesati dall'alfa.
 k_geticon:
     push rbx
@@ -3125,28 +3207,36 @@ k_geticon:
     ja .no
     add rbp, 8                  ; i pixel
     xor r14d, r14d              ; y di destinazione
-.y: cmp r14d, 32
+.y: cmp r14d, K_IS
     jae .ok
     xor r15d, r15d
-.x: cmp r15d, 32
+.x: cmp r15d, K_IS
     jae .ny
     mov eax, r15d               ; la zona sorgente: [x0, x1) x [y0, y1)
     imul eax, r12d
-    shr eax, 5
+    xor edx, edx
+    mov ecx, K_IS
+    div ecx
     mov r9d, eax                ; x0
     lea eax, [r15 + 1]
     imul eax, r12d
-    add eax, 31
-    shr eax, 5
+    add eax, K_IS - 1
+    xor edx, edx
+    mov ecx, K_IS
+    div ecx
     mov r10d, eax               ; x1
     mov eax, r14d
     imul eax, r13d
-    shr eax, 5
+    xor edx, edx
+    mov ecx, K_IS
+    div ecx
     mov r11d, eax               ; y0
     lea eax, [r14 + 1]
     imul eax, r13d
-    add eax, 31
-    shr eax, 5
+    add eax, K_IS - 1
+    xor edx, edx
+    mov ecx, K_IS
+    div ecx
     mov edi, eax                ; y1
     xor eax, eax
     mov [rsp], rax
@@ -3206,8 +3296,7 @@ k_geticon:
     xor edx, edx
     div ecx
     or r8d, eax
-.put: mov eax, r14d
-    shl eax, 5
+.put: imul eax, r14d, K_IS
     add eax, r15d
     mov [rbx + rax * 4], r8d
     inc r15d
@@ -3342,7 +3431,7 @@ k_tag:
 ; Un tag per riga (come lo scrive appstream-generator); di ogni campo si tiene il
 ; primo, e quello in italiano se c'e'. k_cur: +0 pacchetto, +8 nome, +16 riassunto,
 ; +24 descrizione, +32 nome it, +40 descrizione it, +48 riassunto it, +56 file
-; dell'icona (posizione dword, byte word), +64 categorie
+; dell'icona (posizione dword, byte word), +64 categorie, +72 file .desktop
 k_xml:
     push rbx
     push rbp
@@ -3434,12 +3523,22 @@ k_xml:
     lea rdi, [.tcat]
     call k_tag
     je .cat
+    lea rdi, [.tlaunch]
+    call k_tag
+    je .launch
+    jmp .next
+.launch: cmp word [k_cur + 76], 0 ; il primo .desktop
+    jne .next
+    call k_xmlval
+    call k_putx
+    mov [k_cur + 72], eax
+    mov [k_cur + 76], cx
     jmp .next
 .comp: xor r15d, r15d           ; <component type="...">: solo le applicazioni
     xor r14d, r14d
     lea rdi, [k_cur]
     xor eax, eax
-    mov ecx, 9
+    mov ecx, 10
     rep stosq
     lea rsi, [r13 + 11]
     lea rdi, [.tdapp]
@@ -3535,7 +3634,7 @@ k_xml:
     mov [k_cur + 60], cx
     jmp .next
 .cat: call k_xmlval
-    lea rdi, [k_catmap]
+    lea rdi, [k_cattab]
 .cm: movzx edx, byte [rdi]
     test edx, edx
     jz .next
@@ -3580,7 +3679,7 @@ k_xml:
     mov [rdx + rax * 8], ecx
     movzx ecx, word [k_cur + 60]
     mov [rdx + rax * 8 + 4], ecx
-    shl rax, 5
+    imul rax, rax, K_ASZ
     add rax, [k_capps]
     mov ecx, [k_cur]
     mov [rax + KA_PKG], ecx
@@ -3622,6 +3721,10 @@ k_xml:
     inc ecx
 .c4: mov [rax + KA_ICO], cx
     mov [rax + KA_REPO], bp     ; il repo
+    mov ecx, [k_cur + 72]
+    mov [rax + KA_DID], ecx
+    mov cx, [k_cur + 76]
+    mov [rax + KA_DIDLEN], cx
 .cr: ret
 
 .tcomp: db "<component ", 0
@@ -3642,6 +3745,7 @@ k_xml:
 .tsumit: db "<summary xml:lang=", 34, "it", 34, ">", 0
 .ticon: db "<icon type=", 34, "cached", 34, 0
 .tcat:  db "<category>", 0
+.tlaunch: db "<launchable type=", 34, "desktop-id", 34, ">", 0
 .tp:    db "<p>", 0
 .tdapp: db "type=", 34, "desktop-application", 34, 0
 .tcapp: db "type=", 34, "console-application", 34, 0
@@ -3658,7 +3762,7 @@ k_catwrite:
     test eax, eax
     js .r
     mov ebx, eax
-    mov dword [rsp], 'BOT1'
+    mov dword [rsp], 'BOT2'
     mov eax, [k_ncapps]
     mov [rsp + 4], eax
     mov rax, [k_pooln]
@@ -3668,8 +3772,8 @@ k_catwrite:
     mov edx, 16
     call .wr
     mov rsi, [k_capps]
-    mov edx, [k_ncapps]
-    shl rdx, 5
+    mov eax, [k_ncapps]
+    imul rdx, rax, K_ASZ
     call .wr
     mov rsi, [k_pool]
     mov rdx, [k_pooln]
@@ -3699,3 +3803,94 @@ k_catwrite:
     sub rdx, rax
     jmp .wr
 .wd: ret
+
+; k_deskapp: l'ultima applicazione aggiunta da un file .desktop (path) -> la sua
+; icona nel catalogo: quella col nome dello stesso .desktop, se no quella del
+; pacchetto che si chiama come il comando
+k_deskapp:
+    cmp dword [k_ncapps], 0
+    je .ret
+    mov eax, [napps]
+    test eax, eax
+    jz .ret
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    dec eax
+    shl rax, 5
+    lea rbx, [apps]
+    add rbx, rax                ; l'applicazione
+    lea rsi, [path]             ; il nome del .desktop
+    mov r12, rsi
+.b: lodsb
+    test al, al
+    jz .bd
+    cmp al, '/'
+    jne .b
+    mov r12, rsi
+    jmp .b
+.bd: mov rdi, r12
+    call strlen
+    mov r13d, eax
+    mov eax, [rbx + 4]          ; il comando: la prima parola, senza cartella
+    lea rsi, [apool + rax]
+    mov r14, rsi
+.c: lodsb
+    test al, al
+    jz .cd
+    cmp al, ' '
+    je .cd
+    cmp al, '/'
+    jne .c
+    mov r14, rsi
+    jmp .c
+.cd: lea r15, [rsi - 1]
+    sub r15, r14                ; sua lunghezza
+    xor ebp, ebp                ; trovata per il pacchetto (+ 1)
+    xor ecx, ecx
+.a: cmp ecx, [k_ncapps]
+    jae .end
+    imul rax, rcx, K_ASZ
+    add rax, [k_capps]
+    movzx edx, word [rax + KA_DIDLEN]
+    cmp edx, r13d
+    jne .p
+    mov esi, [rax + KA_DID]
+    add rsi, [k_cstr]
+    mov rdi, r12
+    push rcx
+    mov ecx, edx
+    repe cmpsb
+    pop rcx
+    jne .p
+    lea ebp, [rcx + 1]          ; lo stesso .desktop: questa
+    jmp .end
+.p: test ebp, ebp
+    jnz .n
+    movzx edx, word [rax + KA_PLEN]
+    cmp edx, r15d
+    jne .n
+    test edx, edx
+    jz .n
+    mov esi, [rax + KA_PKG]
+    add rsi, [k_cstr]
+    mov rdi, r14
+    push rcx
+    mov ecx, edx
+    repe cmpsb
+    pop rcx
+    jne .n
+    lea ebp, [rcx + 1]
+.n: inc ecx
+    jmp .a
+.end: mov [rbx + 16], ebp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+.ret: ret
