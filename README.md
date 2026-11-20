@@ -315,7 +315,7 @@ aspettano Invio, cosi' si vede cosa hanno scritto.
 
 ## Ninfea: l'editor di testo
 `ninfea [file]` e' `stagno` lanciato con un altro nome (un link): stesso programma, stesso
-codice per Wayland, font, tastiera e disegno; l'editor aggiunge ~9 KiB.
+codice per Wayland, font, tastiera e disegno; l'editor aggiunge ~13 KiB.
 
 - il testo sta in un **gap buffer** (il buco e' dove si scrive: inserire e cancellare spostano
   solo il buco) in una `mmap` anonima di 64 MiB, le cui pagine arrivano solo quando servono;
@@ -324,11 +324,20 @@ codice per Wayland, font, tastiera e disegno; l'editor aggiunge ~9 KiB.
 - font a passo fisso, numeri di riga, la riga del cursore piu' scura; scrivendo si ridisegna
   solo la riga che cambia, tutto il resto solo se la vista scorre;
 - UTF-8 (lettere accentate), tab ogni 8 colonne, rientro automatico andando a capo;
+- **a capo automatico** (Alt-Z lo toglie e lo rimette): le righe lunghe vanno a capo tra le
+  parole; frecce, clic e rotella seguono le righe dello schermo; il numero solo sulla prima.
+  Senza, si scorre in orizzontale;
+- **colori della sintassi**, dal nome del file (o da `#!` in cima): C/C++/JS/TS/Java/Go/Rust/CSS
+  (`//`, `/* */` dentro la riga, `#include`), shell/Python/configurazioni/Makefile (`#`),
+  NASM (`;`, direttive e istruzioni), Markdown (titoli), HTML/XML (tag, attributi, commenti);
+  commenti, stringhe, numeri e parole chiave. Si analizza solo la riga che si disegna (fino a
+  2 KiB), dal suo inizio: un `/* */` su piu' righe colora solo la prima;
 - un file con un byte zero nei primi 4 KiB e' binario: si apre in sola lettura.
 
 Tasti: frecce, Inizio/Fine, PagSu/PagGiu, Ctrl-Inizio/Fine; con Shift selezionano (anche
 trascinando col mouse o con Shift-clic); Ctrl-A tutto; Ctrl-C/X/V copia, taglia, incolla
-(appunti interni al programma); Ctrl-Z annulla (le battute consecutive insieme); Ctrl-F cerca
+(appunti interni al programma); Ctrl-Z annulla (le battute consecutive insieme), Ctrl-Y o Ctrl-Shift-Z ripete (scrivendo
+qualcosa di nuovo, cio' che si poteva ripetere si perde); Ctrl-F cerca
 (Invio o F3 il prossimo, senza badare alle maiuscole); Ctrl-L vai alla riga; Ctrl-O apri (in
 un'altra finestra se questa ha un file); Ctrl-S salva (chiede il nome se non c'e'); Ctrl-Q
 esce (chiede se ci sono modifiche, anche chiudendo la finestra). Stagno apre con Ninfea i file
