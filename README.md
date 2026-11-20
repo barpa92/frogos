@@ -343,6 +343,27 @@ un'altra finestra se questa ha un file); Ctrl-S salva (chiede il nome se non c'e
 esce (chiede se ci sono modifiche, anche chiudendo la finestra). Stagno apre con Ninfea i file
 che non sono pagine, immagini o programmi (e con F4); nella griglia di Super e' "Editor di testo".
 
+## Tiling (Super+Alt)
+Super+Alt (in un ordine o nell'altro) dispone le finestre dei programmi come il layout "dwindle"
+di Hyprland; di nuovo Super+Alt e ognuna torna esattamente dov'era, con la sua misura e il suo
+stato (anche massimizzata). Nessuna animazione: le finestre ricevono la misura nuova e si
+ridisegnano.
+
+- la prima finestra prende tutto lo schermo, ogni altra divide a meta' lo spazio che resta,
+  lungo il lato piu' lungo; 4 punti di spazio fra le finestre e attorno;
+- si dispongono le finestre dei programmi (xdg_toplevel), non i popup ne' la console del kernel;
+- i programmi ricevono la misura e lo stato "massimizzata" (GTK e Firefox tolgono ombre e
+  angoli tondi); un programma con una misura minima piu' grande del suo posto resta piu'
+  grande (come in Hyprland);
+- una finestra che nasce o sparisce mentre il tiling e' acceso fa ridisporre le altre;
+- Super+Alt non apre il menu delle applicazioni (Super da solo si'); la ripetizione automatica
+  dei tasti non lo riattiva;
+- codice: `wl_tile_toggle`, `wl_retile`, `wl_untile` in `wl.asm` (W_TX/W_TY/W_TW/W_TH/W_TMAX
+  salvano com'era la finestra); `/proc/gui` ha una riga "tiling N" per ogni finestra disposta.
+- per provarlo da fuori serve premere i tasti uno per uno: `sendkey` del monitor di QEMU mette
+  in fila i comandi (il secondo arriva dopo il rilascio del primo); con QMP
+  (`input-send-event`) si'.
+
 ## Bottega: i programmi di Alpine
 `bottega` e' ancora `stagno` con un altro nome: installa, toglie e aggiorna i pacchetti di
 Alpine con la faccia di un negozio di applicazioni. La finestra arriva in ~0,2 s con i

@@ -23,7 +23,7 @@ extern vga_base, cur_x, cur_y, con_dirty, kbd_altgr
 extern wl_ptr_enter, wl_ptr_leave, wl_ptr_motion, wl_ptr_button, wl_ptr_axis
 extern wl_kbd_enter, wl_kbd_leave, wl_kbd_key, wl_kbd_mods, wl_close
 extern wl_frame_tick, emit_str, emit_dec, wl_configure, wl_popup_done, wl_toggle_max, shm_kcopy
-extern frogkey_fire
+extern frogkey_fire, wl_tile_toggle, wl_retile, tile_on
 
 DMG_MAX     equ 16
 CON_W       equ 640
@@ -46,6 +46,7 @@ gfx_on:     db 0
 kfocus:     dq 0                ; finestra che riceve la tastiera
 pfocus:     dq 0                ; finestra (di un programma) sotto il puntatore
 win_list:   dq 0                ; dal fondo alla cima
+win_list_p: dq win_list         ; (per wl.asm: il tiling la scorre)
 con_win:    dq 0
 drag_win:   dq 0
 fb_ptr:     dq 0
@@ -82,6 +83,7 @@ mpkt_n:     db 0
 mpkt_len:   db 3                ; 4 se il mouse ha la rotella (IntelliMouse)
 ge0:        db 0
 super_only: db 0                ; Super premuto e nessun altro tasto da allora
+tile_redo:  db 0
 
 section .rodata
 %include "cursor.inc"
@@ -100,6 +102,7 @@ t_off:      db "schermo spento", 10, 0
 t_ptr:      db "puntatore ", 0
 t_win:      db "finestra ", 0
 t_pfocus:   db "puntatore sulla finestra ", 0
+t_tiled:    db "tiling ", 0
 t_inreg:    db "input ", 0
 t_focus:    db " *", 0
 
@@ -118,6 +121,7 @@ section .text
 global font
 global gui_init, gfx_enable, gui_tick, gui_key, gui_emit
 global win_create, win_destroy, win_damage, win_damage_rect, gui_start_move, win_place_children
+global win_list_p
 
 ; ============================================================================
 ;  Avvio: font e mouse
@@ -1220,6 +1224,9 @@ child_xy:
 win_destroy:
     push rbx
     mov rbx, rdi
+    test dword [rbx + W_FLAGS], WF_TILED ; nel tiling: le altre si ridispongono
+    jz .kids
+    mov byte [tile_redo], 1
 .kids:                          ; prima le figlie (popup, sottosuperfici)
     mov rdi, [win_list]
 .k:
@@ -1283,6 +1290,11 @@ win_destroy:
     call kfree
     xor esi, esi
     call ptr_refocus
+    cmp byte [tile_redo], 0
+    je .nt
+    mov byte [tile_redo], 0
+    call wl_retile
+.nt:
     pop rbx
     ret
 
@@ -2113,12 +2125,31 @@ gui_key:
     movzx eax, byte [rsi + 1]
     test edx, edx
     jz .mrel
+    test [kheld], eax           ; gia' premuto: ripetizione automatica
+    jnz .mset
     mov byte [super_only], 0    ; Super da solo, premuto e lasciato: tasto globale
     cmp eax, 64
     jne .mon
     mov byte [super_only], 1
 .mon:
     or [kheld], eax
+    mov r10d, [kheld]           ; Super + Alt (in un ordine o nell'altro): tiling
+    test r10d, 64
+    jz .mset
+    test r10d, 16 | 32
+    jz .mset
+    mov byte [super_only], 0    ; (e Super non apre la ricerca)
+    push rax
+    push rcx
+    push rdx
+    push r8
+    push r9
+    call wl_tile_toggle
+    pop r9
+    pop r8
+    pop rdx
+    pop rcx
+    pop rax
     jmp .mset
 .mrel:
     cmp eax, 64
@@ -2288,6 +2319,15 @@ gui_emit:
 .nf:
     mov al, 10
     stosb
+    test dword [rbx + W_FLAGS], WF_TILED ; "tiling N": disposta da Super+Alt
+    jz .nt
+    mov rsi, t_tiled
+    call emit_str
+    mov eax, [rbx + W_ID]
+    call emit_dec
+    mov al, 10
+    stosb
+.nt:
     cmp rbx, [pfocus]           ; righe a parte (il titolo arriva a fine riga):
     jne .np                     ; "puntatore sulla finestra N"...
     mov rsi, t_pfocus

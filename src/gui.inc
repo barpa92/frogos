@@ -29,13 +29,19 @@ W_SX        equ 160         ; posizione e dimensioni prima di massimizzare
 W_SY        equ 164
 W_SW        equ 168
 W_SH        equ 172
-W_SIZEOF    equ 176
+W_TX        equ 176         ; posizione, dimensioni e stato prima del tiling (Super+Alt)
+W_TY        equ 180
+W_TW        equ 184
+W_TH        equ 188
+W_TMAX      equ 192         ; dword: 1 se era massimizzata
+W_SIZEOF    equ 200
 
 WF_CONSOLE  equ 1           ; la finestra con la console di testo del kernel
 WF_NOFRAME  equ 2           ; senza cornice: la disegna il programma, o e' una figlia
 WF_GRAB     equ 4           ; popup che si chiude con un clic altrove
 WF_MAX      equ 8           ; massimizzata
 WF_CHILD    equ 16          ; popup o sottosuperficie: segue la madre
+WF_TILED    equ 32          ; disposta dal tiling (W_T* = com'era prima)
 
 ; --- superficie (wl_surface) ------------------------------------------------
 SU_ID       equ 0           ; dword: id dell'oggetto
