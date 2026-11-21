@@ -1137,6 +1137,45 @@ def main():
               "-> tar scritto su /dev/vda e riletto in un nuovo avvio")
         vm.kill()
 
+        # --- ext4: extent, 64bit, flex_bg, metadata_csum, htree ---
+        print("\n--- ext4 ---")
+        src4 = "build/ext4root"
+        shutil.rmtree(src4, ignore_errors=True)
+        os.makedirs(src4 + "/molti")
+        shutil.copy("build/diskroot/dati.bin", src4)
+        with open(src4 + "/sparso.bin", "wb") as f:     # 40 pezzi: albero di extent a due livelli
+            for i in range(40):
+                f.seek(i * 65536)
+                f.write(bytes([65 + i % 26]) * 4096)
+        md5_sp = hashlib.md5(open(src4 + "/sparso.bin", "rb").read()).hexdigest()
+        for i in range(300):
+            open(src4 + "/molti/f%03d" % i, "w").write("numero %d\n" % i)
+        img4 = "build/ext4.img"
+        if os.path.exists(img4):
+            os.remove(img4)
+        rc, out = host("mkfs.ext4", "-q", "-b", "1024", "-d", src4, img4, "32M")
+        host("e2fsck", "-fyD", img4)                    # le cartelle grandi prendono l'indice htree
+        vm = VM(append=None, disks=[img4])
+        vm.read_until("~ # ", 30)
+        out = sh(vm, "mkdir -p /mnt; mount -t ext4 /dev/vda /mnt && grep vda /proc/mounts; "
+                     "md5sum /mnt/dati.bin /mnt/sparso.bin; cat /mnt/molti/f299; ls /mnt/molti | wc -l")
+        check("ext4: lettura", "/dev/vda /mnt ext4 rw" in out and md5_file in out and md5_sp in out
+              and "numero 299" in out and "\n300\n" in out,
+              "-> extent (anche a due livelli), cartella con htree")
+        sh(vm, "cd /mnt; cp dati.bin copia.bin; echo ciao > molti/nuovo; rm molti/f1*; mkdir -p a/b; "
+               "mv a/b c; i=0; while [ $i -lt 200 ]; do echo x | dd of=buchi bs=1024 seek=$((i*2)) "
+               "conv=notrunc 2>/dev/null; i=$((i+1)); done; truncate -s 100000 buchi; rm sparso.bin; cd /", 300)
+        out = sh(vm, "md5sum /mnt/copia.bin; ls /mnt/molti | wc -l; ls -l /mnt/buchi; "
+                     "dd if=/dev/zero of=/mnt/pieno bs=65536 2>&1 | head -1; rm /mnt/pieno; "
+                     "umount /mnt && echo smontato", 120)
+        check("ext4: scrittura", md5_file in out and "\n201\n" in out and " 100000 " in out
+              and "No space left on device" in out and "smontato" in out,
+              "-> copia, htree modificato, 200 extent con divisione delle foglie, ENOSPC")
+        vm.kill()
+        rc, out = host("e2fsck", "-fn", img4)
+        check("ext4 coerente dopo le scritture", rc == 0, "-> e2fsck -fn: checksum e contatori giusti"
+              if rc == 0 else "\n" + out)
+
     # --- interrupt del disco e buffer cache ---
     if os.path.exists("build/disk.img") and os.path.exists("build/rootfs/bin/busybox"):
         print("\n--- interrupt del disco e buffer cache ---")

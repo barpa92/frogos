@@ -1,5 +1,6 @@
 ; =============================================================================
-;  Frog OS - ext2.asm: filesystem ext2 su dischi virtio, in lettura e scrittura
+;  Frog OS - ext2.asm: filesystem ext2/ext3/ext4 su dischi virtio, in lettura
+;  e scrittura (le parti di ext4 - extent, 64bit, checksum - sono in ext4.inc)
 ;
 ;  Piu' dischi montati insieme (anche uno dentro l'altro, e la radice "/").
 ;  Lo stato di un filesystem montato (superblocco, geometria, inode caricati)
@@ -39,8 +40,10 @@ extern copy_to_user, copy_from_user, fd_get, upath, upath2, cwd_buf
 extern pmm_usable_frames, pmm_free_frames, ticks, pc_purge
 
 EXT2_MAGIC  equ 0xEF53
-INCOMPAT_OK equ 0x2             ; solo "filetype": niente extent, 64 bit, flex_bg...
-ROCOMPAT_OK equ 0x3             ; sparse_super, large_file: si puo' scrivere
+INCOMPAT_OK equ 0x62C6          ; filetype, recover, extent, 64bit, flex_bg, csum_seed, largedir
+INCOMPAT_RO equ 0x0500          ; mmp, ea_inode: solo in lettura
+ROCOMPAT_OK equ 0x1047F         ; sparse_super, large_file, btree_dir, huge_file, gdt_csum,
+                                ; dir_nlink, extra_isize, metadata_csum, orphan_present
 INDEX_FL    equ 0x1000          ; directory con indice htree
 MS_RDONLY   equ 1
 MS_REMOUNT  equ 0x20
@@ -60,6 +63,8 @@ BH_HNEXT    equ 24
 BH_PREV     equ 32              ; lista LRU: in testa il piu' recente
 BH_NEXT     equ 40
 BH_SECT     equ 48              ; settori per blocco di quel disco
+BH_CS       equ 56              ; checksum da calcolare prima di scriverlo (ext4):
+                                ; tipo << 32 | seme dell'inode, 0 = nessuno
 BH_SIZE     equ 64
 
 ; superblocco
@@ -106,6 +111,33 @@ IN_ACL      equ 104
 IN_SIZEHI   equ 108
 IN_UIDHI    equ 120
 IN_GIDHI    equ 122
+IN_GEN      equ 100             ; i_generation
+IN_CSUMLO   equ 0x7C            ; ext4: checksum dell'inode (16 bit bassi)
+IN_EXTRA    equ 0x80            ; i_extra_isize
+IN_CSUMHI   equ 0x82            ; checksum (16 bit alti)
+IN_CRTIME   equ 0x90
+EXTENTS_FL  equ 0x80000         ; i_block contiene un albero di extent
+EH_MAGIC    equ 0xF30A
+; superblocco ext4
+SB_COMPAT   equ 92
+SB_UUID     equ 0x68
+SB_RGDT     equ 0xCE
+SB_DESCSZ   equ 0xFE
+SB_BLOCKSHI equ 0x150
+SB_BACKUP   equ 0x24C
+SB_CSUMTYPE equ 0x175
+SB_CSUMSEED equ 0x270
+SB_CSUM     equ 0x3FC
+; descrittore di gruppo ext4
+GD_FLAGS    equ 0x12
+GD_BBCSUM   equ 0x18
+GD_IBCSUM   equ 0x1A
+GD_IUNUSED  equ 0x1C
+GD_CSUM     equ 0x1E
+GD_BBCSUM_HI equ 0x38
+GD_IBCSUM_HI equ 0x3A
+BG_INODE_UNINIT equ 1
+BG_BLOCK_UNINIT equ 2
 
 section .bss
 ; --- stato del filesystem montato corrente: lo scambia ctx_switch ----------
@@ -130,6 +162,18 @@ gdt:        resq 1              ; tutti i descrittori di gruppo
 sb_dirty:   resq 1
 gdt_dirty:  resq 1
 orig_state: resq 1
+gdsz:       resq 1              ; byte per descrittore di gruppo (32 o 64)
+fext:       resq 1              ; ext4: i file nuovi usano gli extent
+fcsum:      resq 1              ; metadata_csum (crc32c su tutto)
+fgdcs:      resq 1              ; gdt_csum senza metadata_csum (crc16 dei gruppi)
+cseed:      resq 1              ; seme dei crc32c
+dend:       resq 1              ; byte utili di un blocco di cartella (senza la coda)
+rgdt:       resq 1              ; blocchi riservati alla crescita dei descrittori
+fsp2:       resq 1              ; sparse_super2: copie del superblocco solo in...
+bk0:        resq 1              ; ...questi due gruppi
+bk1:        resq 1
+bgflags:    resq 1              ; per gruppo: 1 bitmap blocchi, 2 bitmap inode, 4 descrittore
+fstype:     resq 1              ; "ext2", "ext3" o "ext4" (per /proc/mounts)
 ctx_end:
 CTX_SIZE    equ ctx_end - ctx_begin
 
@@ -167,10 +211,11 @@ s_dev:      db "dev", 0          ; restano in RAM sopra una radice su disco
 s_proc:     db "proc", 0
 s_tmp:      db "tmp", 0
 s_mnt1:     db "/dev/vd", 0
-s_mnt_rw:   db " ext2 rw,relatime 0 0", 10, 0
-s_mnt_ro:   db " ext2 ro,relatime 0 0", 10, 0
-msg_feat:   db "ext2: funzioni non supportate (extent/ext4?): usa mke2fs -t ext2", 10, 0
-msg_rofeat: db "ext2: funzioni sconosciute, montato in sola lettura", 10, 0
+s_mnt_rw:   db " rw,relatime 0 0", 10, 0
+s_mnt_ro:   db " ro,relatime 0 0", 10, 0
+msg_feat:   db "ext4: funzioni non supportate (inline_data, bigalloc, meta_bg, cifratura...)", 10, 0
+msg_recov:  db "ext4: il journal va recuperato (e2fsck): montato in sola lettura", 10, 0
+msg_rofeat: db "ext4: funzioni sconosciute, montato in sola lettura", 10, 0
 msg_eio:    db "ext2: errore di lettura di una cartella", 10, 0
 ; tipo del VFS (mode >> 12) -> EXT2_FT_*
 ftype:      db 0, 5, 3, 0, 2, 0, 4, 0, 1, 0, 7, 0, 6, 0, 0, 0
@@ -213,6 +258,7 @@ flush_meta:
     mov qword [sb_dirty], 0
     call now_sec
     mov [sb + SB_WTIME], eax
+    call sb_csum
     mov edi, 2
     mov esi, 2
     mov rdx, sb
@@ -221,6 +267,7 @@ flush_meta:
     cmp qword [gdt_dirty], 0
     je .out
     mov qword [gdt_dirty], 0
+    call gd_csums
     mov rdi, [gdt_block]
     imul rdi, [bspb]
     mov rsi, [gdt_nblk]
@@ -360,6 +407,10 @@ bh_writeback:
     imul rax, [rbx + BH_SECT]
     mov rdi, rax
     mov rsi, [rbx + BH_SECT]
+    cmp qword [rbx + BH_CS], 0
+    je .w
+    call bh_csum
+.w:
     mov rdx, [rbx + BH_DATA]
     call blk_write
     pop qword [blk_dev]
@@ -392,6 +443,7 @@ bget_common:
     mov rbx, rax
     test r13d, r13d
     jz .hit
+    mov qword [rbx + BH_CS], 0  ; contenuto nuovo: niente checksum vecchio
     mov rdi, [rbx + BH_DATA]
     mov rcx, [bsize]
     xor eax, eax
@@ -458,6 +510,7 @@ bget_common:
     mov rax, [bspb]
     mov [rbx + BH_SECT], rax
     mov qword [rbx + BH_DIRTY], 0
+    mov qword [rbx + BH_CS], 0
     call bh_hashin
     call lru_front
     test r13d, r13d
@@ -920,9 +973,10 @@ goal_group:
     ret
 
 ; ALLOC nome, campo bitmap, campo liberi, campo liberi nel sb, per gruppo,
-;       totale (espressione in rax), base
+;       totale (espressione in rax), base, preparazione della bitmap,
+;       dopo l'allocazione, 1 = parte da [bgoal]
 ; -> eax = elemento allocato (0 se pieno). edi = 1 per una directory (inode).
-%macro ALLOC 7
+%macro ALLOC 10
 %1:
     push rbx
     push rbp
@@ -933,21 +987,35 @@ goal_group:
     mov ebp, edi
     call goal_group
     mov r12, rax
+    xor r8d, r8d                ; bit da cui partire nel primo gruppo
+%if %10
+    mov rax, [bgoal]            ; vicino al blocco precedente del file
+    mov qword [bgoal], 0
+    sub rax, %7
+    jbe .nogoal
+    xor edx, edx
+    div qword [%5]
+    cmp rax, [ngroups]
+    jae .nogoal
+    mov r12, rax
+    mov r8, rdx
+.nogoal:
+%endif
+    mov [astart], r8
     xor r13d, r13d
 .grp:
-    cmp r13, [ngroups]
-    jae .full
+    cmp r13, [ngroups]          ; il primo gruppo torna in fondo, dall'inizio
+    ja .full
     lea rax, [r12 + r13]
     xor edx, edx
     div qword [ngroups]
     mov r14, rdx                ; gruppo
-    mov rbx, r14
-    shl rbx, 5
-    add rbx, [gdt]
+    mov rax, r14
+    call gdp
+    mov rbx, rax
     cmp word [rbx + %3], 0
     je .nextg
-    mov eax, [rbx + %2]
-    call bget
+    call %8                     ; -> rax = bitmap
     cmp rax, -4095
     jae .full
     mov [bm_ptr], rax
@@ -960,7 +1028,7 @@ goal_group:
     mov rax, [%5]
 .n:
     mov r15, rax                ; elementi in questo gruppo
-    xor ecx, ecx
+    mov rcx, [astart]
     mov rdi, [bm_ptr]
 .bit:
     cmp rcx, r15
@@ -986,6 +1054,8 @@ goal_group:
     push rcx
     mov eax, [rbx + %2]
     call bmark
+    mov rcx, [rsp]
+    call %9                     ; rbx = descrittore, r14 = gruppo, rcx = bit
     pop rcx
     dec word [rbx + %3]
     dec dword [sb + %4]
@@ -1003,6 +1073,7 @@ goal_group:
     add rax, %7
     jmp .out
 .nextg:
+    mov qword [astart], 0
     inc r13
     jmp .grp
 .full:
@@ -1025,16 +1096,18 @@ goal_group:
     mov eax, [sb + SB_INODES]
 %endmacro
 
-ALLOC balloc, GD_BBITMAP, GD_FREEB, SB_FREEB, bpg, TOTAL_BLOCKS, [first_data]
-ALLOC ialloc, GD_IBITMAP, GD_FREEI, SB_FREEI, ipg, TOTAL_INODES, 1
+ALLOC balloc, GD_BBITMAP, GD_FREEB, SB_FREEB, bpg, TOTAL_BLOCKS, [first_data], bprep, bpost, 1
+ALLOC ialloc, GD_IBITMAP, GD_FREEI, SB_FREEI, ipg, TOTAL_INODES, 1, iprep, ipost, 0
 
-; FREE nome, campo bitmap, campo liberi, campo liberi nel sb, per gruppo, base
+; FREE nome, campo bitmap, campo liberi, campo liberi nel sb, per gruppo, base,
+;      bit di bgflags
 ; eax = elemento da liberare, edx = 1 se era una directory (inode)
-%macro FREE 6
+%macro FREE 7
 %1:
     push rbx
     push r12
     push r13
+    push r14
     mov r13d, edx
     mov eax, eax
     sub rax, %6
@@ -1042,11 +1115,11 @@ ALLOC ialloc, GD_IBITMAP, GD_FREEI, SB_FREEI, ipg, TOTAL_INODES, 1
     xor edx, edx
     div qword [%5]
     mov r12, rdx                ; bit
-    mov rbx, rax
-    cmp rbx, [ngroups]
+    cmp rax, [ngroups]
     jae .out
-    shl rbx, 5
-    add rbx, [gdt]
+    mov r14, rax                ; gruppo
+    call gdp
+    mov rbx, rax
     mov eax, [rbx + %2]
     call bget
     cmp rax, -4095
@@ -1055,6 +1128,9 @@ ALLOC ialloc, GD_IBITMAP, GD_FREEI, SB_FREEI, ipg, TOTAL_INODES, 1
     jnc .out                    ; era gia' libero: non contarlo due volte
     mov eax, [rbx + %2]
     call bmark
+    mov eax, r14d
+    mov edx, %7
+    call gmark
     inc word [rbx + %3]
     inc dword [sb + %4]
 %if %3 = GD_FREEI
@@ -1066,14 +1142,15 @@ ALLOC ialloc, GD_IBITMAP, GD_FREEI, SB_FREEI, ipg, TOTAL_INODES, 1
     mov qword [sb_dirty], 1
     mov qword [gdt_dirty], 1
 .out:
+    pop r14
     pop r13
     pop r12
     pop rbx
     ret
 %endmacro
 
-FREE bfree_raw, GD_BBITMAP, GD_FREEB, SB_FREEB, bpg, [first_data]
-FREE ifree, GD_IBITMAP, GD_FREEI, SB_FREEI, ipg, 1
+FREE bfree_raw, GD_BBITMAP, GD_FREEB, SB_FREEB, bpg, [first_data], 5
+FREE ifree, GD_IBITMAP, GD_FREEI, SB_FREEI, ipg, 1, 6
 
 ; bfree: eax = blocco dell'inode corrente (i_blocks cala)
 bfree:
@@ -1093,8 +1170,7 @@ iloc:
     xor edx, edx
     div dword [ipg]
     mov ecx, edx
-    shl rax, 5
-    add rax, [gdt]
+    call gdp
     mov eax, [rax + GD_ITABLE]
     mov r8, rax
     mov eax, ecx
@@ -1135,6 +1211,9 @@ iwrite:
     call bget
     cmp rax, -4095
     jae .out
+    push rax
+    call ino_csum
+    pop rax
     lea rdi, [rax + rbx]
     mov rsi, ino
     mov rcx, [isize]
@@ -1176,7 +1255,10 @@ ilinks_add:
 ; bmap: eax = blocco logico dell'inode in "ino", edx = 1 per allocare
 ; -> rax = blocco (0 = buco), rdx = 0 o -errno. [bmap_new] = 1 se il blocco
 ; di dati e' appena stato allocato (il chiamante lo azzera o lo riempie).
+; Un inode ext4 con gli extent passa a ext_bmap.
 bmap:
+    test dword [ino + IN_FLAGS], EXTENTS_FL
+    jnz ext_bmap
     push rbx
     push r12
     push r13
@@ -1345,7 +1427,7 @@ read_range:
     xor edx, edx
     div qword [bsize]
     push rax                    ; blocco logico
-    mov eax, [ino + IN_SIZE]    ; blocchi fino alla fine del file
+    call ino_size               ; blocchi fino alla fine del file
     add rax, [bsize]
     dec rax
     xor edx, edx
@@ -1738,6 +1820,8 @@ do_write:
 ; ============================================================================
 ; free_from: rdi = primo blocco logico da liberare (inode in "ino")
 free_from:
+    test dword [ino + IN_FLAGS], EXTENTS_FL
+    jnz ext_free_from
     push rbx
     push r12
     mov r12, rdi
@@ -1916,6 +2000,9 @@ delete_disk:
     jbe .acl_free
     dec dword [rdi + 4]
     mov eax, r12d
+    call xattr_csum
+    mov eax, r12d
+    mov rdi, [dbuf]
     call write_blk
     jmp .acl_done
 .acl_free:
@@ -1980,6 +2067,7 @@ dirent_add:
     call iread
     test rax, rax
     jnz .out
+    call dir_unindex
     lea ebp, [r13 + 8 + 3]
     and ebp, ~3                 ; spazio necessario
     xor ebx, ebx
@@ -2005,14 +2093,14 @@ dirent_add:
     mov rdi, rax
     xor esi, esi
 .e:
-    cmp rsi, [bsize]
+    cmp rsi, [dend]             ; (la coda col checksum non si tocca)
     jae .next
     lea r8, [rdi + rsi]
     movzx r9d, word [r8 + 4]    ; rec_len
     cmp r9d, 8
     jb .eio
     lea rax, [rsi + r9]
-    cmp rax, [bsize]
+    cmp rax, [dend]
     ja .eio
     xor r10d, r10d
     cmp dword [r8], 0
@@ -2037,7 +2125,7 @@ dirent_add:
     push rcx
     call fill_entry
     pop rax
-    call bmark
+    call bmark_dir
     jmp .touch
 .next:
     inc rbx
@@ -2053,11 +2141,13 @@ dirent_add:
     cmp rax, -4095
     jae .grow_err
     mov r8, rax
-    mov rax, [bsize]
+    mov rdi, rax
+    call dir_put_tail
+    mov rax, [dend]
     mov [r8 + 4], ax
     call fill_entry
     pop rax
-    call bmark
+    call bmark_dir
     mov rax, [bsize]
     add [ino + IN_SIZE], eax
 .touch:
@@ -2103,6 +2193,7 @@ dirent_find:
     call iread
     test rax, rax
     jnz .out
+    call dir_unindex
     xor ebx, ebx
 .blk:
     mov eax, [ino + IN_SIZE]
@@ -2165,7 +2256,7 @@ dirent_find:
     mov [r8], r15d
 .write:
     mov eax, ebp
-    call bmark
+    call bmark_dir
     test r14d, r14d
     jnz .done
     call touch_ino
@@ -2521,15 +2612,20 @@ ext2_create:
     mov [ino + IN_MTIME], eax
     mov [rbx + I_MTIME], rax
     mov word [ino + IN_LINKS], 1
+    call ino_new_ext4           ; generazione, campi estesi
     mov eax, [rbx + I_MODE]
     and eax, S_IFMT
     cmp eax, S_IFDIR
     je .dir
     cmp eax, S_IFLNK
     je .link
+    cmp eax, S_IFREG
+    jne .write
+    call ext_init_root
     jmp .write
 .dir:
     mov word [ino + IN_LINKS], 2
+    call ext_init_root
     xor eax, eax
     mov edx, 1
     call bmap
@@ -2540,13 +2636,14 @@ ext2_create:
     cmp rax, -4095
     jae .dir_eio
     mov rdi, rax
+    call dir_put_tail
     mov [rdi], r13d             ; "."
     mov word [rdi + 4], 12
     mov byte [rdi + 6], 1
     mov byte [rdi + 8], '.'
     mov eax, [r12 + I_EINO]     ; ".."
     mov [rdi + 12], eax
-    mov rax, [bsize]
+    mov rax, [dend]
     sub eax, 12
     mov [rdi + 16], ax
     mov byte [rdi + 18], 2
@@ -2557,7 +2654,7 @@ ext2_create:
     mov byte [rdi + 19], 2
 .nft:
     pop rax
-    call bmark
+    call bmark_dir
     mov rax, [bsize]
     mov [ino + IN_SIZE], eax
     or dword [rbx + I_EFLAGS], EF_LOADED   ; vuota: niente da leggere
@@ -2574,6 +2671,7 @@ ext2_create:
 .slow:
     cmp rcx, [bsize]
     jae .toolong
+    call ext_init_root
     xor eax, eax
     mov edx, 1
     call bmap
@@ -2792,6 +2890,26 @@ do_evict:
 ; -> rax = primo blocco fisico (0 = buco, allora rcx = 1), rcx = quanti sono
 ; contigui sul disco, rdx = 0 o -errno
 map_run:
+    test dword [ino + IN_FLAGS], EXTENTS_FL
+    jz .ind
+    test edx, edx               ; extent in lettura: la corsa la dice l'extent
+    jnz .ind
+    push rcx
+    call ext_bmap
+    pop r8
+    test rdx, rdx
+    jnz .r
+    test eax, eax
+    jz .h
+    cmp rcx, r8
+    jbe .r
+    mov rcx, r8
+.r:
+    ret
+.h:
+    mov ecx, 1
+    ret
+.ind:
     push rbx
     push r12
     push r13
@@ -2834,6 +2952,14 @@ map_run:
 
 ; max_size: -> rax = dimensione massima di un file (byte)
 max_size:
+    cmp qword [fext], 0
+    je .ind
+    test dword [sb + SB_ROCOMPAT], 2
+    jz .ind
+    mov eax, 0xFFFFFFFF         ; extent: blocchi logici a 32 bit
+    imul rax, [bsize]
+    ret
+.ind:
     mov rax, [ppb]
     imul rax, rax
     add rax, [ppb]
@@ -2852,7 +2978,9 @@ finish_write:
     jbe .t
     mov [r13 + I_SIZE], r14
     mov [ino + IN_SIZE], r14d
-    mov dword [ino + IN_SIZEHI], 0
+    mov rax, r14
+    shr rax, 32
+    mov [ino + IN_SIZEHI], eax
 .t:
     call touch_ino
     mov eax, [ino + IN_MTIME]
@@ -2918,7 +3046,9 @@ do_truncate:
 .set:
     mov [rbx + I_SIZE], r12
     mov [ino + IN_SIZE], r12d
-    mov dword [ino + IN_SIZEHI], 0
+    mov rax, r12
+    shr rax, 32
+    mov [ino + IN_SIZEHI], eax
     call touch_ino
     mov eax, [ino + IN_MTIME]
     mov [rbx + I_MTIME], rax
@@ -3088,6 +3218,10 @@ make_line:
     ja .done
     mov rsi, cwd_buf
     call .cat
+    mov al, ' '
+    stosb
+    mov rsi, [fstype]
+    call .cat
     mov rsi, s_mnt_rw
     cmp qword [ro], 0
     je .rw
@@ -3241,8 +3375,11 @@ do_mount:
     mov rax, -EINVAL
     cmp word [sb + SB_MAGIC], EXT2_MAGIC
     jne .fail
-    test dword [sb + SB_INCOMPAT], ~INCOMPAT_OK
+    test dword [sb + SB_INCOMPAT], ~(INCOMPAT_OK | INCOMPAT_RO)
+    jnz .nofeat
+    test dword [sb + SB_ROCOMPAT], 0x200    ; bigalloc: blocchi a grappoli
     jz .feat_ok
+.nofeat:
     mov rsi, msg_feat
     call puts
     mov rax, -EINVAL
@@ -3252,7 +3389,15 @@ do_mount:
     test r13d, MS_RDONLY
     setnz al
     mov [ro], rax
-    test dword [sb + SB_ROCOMPAT], ~ROCOMPAT_OK
+    test dword [sb + SB_INCOMPAT], 4    ; journal da recuperare
+    jz .norec
+    cmp qword [ro], 0
+    jne .norec
+    mov qword [ro], 1
+    mov rsi, msg_recov
+    call puts
+.norec:
+    call ro_features
     jz .ro_ok
     cmp qword [ro], 0
     jne .ro_ok
@@ -3304,7 +3449,11 @@ do_mount:
     xor edx, edx
     div qword [bpg]
     mov [ngroups], rax
-    shl rax, 5
+    call ext4_geometry          ; descrittori, checksum, tipo
+    test rax, rax
+    jnz .fail
+    mov rax, [ngroups]
+    imul rax, [gdsz]
     add rax, [bsize]
     dec rax
     xor edx, edx
@@ -3325,6 +3474,9 @@ do_mount:
     imul rsi, [bspb]
     mov rdx, [gdt]
     call blk_read
+    test rax, rax
+    jnz .fail
+    call ext4_bgflags
     test rax, rax
     jnz .fail
     mov eax, 2                  ; la radice del filesystem e' l'inode 2
@@ -3397,6 +3549,11 @@ do_mount:
     jz .nogdt
     call kfree
 .nogdt:
+    mov rdi, [bgflags]
+    test rdi, rdi
+    jz .nobgf
+    call kfree
+.nobgf:
     mov qword [cur_ctx], 0      ; le variabili correnti non valgono nulla
     mov rdi, rbp
     call kfree
@@ -3429,8 +3586,10 @@ do_remount:
     call ext2_shutdown_state
     jmp .same
 .rw:
-    test dword [sb + SB_ROCOMPAT], ~ROCOMPAT_OK
+    call ro_features
     mov rax, -EROFS
+    jnz .out
+    test dword [sb + SB_INCOMPAT], 4
     jnz .out
     mov qword [ro], 0
     and word [sb + SB_STATE], ~1
@@ -3681,6 +3840,11 @@ do_umount:
     mov [rbx + I_REFS], r12
     mov rdi, [gdt]
     call kfree
+    mov rdi, [bgflags]
+    test rdi, rdi
+    jz .nobgf
+    call kfree
+.nobgf:
     xor ecx, ecx
 .slot:
     cmp rcx, MAXM
@@ -3816,3 +3980,5 @@ statfs_out:
     pop r12
     pop rbx
     ret
+
+%include "ext4.inc"

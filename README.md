@@ -87,8 +87,40 @@ Dopo l'uso si possono controllare le immagini dal PC:
     e2fsck -fn build/root.img
     debugfs -R "ls -l /" build/disk.img
 
-Un filesystem creato con `mke2fs -t ext4` viene rifiutato con un messaggio:
-servono ext2 o ext3 senza estensioni (extent, 64 bit, flex_bg).
+### ext4
+Lo stesso driver legge e scrive ext3 ed ext4 (`src/ext4.inc`), anche un
+disco creato con `mkfs.ext4` senza opzioni (su Fedora: has_journal, extent,
+64bit, flex_bg, metadata_csum, metadata_csum_seed, orphan_file...):
+
+    mount -t ext4 /dev/vda /mnt         # /proc/mounts dice ext2, ext3 o ext4
+
+- extent: albero di qualsiasi profondita' in lettura; scrivendo, l'extent
+  precedente si allunga se il blocco nuovo e' contiguo (balloc prova per primo
+  il blocco subito dopo), una foglia piena si divide e una radice piena scende
+  di un livello; il troncamento libera extent e nodi rimasti vuoti. Gli
+  extent preallocati (`fallocate`) si leggono come zeri e alla prima
+  scrittura si azzerano sul disco. I file nuovi usano gli extent, fino a
+  2^32 blocchi;
+- descrittori di gruppo da 64 byte (fino a 2^32 blocchi), flex_bg, sparse_super2;
+- gruppi mai inizializzati (BLOCK_UNINIT, INODE_UNINIT, itable_unused): la
+  bitmap si ricostruisce la prima volta che si alloca li';
+- checksum crc32c (metadata_csum) di superblocco, descrittori, bitmap, inode,
+  nodi degli extent, blocchi delle cartelle (la coda da 12 byte) e degli
+  attributi estesi; crc16 dei descrittori (gdt_csum) sui dischi piu' vecchi.
+  I checksum dei blocchi nella cache si calcolano quando il blocco va sul
+  disco, quelli di bitmap e descrittori quando si scrivono i descrittori;
+- inode da 256 byte con i campi estesi (crtime, extra_isize);
+- il journal non si usa: un disco smontato bene ha il journal vuoto e resta
+  coerente senza. Se il journal va recuperato (needs_recovery) il disco si
+  monta in sola lettura: prima `e2fsck`. Anche quota, project, verity e
+  funzioni sconosciute "di sola lettura" danno un mount in sola lettura;
+- le cartelle con l'indice htree si leggono come lineari e perdono l'indice
+  alla prima modifica (come in ext2): con i checksum i blocchi dell'indice
+  diventano blocchi normali con la loro coda.
+
+Vengono rifiutati: inline_data, bigalloc, meta_bg, cifratura, casefold,
+journal esterno. Dopo l'uso `e2fsck -fn` sul PC non trova errori; la
+prova `ext4` di `tools/test.py` lo controlla.
 
 ## Alpine Linux e programmi dinamici
 `make run-alpine` avvia Frog con un disco che contiene il "minirootfs"
