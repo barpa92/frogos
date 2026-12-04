@@ -421,7 +421,7 @@ function __fireLoad() {
 
 // ---- finestra e dintorni -------------------------------------------------------------------------------------
 document.readyState = 'loading';
-document.cookie = '';
+try { Object.defineProperty(document, 'cookie', { configurable: true, get: function () { return __cookie(); }, set: function (v) { __cookie(String(v)); } }); } catch (e) { document.cookie = ''; }
 document.createDocumentFragment = function () { return document.createElement('div'); };
 document.createElementNS = function (ns, t) { return document.createElement(t); };
 document.write = function (s) { var b = document.body; if (b) b.insertAdjacentHTML('beforeend', s); };
@@ -468,7 +468,7 @@ var performance = {
   clearResourceTimings: function () {}, setResourceTimingBufferSize: function () {},
   toJSON: function () { return { timeOrigin: this.timeOrigin }; }
 };
-var navigator = { userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0 Girino/0.1', language: 'it', languages: ['it'], platform: 'Frog', onLine: true, cookieEnabled: false };
+var navigator = { userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0 Girino/0.1', language: 'it', languages: ['it'], platform: 'Frog', onLine: true, cookieEnabled: true };
 var screen = { width: innerWidth, height: innerHeight, availWidth: innerWidth, availHeight: innerHeight, colorDepth: 24 };
 var history = { length: 1, back: function () { __back(); }, forward: function () {}, go: function () {}, pushState: function () {}, replaceState: function () {} };
 function __makeStorage() {

@@ -11,6 +11,7 @@ bits 64
 extern page_ptr
 extern inflate
 extern palloc, read_file, url_resolve, copy_cstr, cstr_len, mem_eq
+extern cookie_init, cookie_set, cookie_get, cookie_cross
 
 RMAX        equ 24 << 20        ; massimo di una risposta (spazio di indirizzi: le pagine arrivano all'uso)
 TIMEOUT     equ 10000           ; ms senza dati
@@ -25,7 +26,8 @@ use_tls:    resd 1
 tmp_url2:   resb 2048
 host_buf:   resb 256
 path_buf:   resb 2048
-req_buf:    resb 4096
+req_buf:    resb 24576          ; richiesta (intestazioni, cookie compresi)
+num_buf:    resb 32
 ref_url:    resb 2048           ; documento che fa la richiesta (per Referer) o ""
 doc_ref:    resb 2048
 sent_ref:   resb 2048           ; Referer mandato nell'ultima richiesta ("" = nessuno)           ; document.referrer della pagina attuale
@@ -68,6 +70,8 @@ r_tail:     db 13, 10, "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Ge
             db "Connection: close", 13, 10, 0
 r_clen:     db "Content-Length: ", 0
 r_ref:      db "Referer: ", 0
+r_cookie:   db "Cookie: ", 0
+h_setck:    db "set-cookie:", 0
 r_crlf:     db 13, 10, 0
 s_resolv:   db "/etc/resolv.conf", 0
 k_nameserver: db "nameserver", 0
@@ -885,6 +889,7 @@ http_fetch:
     mov dword [resp_status], 0
     mov qword [resp_hdr], 0
     mov qword [resp_hlen], 0
+    call cookie_init            ; nel processo principale, prima dei figli del precaricamento
     mov rsi, rdi
     lea rdi, [http_url]
     call copy_cstr
@@ -1083,6 +1088,7 @@ http_fetch:
     mov rsi, r_tail
     call copy_cstr
     call .referer
+    call .cookies
     mov rsi, [req_headers]      ; intestazioni della pagina (fetch/XHR), se ci stanno
     test rsi, rsi
     jz .xh
@@ -1090,7 +1096,7 @@ http_fetch:
     mov rdi, rsi
     call cstr_len
     pop rdi
-    lea rcx, [req_buf + 3900]
+    lea rcx, [req_buf + 24000]
     sub rcx, rdi
     cmp rax, rcx
     jae .xh
@@ -1220,6 +1226,9 @@ http_fetch:
     jmp .hdr
 .hdrend:
     lea r14, [rsi + 4]          ; corpo
+    push rsi                    ; Set-Cookie (anche nei reindirizzamenti)
+    call .setcookies
+    pop rsi
     mov [resp_hdr], r12
     lea rax, [rsi + 2]
     sub rax, r12
@@ -1327,6 +1336,65 @@ http_fetch:
     pop r13
     pop r12
     pop rbp
+    pop rbx
+    ret
+; .cookies: rdi = fine della richiesta -> aggiunge "Cookie: ..." se ce ne sono; rdi avanza
+.cookies:
+    push rbx
+    push r12
+    mov r12, rdi
+    lea rdi, [ref_url]          ; da un altro sito: niente SameSite=Strict (e niente Lax se non e' GET)
+    lea rsi, [http_url]
+    call cookie_cross
+    xor ecx, ecx
+    test eax, eax
+    jz .ck1
+    mov ecx, 2
+    cmp qword [req_method], 0
+    je .ck1
+    mov ecx, 6
+.ck1:
+    lea rdi, [r12 + 8]
+    mov esi, 8192
+    lea rdx, [http_url]
+    call cookie_get
+    mov rdi, r12
+    test rax, rax
+    jz .ck2
+    mov rbx, rax
+    mov rsi, r_cookie           ; "Cookie: " davanti al valore gia' scritto
+    mov rcx, [rsi]
+    mov [rdi], rcx
+    lea rdi, [rdi + rbx + 8]
+    mov word [rdi], 0x0A0D
+    add rdi, 2
+    mov byte [rdi], 0
+.ck2:
+    pop r12
+    pop rbx
+    ret
+; .setcookies: r12 = risposta, rsi = fine delle intestazioni: ogni Set-Cookie nel barattolo
+.setcookies:
+    push rbx
+    push r13
+    mov r13, rsi
+    mov rbx, r12
+.sk1:
+    mov rsi, rbx
+    mov rdx, r13
+    mov rdi, h_setck
+    call hdr_find
+    test rax, rax
+    jz .sk2
+    lea rbx, [rax + rcx]
+    mov rdi, rax
+    mov rsi, rcx
+    lea rdx, [http_url]
+    xor ecx, ecx
+    call cookie_set
+    jmp .sk1
+.sk2:
+    pop r13
     pop rbx
     ret
 ; .send: rsi = dati, rdx = byte (ebx = socket) -> CF se non riesce
@@ -1502,7 +1570,7 @@ http_fetch:
     ret
 ; .put_num: eax -> cifre decimali in rdi
 .put_num:
-    lea rsi, [req_buf + 4000]
+    lea rsi, [num_buf + 24]
     mov ecx, 10
     mov r8, rsi
 .pd:

@@ -688,7 +688,12 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   a Content-Length o all'ultimo pezzo anche se il server non chiude; connessione con tempo massimo di 10 s,
   risposte fino a 24 MB (oltre si tronca); `Referer` come nei browser (strict-origin-when-cross-origin:
   stesso sito l'indirizzo senza #frammento, altro sito solo l'origine, niente da https a http, niente per
-  gli indirizzi scritti a mano) e `document.referrer`; prove con un server locale: `python3 girino/tests/http.py`;
+  gli indirizzi scritti a mano) e `document.referrer`; **cookie** (`cookie.asm`, RFC 6265): Set-Cookie anche nei
+  reindirizzamenti, Expires (tutte le forme di data), Max-Age, Domain (mai un dominio di primo livello o un suffisso
+  come co.uk), Path, Secure (solo da https), HttpOnly (invisibili a JS), SameSite Strict/Lax (senza attributo vale
+  None, come Firefox; il "sito" e' approssimato con le ultime due etichette del nome), prefissi `__Secure-`/`__Host-`,
+  `document.cookie` in lettura e scrittura; fino a 320 cookie in memoria condivisa con i figli del precaricamento,
+  niente salvataggio su disco; prove con un server locale: `python3 girino/tests/http.py`;
   fogli, script e immagini di una pagina si scaricano in parallelo (`prefetch.asm`: fino a 6 processi
   figli, ognuno col suo TLS, risultati su pipe); **HTTPS** con TLS 1.3 e TLS 1.2 scritti in assembly
   (TLS 1.3: X25519; cifrari ChaCha20-Poly1305, AES-128-GCM/SHA-256 e AES-256-GCM/SHA-384; HMAC/HKDF con SHA-256 o SHA-384.
