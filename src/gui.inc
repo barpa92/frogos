@@ -34,6 +34,7 @@ W_TY        equ 180
 W_TW        equ 184
 W_TH        equ 188
 W_TMAX      equ 192         ; dword: 1 se era massimizzata
+W_TSEQ      equ 196         ; dword con segno: ordine nel tiling (la piu' piccola e' la "master")
 W_SIZEOF    equ 200
 
 WF_CONSOLE  equ 1           ; la finestra con la console di testo del kernel
@@ -42,6 +43,7 @@ WF_GRAB     equ 4           ; popup che si chiude con un clic altrove
 WF_MAX      equ 8           ; massimizzata
 WF_CHILD    equ 16          ; popup o sottosuperficie: segue la madre
 WF_TILED    equ 32          ; disposta dal tiling (W_T* = com'era prima)
+WF_MIN      equ 64          ; ridotta a icona: non si vede, sta nel dock
 
 ; --- superficie (wl_surface) ------------------------------------------------
 SU_ID       equ 0           ; dword: id dell'oggetto
@@ -83,7 +85,12 @@ SU_PIX0     equ 240         ; quella in attesa di commit
 SU_PIY0     equ 244
 SU_PIX1     equ 248
 SU_PIY1     equ 252
-SU_SIZEOF   equ 256
+SU_TPARENT  equ 256         ; finestra madre (xdg_toplevel.set_parent): un dialogo
+SU_MINW     equ 264         ; dword: misure minime e massime chieste (0 = nessuna)
+SU_MINH     equ 268
+SU_MAXW     equ 272
+SU_MAXH     equ 276
+SU_SIZEOF   equ 280
 
 SUF_CONFIG  equ 1           ; configure gia' spedito
 SUF_DAMAGE  equ 2           ; c'e' un danno in attesa

@@ -22,7 +22,7 @@ extern kmalloc, kfree, ticks, sock_wake, inode_put, inode_new, file_new, file_pu
 extern shm_convert, gfx_enable, kfocus, kmods, klock, kbd_layout
 extern win_create, win_destroy, win_damage, win_damage_rect, gui_start_move, ptr_reenter
 extern gui_cursor_mode, gui_set_cursor, gui_start_resize, win_maximize, win_restore, pfocus
-extern win_place_children, puts, put_dec, win_list_p
+extern win_place_children, puts, put_dec, win_list_p, win_minimize
 
 NOBJ        equ 4096            ; oggetti per programma (Firefox ne usa piu' di 512)
 OUTSZ       equ 262144          ; eventi in attesa di essere letti (potenza di 2): un
@@ -219,6 +219,7 @@ global wl_connect, wl_disconnect, wl_input, wl_out_pop, wl_poll, wl_take_fd, wl_
 global wl_ptr_enter, wl_ptr_leave, wl_ptr_motion, wl_ptr_button, wl_ptr_axis
 global wl_kbd_enter, wl_kbd_leave, wl_kbd_key, wl_kbd_mods, wl_close, wl_frame_tick
 global wl_configure, wl_popup_done, wl_toggle_max, wl_tile_toggle, wl_retile, tile_on
+global wl_tile_new
 
 ; ============================================================================
 ;  Eventi verso il programma (rbx)
@@ -524,6 +525,10 @@ obj_cleanup:
     cmp dword [rcx + O_TYPE], T_SURFACE
     jne .s4
     mov rax, [rcx + O_DATA]
+    cmp [rax + SU_TPARENT], r14
+    jne .s5
+    mov qword [rax + SU_TPARENT], 0
+.s5:
     cmp [rax + SU_PARENT], r14
     jne .ss
     mov qword [rax + SU_PARENT], 0
@@ -2168,6 +2173,14 @@ h_xdgsurf:
 
 h_toplevel:
     mov rbp, [rdi + O_DATA]
+    cmp r13d, 1
+    je .parent
+    cmp r13d, 7
+    je .maxsize
+    cmp r13d, 8
+    je .minsize
+    cmp r13d, 13
+    je .minimize
     cmp r13d, 2
     je .title
     cmp r13d, 5
@@ -2331,6 +2344,52 @@ h_toplevel:
     and dword [rbp + SU_FLAGS], ~SUF_MAX
 .ret:
     ret
+.parent:                        ; set_parent(toplevel o niente): un dialogo
+    call arg_u32
+    xor ecx, ecx
+    test eax, eax
+    jz .pset
+    mov esi, eax
+    mov edx, T_TOPLEVEL
+    call obj_get
+    mov rcx, [rax + O_DATA]
+    cmp rcx, rbp                ; madre di se stessa: come nessuna
+    jne .pset
+    xor ecx, ecx
+.pset:
+    test rbp, rbp
+    jz .ret
+    mov [rbp + SU_TPARENT], rcx
+    jmp .recheck
+.maxsize:                       ; set_max_size(w, h)
+    call arg_u32
+    mov ecx, eax
+    call arg_u32
+    test rbp, rbp
+    jz .ret
+    mov [rbp + SU_MAXW], ecx
+    mov [rbp + SU_MAXH], eax
+    jmp .recheck
+.minsize:                       ; set_min_size(w, h)
+    call arg_u32
+    mov ecx, eax
+    call arg_u32
+    test rbp, rbp
+    jz .ret
+    mov [rbp + SU_MINW], ecx
+    mov [rbp + SU_MINH], eax
+.recheck:                       ; nel tiling? un dialogo o una misura fissa ne esce
+    mov rdi, [rbp + SU_WIN]
+    test rdi, rdi
+    jz .ret
+    jmp wl_tile_check
+.minimize:                      ; set_minimized: nel dock
+    test rbp, rbp
+    jz .ret
+    mov rdi, [rbp + SU_WIN]
+    test rdi, rdi
+    jz .ret
+    jmp win_minimize
 
 h_decomgr:
     cmp r13d, 1
@@ -2991,6 +3050,8 @@ wl_configure:
 
 ; wl_toggle_max: rdi = finestra -> massimizzata, o di nuovo com'era
 wl_toggle_max:
+    test dword [rdi + W_FLAGS], WF_TILED        ; nel tiling il posto lo decide lui
+    jnz .r
     push rbx
     push rbp
     mov rbx, [rdi + W_CLIENT]
@@ -3016,25 +3077,32 @@ wl_toggle_max:
 .out:
     pop rbp
     pop rbx
-    ret
+.r: ret
 
 ; ---------------------------------------------------------------- tiling (Super+Alt)
 ; Le finestre dei programmi (non figlie, con un xdg_toplevel; la console no)
-; si dispongono come il layout "dwindle" di Hyprland: la prima prende tutto lo
-; schermo, ogni altra divide a meta' lo spazio che resta, lungo il lato piu'
-; lungo. Ricevono la misura e lo stato "massimizzata" (niente ombre ne' angoli
-; tondi). Ripremendo, ognuna torna com'era (W_T*). Nessuna animazione.
+; si dispongono come il layout "dwindle" di Hyprland: la prima (la "master")
+; prende tutto lo schermo, ogni altra divide a meta' lo spazio che resta, lungo
+; il lato piu' lungo. Ricevono la misura e lo stato "massimizzata" (niente ombre
+; ne' angoli tondi). Ripremendo, ognuna torna com'era (W_T*). Nessuna animazione.
+; L'ordine e' W_TSEQ: all'accensione la finestra con la tastiera e' la master,
+; le altre seguono nell'ordine della pila; chi nasce o torna dal dock va in
+; fondo; Super+Invio promuove a master la finestra attiva. Restano fuori (e
+; flottanti) dialoghi (set_parent), finestre a misura fissa (min = max) e le
+; finestre ridotte a icona.
 TILE_GAP equ 4
 
 section .bss
 tile_on:    resb 1
+tile_hi:    resd 1              ; l'ultimo W_TSEQ dato in fondo
+tile_lo:    resd 1              ; l'ultimo dato in cima (Super+Invio)
 section .text
 
 ; tileable: rdi = finestra -> zf = 0 se si dispone
 tileable:
     cmp qword [rdi + W_CLIENT], 0
     je .no
-    test dword [rdi + W_FLAGS], WF_CHILD | WF_CONSOLE
+    test dword [rdi + W_FLAGS], WF_CHILD | WF_CONSOLE | WF_MIN
     jnz .no
     mov rax, [rdi + W_SURF]
     test rax, rax
@@ -3043,13 +3111,29 @@ tileable:
     je .no
     cmp dword [rax + SU_ROLE], SR_TOPLEVEL
     jne .no
-    or eax, 1                   ; zf = 0
-    ret
+    cmp qword [rax + SU_TPARENT], 0     ; un dialogo resta flottante
+    jne .no
+    push rcx
+    mov ecx, [rax + SU_MAXW]    ; misura fissa (min = max): flottante
+    test ecx, ecx
+    jz .free
+    cmp ecx, [rax + SU_MINW]
+    jne .free
+    mov ecx, [rax + SU_MAXH]
+    test ecx, ecx
+    jz .free
+    cmp ecx, [rax + SU_MINH]
+    jne .free
+    pop rcx
 .no:
     xor eax, eax
     ret
+.free:
+    pop rcx
+    or eax, 1                   ; zf = 0
+    ret
 
-; tile_save: rdi = finestra -> W_T* = com'e' adesso, e la si segna
+; tile_save: rdi = finestra -> W_T* = com'e' adesso, e la si segna (in fondo)
 tile_save:
     test dword [rdi + W_FLAGS], WF_TILED
     jnz .r
@@ -3066,6 +3150,9 @@ tile_save:
     setnz al
     mov [rdi + W_TMAX], eax
     or dword [rdi + W_FLAGS], WF_TILED
+    inc dword [tile_hi]
+    mov eax, [tile_hi]
+    mov [rdi + W_TSEQ], eax
 .r: ret
 
 ; wl_tile_toggle: Super+Alt
@@ -3074,7 +3161,16 @@ wl_tile_toggle:
     cmp byte [tile_on], 0
     je wl_untile
     push rbx
-    mov rbx, [win_list_p]
+    mov rdi, [kfocus]           ; la finestra attiva diventa la master
+    test rdi, rdi
+    jz .rest
+    push rdi
+    call tileable
+    pop rdi
+    jz .rest
+    call tile_save
+.rest:
+    mov rbx, [win_list_p]       ; le altre nell'ordine della pila
     mov rbx, [rbx]
 .s: test rbx, rbx
     jz .go
@@ -3089,7 +3185,8 @@ wl_tile_toggle:
     pop rbx
     jmp wl_retile
 
-; wl_tile_new: rdi = finestra appena nata -> nel tiling anche lei
+; wl_tile_new: rdi = finestra appena nata, o tornata dal dock -> nel tiling
+; anche lei, in fondo
 wl_tile_new:
     cmp byte [tile_on], 0
     je .r
@@ -3097,11 +3194,82 @@ wl_tile_new:
     call tileable
     pop rdi
     jz .r
+    test dword [rdi + W_FLAGS], WF_TILED
+    jz .save
+    inc dword [tile_hi]         ; era gia' disposta (prima del dock): in fondo
+    mov eax, [tile_hi]
+    mov [rdi + W_TSEQ], eax
+    jmp wl_retile
+.save:
     call tile_save
     jmp wl_retile
 .r: ret
 
-; wl_retile: le finestre segnate si dispongono (dwindle)
+; wl_tile_check: rdi = finestra che ha cambiato madre o misure: entra o esce
+wl_tile_check:
+    cmp byte [tile_on], 0
+    je .r
+    push rdi
+    call tileable
+    pop rdi
+    jz .out
+    test dword [rdi + W_FLAGS], WF_TILED
+    jz wl_tile_new
+.r: ret
+.out:
+    test dword [rdi + W_FLAGS], WF_TILED
+    jz .r
+    test dword [rdi + W_FLAGS], WF_MIN  ; nel dock: ci pensera' al ritorno
+    jnz .r
+    push r12
+    mov r12, rdi
+    call untile_one             ; torna com'era, flottante
+    pop r12
+    jmp wl_retile
+
+; wl_tile_promote: rdi = finestra (Super+Invio) -> diventa la master
+global wl_tile_promote
+wl_tile_promote:
+    cmp byte [tile_on], 0
+    je .r
+    test rdi, rdi
+    jz .r
+    test dword [rdi + W_FLAGS], WF_TILED
+    jz .r
+    test dword [rdi + W_FLAGS], WF_MIN
+    jnz .r
+    dec dword [tile_lo]
+    mov eax, [tile_lo]
+    mov [rdi + W_TSEQ], eax
+    jmp wl_retile
+.r: ret
+
+; tile_next: esi = W_TSEQ dell'ultima disposta -> rax = la seguente (0 = finite)
+tile_next:
+    xor eax, eax
+    mov rdx, [win_list_p]
+    mov rdx, [rdx]
+.l: test rdx, rdx
+    jz .r
+    mov ecx, [rdx + W_FLAGS]
+    and ecx, WF_TILED | WF_MIN
+    cmp ecx, WF_TILED
+    jne .n
+    mov ecx, [rdx + W_TSEQ]
+    cmp ecx, esi
+    jle .n
+    test rax, rax
+    jz .take
+    cmp ecx, [rax + W_TSEQ]
+    jge .n
+.take:
+    mov rax, rdx
+.n: mov rdx, [rdx + W_NEXT]
+    jmp .l
+.r: ret
+
+; wl_retile: le finestre segnate (e non ridotte) si dispongono (dwindle), in
+; ordine di W_TSEQ
 wl_retile:
     cmp byte [tile_on], 0
     je .ret
@@ -3117,24 +3285,28 @@ wl_retile:
     mov rax, [rax]
 .c: test rax, rax
     jz .counted
-    test dword [rax + W_FLAGS], WF_TILED
-    jz .cn
+    mov edx, [rax + W_FLAGS]
+    and edx, WF_TILED | WF_MIN
+    cmp edx, WF_TILED
+    jne .cn
     inc ecx
 .cn:
     mov rax, [rax + W_NEXT]
     jmp .c
 .counted:
     mov [rsp], ecx              ; finestre ancora da disporre
+    mov dword [rsp + 4], 0x80000000     ; W_TSEQ dell'ultima disposta
     mov r12d, TILE_GAP          ; lo spazio libero: x, y, larghezza, altezza
     mov r13d, TILE_GAP
     mov r14d, SCR_W - 2 * TILE_GAP
     mov r15d, SCR_H - 2 * TILE_GAP
-    mov rbx, [win_list_p]
-    mov rbx, [rbx]
-.w: test rbx, rbx
+.w: mov esi, [rsp + 4]
+    call tile_next
+    test rax, rax
     jz .done
-    test dword [rbx + W_FLAGS], WF_TILED
-    jz .wn
+    mov rbx, rax
+    mov eax, [rbx + W_TSEQ]
+    mov [rsp + 4], eax
     mov edi, r12d               ; l'ultima: tutto lo spazio
     mov esi, r13d
     mov edx, r14d
@@ -3160,8 +3332,6 @@ wl_retile:
 .place:
     mov rbp, rbx
     call tile_place
-.wn:
-    mov rbx, [rbx + W_NEXT]
     jmp .w
 .done:
     add rsp, 8
@@ -3221,8 +3391,6 @@ tile_place:
 
 ; wl_untile: Super+Alt di nuovo: ognuna com'era
 wl_untile:
-    push rbx
-    push rbp
     push r12
     mov r12, [win_list_p]
     mov r12, [r12]
@@ -3230,6 +3398,17 @@ wl_untile:
     jz .out
     test dword [r12 + W_FLAGS], WF_TILED
     jz .n
+    call untile_one
+.n: mov r12, [r12 + W_NEXT]
+    jmp .l
+.out:
+    pop r12
+    ret
+
+; untile_one: r12 = finestra disposta -> torna com'era (W_T*)
+untile_one:
+    push rbx
+    push rbp
     and dword [r12 + W_FLAGS], ~WF_TILED
     mov rdi, r12
     call win_damage
@@ -3254,10 +3433,6 @@ wl_untile:
     xor ecx, ecx
     call top_configure
     WAKE
-.n: mov r12, [r12 + W_NEXT]
-    jmp .l
-.out:
-    pop r12
     pop rbp
     pop rbx
     ret

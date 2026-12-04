@@ -23,7 +23,7 @@ extern vga_base, cur_x, cur_y, con_dirty, kbd_altgr
 extern wl_ptr_enter, wl_ptr_leave, wl_ptr_motion, wl_ptr_button, wl_ptr_axis
 extern wl_kbd_enter, wl_kbd_leave, wl_kbd_key, wl_kbd_mods, wl_close
 extern wl_frame_tick, emit_str, emit_dec, wl_configure, wl_popup_done, wl_toggle_max, shm_kcopy
-extern frogkey_fire, wl_tile_toggle, wl_retile, tile_on
+extern frogkey_fire, wl_tile_toggle, wl_retile, tile_on, wl_tile_new, wl_tile_promote
 
 DMG_MAX     equ 16
 CON_W       equ 640
@@ -33,11 +33,26 @@ COL_BORDER    equ 0x00101810
 COL_TITLE_ON  equ 0x002E7D32        ; verde rana: la finestra che riceve i tasti
 COL_TITLE_OFF equ 0x00505850
 COL_CLOSE     equ 0x00B03A2E
+COL_MINBTN    equ 0x00708070        ; il bottone che riduce a icona
+COL_DOCK      equ 0x00182018        ; il dock delle finestre ridotte
+COL_DOCK_EDGE equ 0x0060A060
+COL_DOCK_ITEM equ 0x00303A30
+COL_DOCK_HOV  equ 0x00507050
+COL_DOCK_TEXT equ 0x00E8F0E8
+
+DOCK_H      equ 56              ; il dock: in basso, al centro, sopra le finestre
+DOCK_Y      equ SCR_H - DOCK_H
+DOCK_PAD    equ 6
+DOCK_IH     equ DOCK_H - 2 * DOCK_PAD   ; una voce: tessera con l'iniziale e titolo
+DOCK_IW     equ 168
+DOCK_TILE   equ 32
+DOCK_AWAY   equ 40              ; piu' su di cosi' (sopra il dock) si nasconde
 
 PART_TITLE   equ 1
 PART_CONTENT equ 2
 PART_CLOSE   equ 3
 PART_RESIZE  equ 4
+PART_MIN     equ 5
 
 section .data
 global gfx_on, kfocus, kmods, klock, mouse_x, mouse_y
@@ -84,6 +99,13 @@ mpkt_len:   db 3                ; 4 se il mouse ha la rotella (IntelliMouse)
 ge0:        db 0
 super_only: db 0                ; Super premuto e nessun altro tasto da allora
 tile_redo:  db 0
+sc_held:    db 0                ; tasto di una scorciatoia (Super+...) ancora premuto
+dock_on:    db 0                ; il dock si vede
+dock_n:     dd 0                ; voci (finestre ridotte)
+dock_x0:    dd 0                ; colonne del dock
+dock_x1:    dd 0
+dock_iw:    dd DOCK_IW          ; larghezza di una voce
+dock_hover: dd -1               ; la voce sotto il puntatore
 
 section .rodata
 %include "cursor.inc"
@@ -103,6 +125,9 @@ t_ptr:      db "puntatore ", 0
 t_win:      db "finestra ", 0
 t_pfocus:   db "puntatore sulla finestra ", 0
 t_tiled:    db "tiling ", 0
+t_mini:     db "ridotta ", 0
+t_dock:     db "dock ", 0
+dock_pal:   dd 0x2E7D32, 0x1565C0, 0xC62828, 0x6A1B9A, 0xEF6C00, 0x00838F, 0x6D4C41, 0xAD1457
 t_inreg:    db "input ", 0
 t_focus:    db " *", 0
 
@@ -121,7 +146,7 @@ section .text
 global font
 global gui_init, gfx_enable, gui_tick, gui_key, gui_emit
 global win_create, win_destroy, win_damage, win_damage_rect, gui_start_move, win_place_children
-global win_list_p
+global win_list_p, win_minimize
 
 ; ============================================================================
 ;  Avvio: font e mouse
@@ -545,6 +570,12 @@ compose_row:
     mov rbx, [rbx + W_NEXT]
     jmp .w
 .cursor:
+    cmp byte [dock_on], 0
+    je .cur0
+    cmp r12d, DOCK_Y
+    jl .cur0
+    call dock_row
+.cur0:
     cmp dword [cur_custom], 1
     je .custom
     ja .blit                    ; nascosto
@@ -678,6 +709,9 @@ glyph_row:
 
 ; draw_win_row: rbx = finestra; la sua parte della riga r12d
 draw_win_row:
+    mov rax, rbx                ; ridotta a icona (lei o la madre): non si vede
+    call win_hidden
+    jnz .ret
     mov r8d, [rbx + W_X]
     mov r9d, [rbx + W_Y]
     mov r10d, [rbx + W_W]
@@ -772,6 +806,16 @@ draw_win_row:
     mov ecx, ebp
     mov edx, 0x00FFFFFF
     call glyph_row
+    lea edi, [r10 - 40]         ; e quello che riduce a icona (nel dock)
+    lea esi, [r10 - 24]
+    mov eax, COL_MINBTN
+    call fill_span
+    mov al, '_'
+    lea edi, [r10 - 36]
+    mov ecx, ebp
+    mov edx, 0x00FFFFFF
+    call glyph_row
+    sub r10d, 20
 .text:
     lea r15, [rbx + W_TITLE]
     lea r9d, [r8 + 8]
@@ -1266,19 +1310,7 @@ win_destroy:
     cmp [kfocus], rbx
     jne .nk
     mov qword [kfocus], 0
-    mov rax, [win_list]         ; la tastiera passa alla finestra principale in cima
-    xor edi, edi
-.top:
-    test rax, rax
-    jz .gottop
-    test dword [rax + W_FLAGS], WF_CHILD
-    jnz .tn
-    mov rdi, rax
-.tn:
-    mov rax, [rax + W_NEXT]
-    jmp .top
-.gottop:
-    call set_focus
+    call focus_top              ; la tastiera passa alla finestra principale in cima
 .nk:
     mov rdi, [rbx + W_INODE]
     test rdi, rdi
@@ -1295,7 +1327,438 @@ win_destroy:
     mov byte [tile_redo], 0
     call wl_retile
 .nt:
+    call dock_refresh           ; se era nel dock, una voce in meno
     pop rbx
+    ret
+
+; focus_top: la tastiera alla finestra principale in cima (non ridotta)
+focus_top:
+    mov rax, [win_list]
+    xor edi, edi
+.l: test rax, rax
+    jz .set
+    test dword [rax + W_FLAGS], WF_CHILD | WF_MIN
+    jnz .n
+    mov rdi, rax
+.n: mov rax, [rax + W_NEXT]
+    jmp .l
+.set:
+    jmp set_focus
+
+; win_hidden: rax = finestra -> zf = 0 se lei o una madre e' ridotta a icona
+win_hidden:
+    test dword [rax + W_FLAGS], WF_MIN
+    jnz .r
+    mov rax, [rax + W_PARENT]
+    test rax, rax
+    jnz win_hidden
+.r: ret
+
+; win_damage_tree: rdi = finestra principale -> lei e le sue figlie da ridisegnare
+win_damage_tree:
+    push rbx
+    push r12
+    mov r12, rdi
+    mov rbx, [win_list]
+.l: test rbx, rbx
+    jz .out
+    mov rdi, rbx
+    call win_root
+    cmp rax, r12
+    jne .n
+    mov rdi, rbx
+    call win_damage
+.n: mov rbx, [rbx + W_NEXT]
+    jmp .l
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; win_minimize: rdi = finestra di un programma -> ridotta a icona: sparisce
+; dallo schermo (con popup e sottosuperfici), esce dal tiling e va nel dock
+win_minimize:
+    push rbx
+    call win_root
+    mov rbx, rax
+    cmp qword [rbx + W_CLIENT], 0       ; la console no
+    je .out
+    test dword [rbx + W_FLAGS], WF_MIN
+    jnz .out
+    mov rdi, [win_list]         ; i suoi menu aperti si chiudono
+.pop:
+    test rdi, rdi
+    jz .popd
+    test dword [rdi + W_FLAGS], WF_GRAB
+    jz .popn
+    push rdi
+    call win_root
+    pop rdi
+    cmp rax, rbx
+    jne .popn
+    and dword [rdi + W_FLAGS], ~WF_GRAB
+    push rdi
+    call wl_popup_done
+    pop rdi
+.popn:
+    mov rdi, [rdi + W_NEXT]
+    jmp .pop
+.popd:
+    mov rdi, rbx
+    call win_damage_tree
+    or dword [rbx + W_FLAGS], WF_MIN
+    cmp dword [grab], 2         ; la si stava trascinando o ridimensionando
+    jb .ng
+    mov rdi, [drag_win]
+    call win_root
+    cmp rax, rbx
+    jne .ng
+    mov qword [drag_win], 0
+    mov dword [grab], 0
+.ng:
+    cmp dword [grab], 1         ; un tasto premuto su di lei: non lo si rilascera'
+    jne .nk
+    mov rdi, [pfocus]
+    test rdi, rdi
+    jz .nk
+    call win_root
+    cmp rax, rbx
+    jne .nk
+    mov dword [grab], 0
+.nk:
+    cmp [kfocus], rbx
+    jne .nf
+    call focus_top
+.nf:
+    test dword [rbx + W_FLAGS], WF_TILED ; le altre si prendono il suo posto
+    jz .nt
+    call wl_retile
+.nt:
+    call dock_refresh
+    xor esi, esi
+    call ptr_refocus
+.out:
+    pop rbx
+    ret
+
+; win_unminimize: rdi = finestra ridotta -> di nuovo sullo schermo, in cima e
+; con la tastiera; col tiling acceso rientra nella disposizione (in fondo)
+win_unminimize:
+    push rbx
+    mov rbx, rdi
+    test dword [rbx + W_FLAGS], WF_MIN
+    jz .out
+    and dword [rbx + W_FLAGS], ~WF_MIN
+    mov rdi, rbx
+    call win_raise
+    mov rdi, rbx
+    call set_focus
+    mov rdi, rbx
+    call win_damage_tree
+    mov rdi, rbx
+    call wl_tile_new
+    call dock_refresh
+    xor esi, esi
+    call ptr_refocus
+.out:
+    pop rbx
+    ret
+
+; ============================================================================
+;  Dock delle finestre ridotte a icona: compare quando il puntatore tocca il
+;  bordo basso dello schermo (se ce n'e' almeno una), si nasconde quando il
+;  puntatore si allontana. Una voce per finestra (nell'ordine della pila):
+;  tessera colorata con l'iniziale e titolo. Clic: torna com'era.
+; ============================================================================
+; dock_layout: conta le ridotte e calcola le colonne del dock
+dock_layout:
+    xor ecx, ecx
+    mov rax, [win_list]
+.c: test rax, rax
+    jz .n
+    test dword [rax + W_FLAGS], WF_MIN
+    jz .cn
+    inc ecx
+.cn:
+    mov rax, [rax + W_NEXT]
+    jmp .c
+.n: mov [dock_n], ecx
+    test ecx, ecx
+    jz .r
+    mov eax, DOCK_IW + DOCK_PAD ; tutte, se ci stanno; se no si stringono
+    imul eax, ecx
+    add eax, DOCK_PAD
+    mov edx, DOCK_IW
+    cmp eax, SCR_W - 16
+    jle .fit
+    mov eax, SCR_W - 16 - DOCK_PAD
+    xor edx, edx
+    div ecx
+    lea edx, [rax - DOCK_PAD]
+.fit:
+    mov [dock_iw], edx
+    lea eax, [rdx + DOCK_PAD]
+    imul eax, ecx
+    add eax, DOCK_PAD           ; larghezza del dock
+    mov edx, SCR_W
+    sub edx, eax
+    shr edx, 1
+    mov [dock_x0], edx
+    add edx, eax
+    mov [dock_x1], edx
+.r: ret
+
+dock_damage:
+    xor edi, edi
+    mov esi, DOCK_Y
+    mov edx, SCR_W
+    mov ecx, SCR_H
+    jmp damage_add
+
+; dock_refresh: le finestre ridotte sono cambiate: il dock si ridisegna (e se
+; non ne resta nessuna sparisce)
+dock_refresh:
+    cmp byte [dock_on], 0
+    je .r
+    call dock_damage
+    call dock_layout
+    mov dword [dock_hover], -1
+    cmp dword [dock_n], 0
+    jne .r
+    mov byte [dock_on], 0
+.r: ret
+
+; dock_motion: il puntatore si e' mosso (nessun tasto premuto)
+dock_motion:
+    cmp byte [dock_on], 0
+    jne .on
+    cmp dword [mouse_y], SCR_H - 2      ; tocca il bordo basso
+    jl .r
+    call dock_layout
+    cmp dword [dock_n], 0
+    je .r
+    mov byte [dock_on], 1
+    mov dword [dock_hover], -1
+    call dock_damage
+    jmp .hov
+.on:
+    cmp dword [mouse_y], DOCK_Y - DOCK_AWAY
+    jge .hov
+    mov byte [dock_on], 0       ; lontano: via
+    jmp dock_damage
+.hov:
+    call dock_item_at
+    cmp eax, [dock_hover]
+    je .r
+    mov [dock_hover], eax
+    jmp dock_damage
+.r: ret
+
+; dock_item_at: -> eax = voce sotto il puntatore (-1 = nessuna)
+dock_item_at:
+    mov eax, -1
+    cmp byte [dock_on], 0
+    je .r
+    mov ecx, [mouse_y]
+    cmp ecx, DOCK_Y + DOCK_PAD
+    jl .r
+    cmp ecx, SCR_H - DOCK_PAD
+    jge .r
+    mov eax, [mouse_x]
+    sub eax, [dock_x0]
+    sub eax, DOCK_PAD
+    js .none
+    mov ecx, [dock_iw]
+    add ecx, DOCK_PAD
+    xor edx, edx
+    div ecx
+    cmp edx, [dock_iw]
+    jae .none
+    cmp eax, [dock_n]
+    jb .r
+.none:
+    mov eax, -1
+.r: ret
+
+; dock_click: edi = tasto (0 = sinistro) -> eax = 1 se il clic e' sul dock
+dock_click:
+    xor eax, eax
+    cmp byte [dock_on], 0
+    je .r
+    mov ecx, [mouse_y]
+    cmp ecx, DOCK_Y
+    jl .r
+    mov ecx, [mouse_x]
+    cmp ecx, [dock_x0]
+    jl .r
+    cmp ecx, [dock_x1]
+    jge .r
+    test edi, edi
+    jnz .yes
+    call dock_item_at
+    test eax, eax
+    js .yes
+    mov rdi, [win_list]         ; la voce eax: la eax-esima ridotta
+.f: test rdi, rdi
+    jz .yes
+    test dword [rdi + W_FLAGS], WF_MIN
+    jz .fn
+    dec eax
+    js .hit
+.fn:
+    mov rdi, [rdi + W_NEXT]
+    jmp .f
+.hit:
+    call win_unminimize
+.yes:
+    mov eax, 1
+.r: ret
+
+; dock_row: la riga r12d del dock (colonne r13d..r14d)
+dock_row:
+    push rbx
+    push rbp
+    push r15
+    mov ebp, r12d
+    sub ebp, DOCK_Y             ; riga dentro il dock
+    mov edi, [dock_x0]
+    mov esi, [dock_x1]
+    mov eax, COL_DOCK
+    cmp ebp, 2                  ; il bordo in alto
+    jae .bg
+    mov eax, COL_DOCK_EDGE
+.bg:
+    call fill_span
+    sub ebp, DOCK_PAD
+    cmp ebp, DOCK_IH
+    jae .out                    ; (anche sopra: senza segno)
+    xor r15d, r15d
+    mov rbx, [win_list]
+.it:
+    test rbx, rbx
+    jz .out
+    test dword [rbx + W_FLAGS], WF_MIN
+    jz .nx
+    cmp r15d, [dock_n]
+    jae .out
+    call dock_item_row
+    inc r15d
+.nx:
+    mov rbx, [rbx + W_NEXT]
+    jmp .it
+.out:
+    pop r15
+    pop rbp
+    pop rbx
+    ret
+
+; dock_item_row: rbx = finestra, r15d = voce, ebp = riga dentro la voce
+dock_item_row:
+    mov eax, [dock_iw]
+    add eax, DOCK_PAD
+    imul eax, r15d
+    add eax, [dock_x0]
+    add eax, DOCK_PAD
+    mov r8d, eax                ; colonne della voce: r8d..r9d
+    add eax, [dock_iw]
+    mov r9d, eax
+    mov edi, r8d
+    mov esi, r9d
+    mov eax, COL_DOCK_ITEM
+    cmp r15d, [dock_hover]
+    jne .bg
+    mov eax, COL_DOCK_HOV
+.bg:
+    call fill_span
+    mov eax, ebp                ; la tessera, con l'iniziale grande il doppio
+    sub eax, (DOCK_IH - DOCK_TILE) / 2
+    cmp eax, DOCK_TILE
+    jae .text
+    mov r10d, eax
+    lea edi, [r8 + DOCK_PAD]
+    lea esi, [r8 + DOCK_PAD + DOCK_TILE]
+    cmp esi, r9d
+    jle .t1
+    mov esi, r9d
+.t1:
+    xor eax, eax                ; il colore: dalla somma delle lettere del titolo
+    lea rcx, [rbx + W_TITLE]
+.sum:
+    movzx edx, byte [rcx]
+    test edx, edx
+    jz .col
+    add eax, edx
+    inc rcx
+    jmp .sum
+.col:
+    and eax, 7
+    mov eax, [dock_pal + rax*4]
+    call fill_span
+    movzx eax, byte [rbx + W_TITLE]
+    cmp al, 'a'
+    jb .up
+    cmp al, 'z'
+    ja .up
+    sub al, 32
+.up:
+    test al, al
+    jnz .g
+    mov al, '?'
+.g:
+    mov ecx, r10d
+    shr ecx, 1
+    lea edi, [r8 + DOCK_PAD + (DOCK_TILE - 16) / 2]
+    mov edx, 0x00FFFFFF
+    call glyph_row2
+.text:
+    mov eax, ebp                ; il titolo, finche' ci sta
+    sub eax, (DOCK_IH - 16) / 2
+    cmp eax, 16
+    jae .ret
+    mov r10d, eax
+    lea r11, [rbx + W_TITLE]
+    add r8d, 2 * DOCK_PAD + DOCK_TILE
+.ch:
+    mov al, [r11]
+    test al, al
+    jz .ret
+    lea ecx, [r8 + 8 + 4]
+    cmp ecx, r9d
+    jg .ret
+    mov edi, r8d
+    mov ecx, r10d
+    mov edx, COL_DOCK_TEXT
+    call glyph_row
+    inc r11
+    add r8d, 8
+    jmp .ch
+.ret:
+    ret
+
+; glyph_row2: come glyph_row, ma largo il doppio (la riga ecx la sceglie chi chiama)
+glyph_row2:
+    movzx eax, al
+    shl eax, 4
+    add eax, ecx
+    movzx eax, byte [font + rax]
+    mov ecx, 16
+.l:
+    test al, 0x80
+    jz .n
+    cmp edi, r13d
+    jl .n
+    cmp edi, r14d
+    jge .n
+    mov esi, edi
+    mov [linebuf + rsi*4], edx
+.n:
+    test ecx, 1                 ; ogni punto del font due volte
+    jz .k
+    shl al, 1
+.k:
+    inc edi
+    dec ecx
+    jnz .l
     ret
 
 ; set_focus: rdi = finestra che riceve la tastiera (0 = nessuna)
@@ -1335,9 +1798,22 @@ win_at:
     mov rcx, [win_list]
     mov r8d, [mouse_x]
     mov r9d, [mouse_y]
+    cmp byte [dock_on], 0       ; sul dock: nessuna finestra
+    je .l
+    cmp r9d, DOCK_Y
+    jl .l
+    cmp r8d, [dock_x0]
+    jl .l
+    cmp r8d, [dock_x1]
+    jl .ret
 .l:
     test rcx, rcx
     jz .ret
+    push rax                    ; ridotta a icona: come se non ci fosse
+    mov rax, rcx
+    call win_hidden
+    pop rax
+    jnz .n
     mov r10d, [rcx + W_X]
     mov r11d, [rcx + W_Y]
     mov edi, [rcx + W_W]
@@ -1400,8 +1876,17 @@ win_at:
     jnz .n
     sub edi, 20
     cmp r8d, edi
-    jl .n
+    jl .tb2
     mov edx, PART_CLOSE
+    jmp .n
+.tb2:
+    sub edi, 20                 ; il bottone che riduce: 16 punti, 4 prima
+    cmp r8d, edi
+    jl .n
+    add edi, 16
+    cmp r8d, edi
+    jge .n
+    mov edx, PART_MIN
     jmp .n
 .bare:
     cmp r8d, r10d
@@ -1514,7 +1999,7 @@ gui_start_move:
     pop rdi
     mov qword [pfocus], 0
 start_drag:
-    test dword [rdi + W_FLAGS], WF_CHILD | WF_MAX
+    test dword [rdi + W_FLAGS], WF_CHILD | WF_MAX | WF_TILED  ; nel tiling: ferma
     jnz .ret
     mov [drag_win], rdi
     mov eax, [mouse_x]
@@ -1673,6 +2158,7 @@ mouse_event:
     call wl_ptr_motion
     jmp .buttons
 .hover:
+    call dock_motion
     mov esi, 1
     call ptr_refocus
 .buttons:
@@ -1732,6 +2218,10 @@ mouse_event:
 .p0:
     cmp dword [grab], 0
     jne .bn
+    mov edi, r12d               ; sul dock: lo gestisce lui
+    call dock_click
+    test eax, eax
+    jnz .bn
     call popup_dismiss          ; un clic fuori dai menu aperti li chiude
     call win_at
     test rax, rax
@@ -1764,9 +2254,15 @@ mouse_event:
     test r12d, r12d
     jnz .bn
     cmp edx, PART_CLOSE
-    jne .p2
+    jne .pm
     mov rdi, rbx
     call wl_close
+    jmp .bn
+.pm:
+    cmp edx, PART_MIN
+    jne .p2
+    mov rdi, rbx
+    call win_minimize
     jmp .bn
 .p2:
     push rdx
@@ -1950,7 +2446,7 @@ popup_dismiss:
 
 ; start_resize: rdi = finestra, esi = lati (2 = basso, 8 = destro)
 start_resize:
-    test dword [rdi + W_FLAGS], WF_CONSOLE | WF_CHILD | WF_MAX
+    test dword [rdi + W_FLAGS], WF_CONSOLE | WF_CHILD | WF_MAX | WF_TILED
     jnz .ret
     and esi, 10
     jz .ret
@@ -2200,9 +2696,40 @@ gui_key:
     mov [kmods], ebx
     jmp .send
 .caps:
+    cmp [sc_held], cl           ; il tasto di una scorciatoia: ripetizione e
+    jne .sc0                    ; rilascio restano al compositore
+    test edx, edx
+    jnz .eat
+    mov byte [sc_held], 0
+    jmp .eat
+.sc0:
     test edx, edx               ; un altro tasto premuto: Super non e' piu' da solo
     jz .c0
     mov byte [super_only], 0
+    test dword [kheld], 64      ; Super+Invio: la finestra attiva diventa la master
+    jz .c0                      ; del tiling; Super+H: riduce a icona
+    cmp byte [gfx_on], 0
+    je .c0
+    cmp ecx, 28
+    je .promote
+    cmp ecx, 96
+    je .promote
+    cmp ecx, 35
+    jne .c0
+    mov [sc_held], cl
+    mov rdi, [kfocus]
+    test rdi, rdi
+    jz .eat
+    call win_minimize
+    jmp .eat
+.promote:
+    mov [sc_held], cl
+    mov rdi, [kfocus]
+    call wl_tile_promote
+.eat:
+    mov eax, 1
+    pop rbx
+    ret
 .c0:
     cmp ecx, 58
     jne .send
@@ -2288,9 +2815,9 @@ gui_emit:
     mov edx, 24
 .w:
     test rbx, rbx
-    jz .out
+    jz .dock
     dec edx
-    js .out
+    js .dock
     push rdx
     mov rsi, t_win
     call emit_str
@@ -2328,6 +2855,15 @@ gui_emit:
     mov al, 10
     stosb
 .nt:
+    test dword [rbx + W_FLAGS], WF_MIN ; "ridotta N": nel dock
+    jz .nm
+    mov rsi, t_mini
+    call emit_str
+    mov eax, [rbx + W_ID]
+    call emit_dec
+    mov al, 10
+    stosb
+.nm:
     cmp rbx, [pfocus]           ; righe a parte (il titolo arriva a fine riga):
     jne .np                     ; "puntatore sulla finestra N"...
     mov rsi, t_pfocus
@@ -2363,6 +2899,15 @@ gui_emit:
     pop rdx
     mov rbx, [rbx + W_NEXT]
     jmp .w
+.dock:
+    cmp byte [dock_on], 0       ; "dock N": si vede, con N voci
+    je .out
+    mov rsi, t_dock
+    call emit_str
+    mov eax, [dock_n]
+    call emit_dec
+    mov al, 10
+    stosb
 .out:
     pop rbx
     ret
