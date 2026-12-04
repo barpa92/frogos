@@ -261,8 +261,11 @@ presi dal PC con le loro librerie e **non ricompilati**:
   dimensioni della finestra, terminale di controllo.
 - **audio** (`src/audio.asm`): scheda AC97 (in QEMU `-device AC97`) e `/dev/dsp` con l'interfaccia OSS
   (frequenza 8000-48000 Hz, 8 o 16 bit, mono o stereo, GETOSPACE/GETODELAY/SYNC); 32 buffer da 4 KB in DMA,
-  senza interrupt. Prova: `tono [Hz] [secondi] [u8]`; con `AUDIO=wav ./frog-agente.sh` QEMU registra in
-  `run/audio.wav`, con `AUDIO=pipewire` si sente.
+  senza interrupt. Prova: `tono [Hz] [secondi] [u8]`. Gli script di avvio (`tools/avvio/`, copiati accanto a
+  `frog.bin` nella cartella per l'utente) e `make run*` collegano la scheda agli altoparlanti del PC: `AUDIO`
+  vale `auto` (pipewire, poi pa, alsa, sdl: `tools/audiodev.sh`; dsound in `avvia-frog.bat`), `none` (muta) o
+  `wav` (registra: `run/audio.wav`; `python3 tools/wavinfo.py run/audio.wav` ne misura durata, buchi e
+  frequenze). Senza `-device AC97` FrogOS non ha scheda e non suona nulla.
 - **socket Unix tra processi** (`src/unix.asm`): `SOCK_STREAM` e
   `SOCK_DGRAM`, `socketpair`, nomi sul filesystem e astratti, file che
   viaggiano con `SCM_RIGHTS`, `SO_PEERCRED`.

@@ -19,8 +19,14 @@ APPEND  ?=
 # gateway 10.0.2.2, DNS 10.0.2.3, uscita verso Internet attraverso il PC).
 # La porta 8080 del PC arriva alla 80 di Frog. NET= per farne a meno.
 NET     ?= -netdev user,id=n0,hostfwd=tcp::8080-:80 -device virtio-net-pci,netdev=n0
+# Audio: scheda AC97 sugli altoparlanti del PC (AUDIO=pipewire/pa/alsa/sdl, scelto da
+# tools/audiodev.sh); AUDIO=none per una scheda muta, AUDIO=wav per registrare in build/audio.wav.
+AUDIO   ?= $(shell sh tools/audiodev.sh $(QEMU))
+SND      = $(if $(filter wav,$(AUDIO)),-audiodev wav$(comma)id=snd0$(comma)path=build/audio.wav,-audiodev $(AUDIO)$(comma)id=snd0) \
+           -device AC97,audiodev=snd0
+comma   := ,
 QFLAGS   = -kernel build/frog.bin -initrd $(INITRD) -m $(MEM) $(if $(APPEND),-append "$(APPEND)") \
-           -drive file=$(DISK),if=virtio,format=raw $(NET)
+           -drive file=$(DISK),if=virtio,format=raw $(NET) $(SND)
 
 DISK     = build/disk.img
 ROOTDISK = build/root.img
@@ -30,7 +36,7 @@ all: build/frog.bin $(INITRD) $(DISK) $(ROOTDISK)
 QFLAGS_DISK = -kernel build/frog.bin -initrd $(INITRD) -m $(MEM) \
            -append "root=/dev/vda $(APPEND)" \
            -drive file=$(ROOTDISK),if=virtio,format=raw \
-           -drive file=$(DISK),if=virtio,format=raw $(NET)
+           -drive file=$(DISK),if=virtio,format=raw $(NET) $(SND)
 
 # Disco di sistema: si crea una volta sola (poi le modifiche restano li');
 # "make rootdisk" lo ricrea da capo.
@@ -118,7 +124,7 @@ ALPINE      = build/alpine.img
 HOSTPROGS  ?= bash perl ls
 QFLAGS_ALPINE = -kernel build/frog.bin -initrd $(INITRD) -m $(MEM) \
            -append "root=/dev/vda $(APPEND)" \
-           -drive file=$(ALPINE),if=virtio,format=raw $(NET)
+           -drive file=$(ALPINE),if=virtio,format=raw $(NET) $(SND)
 
 # i thread POSIX, compilati in modo normale (dinamico, glibc)
 build/dyn/threads-dyn: user/threads.c
@@ -176,7 +182,7 @@ desktop: $(DESKTOP)
 run-desktop: build/frog.bin $(INITRD) $(DESKTOP)
 	$(QEMU) -kernel build/frog.bin -initrd $(INITRD) -m 1G \
 	    -append "root=/dev/vda kbd=$(KBD) $(APPEND)" \
-	    -drive file=$(DESKTOP),if=virtio,format=raw $(NET)
+	    -drive file=$(DESKTOP),if=virtio,format=raw $(NET) $(SND)
 
 test: all
 	python3 tools/test.py
