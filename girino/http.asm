@@ -3,7 +3,7 @@
 ;  Nessuna libreria: socket, poll, read e write di Linux. Il nome si risolve
 ;  chiedendo al server di /etc/resolv.conf; la pagina si scarica con
 ;  "Connection: close", si decodificano le risposte "chunked" e si seguono
-;  i reindirizzamenti (fino a 6). HTTPS non c'e' ancora: lo dice la pagina.
+;  i reindirizzamenti (fino a 6). HTTPS con tls.asm (TLS 1.3 e 1.2).
 ; =============================================================================
 bits 64
 %include "g.inc"
@@ -46,8 +46,8 @@ port:       resd 1
 section .rodata
 m_tls:      db "Connessione sicura (TLS) non riuscita (errore -", 0
 m_tlsal:    db ", allarme ", 0
-m_tls12:    db "Il server accetta solo TLS 1.2, che Girino non supporta ancora (allarme 70).", 0
-m_tls40:    db "Il server ha rifiutato la connessione sicura (allarme 40): probabilmente accetta solo TLS 1.2, che Girino non supporta ancora.", 0
+m_tls12:    db "Il server accetta solo versioni vecchie e insicure di TLS (1.0/1.1), che Girino non supporta (allarme 70).", 0
+m_tls40:    db "Il server ha rifiutato la connessione sicura (allarme 40): nessun cifrario in comune (Girino offre solo ECDHE con AES-GCM o ChaCha20).", 0
 m_cert:     db "Il certificato del server non e' valido o non e' fidato: connessione rifiutata.", 0
 m_name:     db "Il certificato non appartiene a questo sito: connessione rifiutata.", 0
 m_nocert:   db "Nessuna autorita' di certificazione installata: impossibile verificare il sito.", 0
@@ -1531,10 +1531,10 @@ tls_errmsg:
     lea rax, [m_tls12]
     cmp ebx, -5
     jne .gen
-    cmp dword [tls_alert], 70   ; protocol_version: niente TLS 1.3
+    cmp dword [tls_alert], 70   ; protocol_version: ne 1.3 ne 1.2
     je .set
     lea rax, [m_tls40]
-    cmp dword [tls_alert], 40   ; handshake_failure: di solito lo stesso (html.spec.whatwg.org)
+    cmp dword [tls_alert], 40   ; handshake_failure: nessun cifrario o gruppo in comune
     je .set
 .gen:
     lea rdi, [tls_msgbuf]

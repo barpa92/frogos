@@ -160,5 +160,57 @@ else:
                 sv.kill()
     finally:
         srv.kill()
+
+print("--- TLS 1.2 contro openssl s_server -tls1_2 ---")
+if subprocess.run(["which", "openssl"], capture_output=True).returncode == 0:
+    from cryptography.hazmat.primitives.asymmetric import rsa as crsa
+    rk = crsa.generate_private_key(65537, 2048)
+    rc = mk("localhost", rk, cak, "Girino Test CA", False, [cx.DNSName("localhost")])
+    open(f"{T}/rc.pem", "wb").write(rc.public_bytes(P))
+    open(f"{T}/rk.pem", "wb").write(rk.private_bytes(P, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    def srv12(cert, key, extra):
+        s2 = socket.socket(); s2.bind(("127.0.0.1", 0)); p2 = s2.getsockname()[1]; s2.close()
+        sv = subprocess.Popen(["openssl", "s_server", "-accept", str(p2), "-cert", f"{T}/{cert}", "-key", f"{T}/{key}",
+                               "-tls1_2", "-WWW", "-quiet"] + extra, cwd=www, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(0.6)
+        return sv, p2
+    def get12(p2, path="/index.html", host="localhost", ca="ca.pem"):
+        return subprocess.run([f"{T}/tlstest", str(p2), path, host, f"{T}/{ca}"], capture_output=True)
+    def body(o):
+        return o.stdout.split(b"\r\n\r\n", 1)[-1] if b"\r\n\r\n" in o.stdout else o.stdout.split(b"\n\n", 1)[-1]
+    casi = [  # certificato, chiave, cifrario, gruppo, firme, altro
+        ("c.pem", "k.pem", "ECDHE-ECDSA-AES128-GCM-SHA256", "X25519", "ECDSA+SHA256", []),
+        ("c.pem", "k.pem", "ECDHE-ECDSA-AES256-GCM-SHA384", "P-256", "ECDSA+SHA384", []),
+        ("c.pem", "k.pem", "ECDHE-ECDSA-CHACHA20-POLY1305", "X25519", "ECDSA+SHA512", []),
+        ("c.pem", "k.pem", "ECDHE-ECDSA-AES128-GCM-SHA256", "P-256", "ECDSA+SHA256", ["-no_ems"]),
+        ("rc.pem", "rk.pem", "ECDHE-RSA-AES128-GCM-SHA256", "X25519", "RSA+SHA256", []),
+        ("rc.pem", "rk.pem", "ECDHE-RSA-AES256-GCM-SHA384", "P-256", "RSA+SHA384", []),
+        ("rc.pem", "rk.pem", "ECDHE-RSA-CHACHA20-POLY1305", "X25519", "RSA+SHA512", []),
+        ("rc.pem", "rk.pem", "ECDHE-RSA-AES128-GCM-SHA256", "X25519", "rsa_pss_rsae_sha256", []),
+        ("rc.pem", "rk.pem", "ECDHE-RSA-AES256-GCM-SHA384", "X25519", "rsa_pss_rsae_sha384", ["-no_ems"]),
+        ("rc.pem", "rk.pem", "ECDHE-RSA-AES128-GCM-SHA256", "X25519", "RSA+SHA256", ["-verify", "1"]),
+    ]
+    for cert, key, ciph, grp, sa, extra in casi:
+        sv, p2 = srv12(cert, key, ["-cipher", ciph, "-groups", grp, "-sigalgs", sa] + extra)
+        try:
+            o = get12(p2)
+            ok = o.returncode == 0 and b"ciao dal server TLS" in o.stdout
+            ok = ok and body(get12(p2, "/grande.bin")) == big          # 300 KB in molti record
+            check(f"{ciph} {grp} {sa} {' '.join(extra)}".rstrip(), ok)
+        finally:
+            sv.kill()
+    sv, p2 = srv12("c.pem", "k.pem", [])
+    try:
+        check("TLS 1.2: nome sbagliato rifiutato (-9)", get12(p2, host="evil.test").returncode == 109)
+        check("TLS 1.2: CA sconosciuta rifiutata (-8)", get12(p2, ca="other.pem").returncode == 108)
+    finally:
+        sv.kill()
+    # cifrari che non offriamo (CBC, RSA senza ECDHE): il server deve rifiutare, non noi bloccarci
+    sv, p2 = srv12("rc.pem", "rk.pem", ["-cipher", "AES128-SHA256"])
+    try:
+        o = get12(p2)
+        check("TLS 1.2: nessun cifrario in comune -> allarme (-5), niente blocchi", o.returncode == 105)
+    finally:
+        sv.kill()
 print(f"\nRISULTATO: {sum(res)}/{len(res)} test passati")
 sys.exit(0 if all(res) else 1)

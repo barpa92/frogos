@@ -690,11 +690,15 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   stesso sito l'indirizzo senza #frammento, altro sito solo l'origine, niente da https a http, niente per
   gli indirizzi scritti a mano) e `document.referrer`; prove con un server locale: `python3 girino/tests/http.py`;
   fogli, script e immagini di una pagina si scaricano in parallelo (`prefetch.asm`: fino a 6 processi
-  figli, ognuno col suo TLS, risultati su pipe); **HTTPS** con TLS 1.3 scritto in assembly
-  (X25519; cifrari ChaCha20-Poly1305, AES-128-GCM/SHA-256 e AES-256-GCM/SHA-384; HMAC/HKDF con SHA-256 o SHA-384: `sha256.asm`, `sha512.asm`, `x25519.asm`, `chacha.asm`, `gcm.asm`, `tls.asm`).
+  figli, ognuno col suo TLS, risultati su pipe); **HTTPS** con TLS 1.3 e TLS 1.2 scritti in assembly
+  (TLS 1.3: X25519; cifrari ChaCha20-Poly1305, AES-128-GCM/SHA-256 e AES-256-GCM/SHA-384; HMAC/HKDF con SHA-256 o SHA-384.
+  TLS 1.2, per i server che non hanno il 1.3: solo ECDHE (X25519 o P-256) con AES-128/256-GCM o ChaCha20-Poly1305,
+  firma del ServerKeyExchange RSA PKCS#1, RSA-PSS o ECDSA, PRF con SHA-256/384, extended master secret,
+  renegotiation_info (la rinegoziazione non si accetta mai), sentinella anti-declassamento del 1.3, richiesta
+  di certificato del client con elenco vuoto: `sha256.asm`, `sha512.asm`, `x25519.asm`, `pk.asm` (`p256_ecdh`), `chacha.asm`, `gcm.asm`, `tls.asm`).
   Le primitive sono confrontate con hashlib/cryptography e il TLS con `openssl s_server`
   (`make test-crypto`). `girino --get URL` scarica una pagina e ne scrive il contenuto; se il TLS fallisce, il messaggio
-  riporta il codice d'errore e l'eventuale allarme del server (70 = il server vuole TLS 1.2).
+  riporta il codice d'errore e l'eventuale allarme del server (70 = il server vuole TLS 1.0/1.1, 40 = nessun cifrario in comune).
   **Verifica dei certificati** (`x509.asm`, `pk.asm`, `bn.asm`, `sha512.asm`): catena fino a una radice del
   deposito `/etc/ssl/certs/ca-certificates.crt` (PEM, le 117 radici di Mozilla, dal pacchetto `certifi`, incluse nel rootfs), firme RSA PKCS#1 v1.5 e
   RSA-PSS, ECDSA P-256/P-384 (SHA-256/384/512), date di validita', `basicConstraints` CA e `pathLen`,
@@ -702,7 +706,8 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   del `CertificateVerify`. Variabili d'ambiente: `GIRINO_CA=file.pem` (altro deposito di radici),
   `GIRINO_INSECURE=1` (salta la verifica, come `curl -k`). Prove: `python3 girino/tests/pk.py` (matematica e
   catene contro `cryptography`) e `make test-crypto` (handshake veri contro `openssl s_server`: CA giusta/sbagliata,
-  nome DNS/IP, deposito mancante).
+  nome DNS/IP, deposito mancante; nel 1.2 tutti i cifrari offerti, X25519 e P-256, firme PKCS#1/PSS/ECDSA,
+  con e senza extended master secret, richiesta di certificato del client).
 
 - **Memoria**: heap a classi di dimensione con **garbage collector conservativo mark-sweep**
   (`girino/gc.asm`): radici = pile (anche dei generatori), registri, dati e arene; puntatori grezzi
@@ -710,7 +715,7 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   indice a hash. Una pagina che produce centinaia di MB di spazzatura resta sotto ~30 MB.
 - **JSON** nativo (`JSON.parse`, citazione di `stringify`), template taggati, `String.raw`.
 
-Limiti: certificati senza revoca (CRL/OCSP), senza Certificate Transparency e senza name constraints; solo nomi SAN (non il CN); certificati firmati con RSA-PSS o Ed25519 non supportati; se l'orologio e' prima del 2023 le date non si controllano; cifrari TLS: ChaCha20-Poly1305, AES-128-GCM, AES-256-GCM (AES-NI e PCLMULQDQ se la CPU li ha, altrimenti software), niente BigInt/Proxy/eval, `s += x` ripetuto su stringhe lunghe resta quadratico, regex con backtracking esponenziale fermate dopo un milione di passi (RangeError), array densi fino a 16 milioni di elementi (oltre: RangeError), regex (con i letterali /../flags), classi, getter/setter, etichette, Symbol, iteratori, generatori, Map/Set, Promise e async/await ci sono; fetch e XMLHttpRequest bloccano la pagina finche arriva la risposta.
+Limiti: certificati senza revoca (CRL/OCSP), senza Certificate Transparency e senza name constraints; solo nomi SAN (non il CN); certificati firmati con RSA-PSS o Ed25519 non supportati; se l'orologio e' prima del 2023 le date non si controllano; cifrari TLS: ChaCha20-Poly1305, AES-128-GCM, AES-256-GCM (AES-NI e PCLMULQDQ se la CPU li ha, altrimenti software), niente TLS 1.0/1.1, CBC o scambio RSA statico, niente BigInt/Proxy/eval, `s += x` ripetuto su stringhe lunghe resta quadratico, regex con backtracking esponenziale fermate dopo un milione di passi (RangeError), array densi fino a 16 milioni di elementi (oltre: RangeError), regex (con i letterali /../flags), classi, getter/setter, etichette, Symbol, iteratori, generatori, Map/Set, Promise e async/await ci sono; fetch e XMLHttpRequest bloccano la pagina finche arriva la risposta.
 **Moduli ES**: `<script type=module>` (inline o `src`), `import`/`export` (default, nominati, `* as`, `export … from`, `export *`), `import()` dinamico, `import.meta.url`, top-level `await`; `new Function(...)`. Il sorgente e' riscritto in una funzione: gli export sono accessori (binding vivi) ma gli import nominati sono copiati al momento dell'import, e in `export const a = 1, b = 2` si esporta solo il primo nome.
 Mancano ancora: Proxy con trap, BigInt, `eval`, niente eventi da tastiera nelle pagine.
 Le stringhe sono UTF-8 in memoria ma per JavaScript contano unita' UTF-16 (`length`, `charCodeAt`, `slice`, `indexOf`, `s[i]`, `codePointAt`, regex), con surrogati isolati in forma WTF-8; `toUpperCase`/`toLowerCase` coprono Latin-1, Latino esteso-A, greco e cirillico; ci sono `encodeURIComponent`/`decodeURIComponent` e simili. Limite: `indexOf` con un ago che comincia o finisce a meta' di una coppia surrogata non trova nulla.

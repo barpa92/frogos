@@ -3,7 +3,7 @@
 ;   h: 1 byte (0 = SHA-512, 1 = SHA-384) + dati -> digest
 bits 64
 default rel
-extern sha512, hmac_sha384, mc_init, mc_exp, bn_from_be, bn_to_be, pk_verify, x509_set_ca, x509_check, x509_cv
+extern sha512, hmac_sha384, mc_init, mc_exp, bn_from_be, bn_to_be, pk_verify, x509_set_ca, x509_check, x509_cv, p256_ecdh
 section .bss
 buf: resb 1<<20
 out: resb 4096
@@ -40,6 +40,22 @@ _start:
     mov edx, 48
     jmp .w
 .n1:
+    cmp al, 'e'                 ; e: scalare (32) [punto x||y (64)] -> k*P (o k*G) x||y, o niente se non valido
+    jne .n1e
+    lea rdi, [buf]
+    xor esi, esi
+    cmp r12, 96
+    jb .eg
+    lea rsi, [buf + 32]
+.eg:
+    lea rdx, [out]
+    call p256_ecdh
+    xor edx, edx
+    test eax, eax
+    jz .w
+    mov edx, 64
+    jmp .w
+.n1e:
     cmp al, 'M'                 ; M: klen(1) chiave dati -> HMAC-SHA384
     jne .n1b
     movzx esi, byte [buf]
