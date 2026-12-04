@@ -113,7 +113,7 @@ function __pushGeneric() {        // chiamate dai nativi push/pop quando this no
   var n = __len(this), i;
   for (i = 0; i < arguments.length; i++) this[n + i] = arguments[i];
   this.length = n + arguments.length;
-  return this.length;
+  return n + arguments.length;
 }
 function __popGeneric() {
   var n = __len(this), v;
@@ -2062,9 +2062,155 @@ Function.prototype = __F0.prototype;
     getOwnPropertyDescriptor: function (o, k) { if (!isObj(o)) throw new TypeError("Reflect.getOwnPropertyDescriptor called on non-object"); return Object.getOwnPropertyDescriptor(o, k); },
     isExtensible: function (o) { return isObj(o); },
     preventExtensions: function (o) { return true; },
-    apply: function (f, t, a) { return f.apply(t, a); },
-    construct: function (F, a) { var o = CR(F.prototype), r = F.apply(o, a); return isObj(r) ? r : o; }
+    apply: function (f, t, a) { return Function.prototype.apply.call(f, t, a); },
+    construct: function (F, a, nt) {
+      var r = new F(...a);
+      if (nt !== undefined && nt !== F) { var np = nt.prototype; if (isObj(np)) SP(r, np); }
+      return r;
+    }
   };
+  // get/set con il "ricevente": i getter/setter trovati lo ricevono come this
+  Reflect.get = function (o, k, r) {
+    if (!isObj(o)) throw new TypeError("Reflect.get called on non-object");
+    return r === undefined || r === o ? o[k] : __getr(o, k, r);
+  };
+  Reflect.set = function (o, k, v, r) {
+    if (!isObj(o)) throw new TypeError("Reflect.set called on non-object");
+    if (r === undefined || r === o) { o[k] = v; return true; }
+    var p = o, a;
+    while (p !== null && p !== undefined && __pxTarget(p) === undefined) {
+      a = __getacc(p, k);
+      if (a !== undefined) { if (a.length === 2) { if (!a[1]) return false; a[1].call(r, v); return true; } break; }
+      p = __getProto(p);
+    }
+    var t = __pxTarget(r);
+    if (t !== undefined) { var h = __pxH(r); if (h.defineProperty) return !!h.defineProperty(t, k, { value: v, writable: true, enumerable: true, configurable: true }); t[k] = v; }
+    else if (isObj(r)) r[k] = v; else return false;
+    return true;
+  };
+})();
+// ---- Object.prototype.toString: "[object Tipo]" (la nativa nat_objtag chiama questa) ----------------------
+function __objTag() {
+  "use strict";
+  var o = this, t = typeof o, tag;
+  if (o === undefined) return "[object Undefined]";
+  if (o === null) return "[object Null]";
+  if (t === "object" || t === "function") {
+    tag = o[Symbol.toStringTag];
+    if (typeof tag === "string") return "[object " + tag + "]";
+    if (Array.isArray(o)) return "[object Array]";
+    if (t === "function") return "[object Function]";
+    var c = __classOf(o);
+    if (c === 5) return "[object Error]";
+    if (c === 6 || o instanceof Date) return "[object Date]";
+    if (o instanceof RegExp) return "[object RegExp]";
+    if (o instanceof Boolean) return "[object Boolean]";
+    if (o instanceof Number) return "[object Number]";
+    if (o instanceof String) return "[object String]";
+    return "[object Object]";
+  }
+  return t === "number" ? "[object Number]" : t === "string" ? "[object String]" : t === "boolean" ? "[object Boolean]" :
+    t === "symbol" ? "[object Symbol]" : t === "bigint" ? "[object BigInt]" : "[object Object]";
+}
+// ---- Proxy: le trappole. Il motore chiama __pxGet, __pxSet... (vedi px_call in jslib.asm) -------------------
+function __pxH(p, op) { var h = __pxHandler(p); if (h === null) throw new TypeError("Cannot perform '" + (op || "get") + "' on a proxy that has been revoked"); return h; }
+function __pxIsObj(o) { return (typeof o === "object" && o !== null) || typeof o === "function"; }
+function __pxGet(p, k, r) {
+  var h = __pxH(p), t = __pxTarget(p), f = h.get;
+  if (r === undefined) r = p;
+  return f == null ? Reflect.get(t, k, r) : f.call(h, t, k, r);
+}
+function __pxSet(p, k, v) {
+  var h = __pxH(p, "set"), t = __pxTarget(p), f = h.set;
+  return f == null ? Reflect.set(t, k, v, p) : !!f.call(h, t, k, v, p);
+}
+function __pxHas(p, k) { var h = __pxH(p, "has"), t = __pxTarget(p), f = h.has; return f == null ? (k in t) : !!f.call(h, t, k); }
+function __pxDel(p, k) { var h = __pxH(p, "deleteProperty"), t = __pxTarget(p), f = h.deleteProperty; return f == null ? delete t[k] : !!f.call(h, t, k); }
+function __pxGOPD(p, k) {
+  var h = __pxH(p, "getOwnPropertyDescriptor"), t = __pxTarget(p), f = h.getOwnPropertyDescriptor;
+  return f == null ? Object.getOwnPropertyDescriptor(t, k) : f.call(h, t, k);
+}
+function __pxKeys(p, mode) {        // modo 0: chiavi enumerabili, 1: tutte le stringhe, 2: i simboli
+  var h = __pxH(p, "ownKeys"), t = __pxTarget(p), f = h.ownKeys, ks, r = [], i, k, d;
+  if (f == null) return mode === 2 ? __symkeys(t) : mode === 1 ? __allkeys(t) : __keys(t);
+  ks = f.call(h, t);
+  for (i = 0; i < ks.length; i++) {
+    k = ks[i];
+    if ((mode === 2) !== (typeof k === "symbol")) continue;
+    if (mode === 0) { d = __pxGOPD(p, k); if (!d || !d.enumerable) continue; }
+    r.push(k);
+  }
+  return r;
+}
+function __pxApply(p, th, a) { var h = __pxH(p, "apply"), t = __pxTarget(p), f = h.apply; return f == null ? Reflect.apply(t, th, a) : f.call(h, t, th, a); }
+function __pxConstruct(p, a, nt) {
+  var h = __pxH(p, "construct"), t = __pxTarget(p), f = h.construct;
+  if (nt === undefined) nt = p;
+  if (f == null) return Reflect.construct(t, a, nt === p ? t : nt);
+  var r = f.call(h, t, a, nt);
+  if (!__pxIsObj(r)) throw new TypeError("proxy [[Construct]] must return an object");
+  return r;
+}
+function Proxy(t, h) {
+  if (new.target === undefined) throw new TypeError("Constructor Proxy requires 'new'");
+  if (!__pxIsObj(t) || !__pxIsObj(h)) throw new TypeError("Cannot create proxy with a non-object as target or handler");
+  return __pxNew(t, h);
+}
+Proxy.revocable = function (t, h) { var p = new Proxy(t, h); return { proxy: p, revoke: function () { __pxRevoke(p); } }; };
+(function () {
+  var IA = Array.isArray, GOPD = Object.getOwnPropertyDescriptor, DP = Object.defineProperty, GP = Object.getPrototypeOf,
+      SP = Object.setPrototypeOf, HO = Object.prototype.hasOwnProperty;
+  Array.isArray = function (v) { if (IA(v)) return true; var t = __pxTarget(v); return t !== undefined && Array.isArray(t); };
+  Object.getOwnPropertyDescriptor = function (o, k) { return __pxTarget(o) !== undefined ? __pxGOPD(o, k) : GOPD(o, k); };
+  Reflect.getOwnPropertyDescriptor = function (o, k) {
+    if (!__pxIsObj(o)) throw new TypeError("Reflect.getOwnPropertyDescriptor called on non-object");
+    return Object.getOwnPropertyDescriptor(o, k);
+  };
+  Object.defineProperty = function (o, k, d) {
+    var t = __pxTarget(o);
+    if (t === undefined) return DP(o, k, d);
+    var h = __pxH(o);
+    if (h.defineProperty) h.defineProperty(t, k, d); else Object.defineProperty(t, k, d);
+    return o;
+  };
+  Reflect.defineProperty = function (o, k, d) {
+    var t = __pxTarget(o);
+    if (t === undefined) { Object.defineProperty(o, k, d); return true; }
+    var h = __pxH(o);
+    if (h.defineProperty) return !!h.defineProperty(t, k, d);
+    Object.defineProperty(t, k, d); return true;
+  };
+  Object.getPrototypeOf = function (o) {
+    var t = __pxTarget(o);
+    if (t === undefined) return GP(o);
+    var h = __pxH(o);
+    return h.getPrototypeOf ? h.getPrototypeOf(t) : Object.getPrototypeOf(t);
+  };
+  Reflect.getPrototypeOf = function (o) {
+    if (!__pxIsObj(o)) throw new TypeError("Reflect.getPrototypeOf called on non-object");
+    return Object.getPrototypeOf(o);
+  };
+  Object.setPrototypeOf = function (o, p) {
+    var t = __pxTarget(o);
+    if (t === undefined) return SP(o, p);
+    var h = __pxH(o);
+    if (h.setPrototypeOf) h.setPrototypeOf(t, p); else Object.setPrototypeOf(t, p);
+    return o;
+  };
+  Object.prototype.hasOwnProperty = function (k) {
+    var t = __pxTarget(this);
+    if (t === undefined) return HO.call(this, k);
+    return __pxGOPD(this, k) !== undefined;
+  };
+  Reflect.ownKeys = function (o) {
+    if (!__pxIsObj(o)) throw new TypeError("Reflect.ownKeys called on non-object");
+    var t = __pxTarget(o);
+    if (t !== undefined) { var h = __pxH(o); if (h.ownKeys) return h.ownKeys(t); o = t; }
+    return Object.getOwnPropertyNames(o).concat(__symkeys(o));
+  };
+  var ISX = Reflect.isExtensible, PX = Reflect.preventExtensions;
+  Reflect.isExtensible = function (o) { var t = __pxTarget(o); if (t === undefined) return ISX(o); var h = __pxH(o); return h.isExtensible ? !!h.isExtensible(t) : Reflect.isExtensible(t); };
+  Reflect.preventExtensions = function (o) { var t = __pxTarget(o); if (t === undefined) return PX(o); var h = __pxH(o); return h.preventExtensions ? !!h.preventExtensions(t) : Reflect.preventExtensions(t); };
 })();
 // ---- btoa/atob, URL, URLSearchParams, crypto, structuredClone -------------------------------------------
 (function () {
@@ -2661,4 +2807,12 @@ Object.isExtensible = function (o) { return (typeof o === "object" && o !== null
     return r.join("");
   };
   globalThis.TextEncoder = TextEncoder; globalThis.TextDecoder = TextDecoder;
+})();
+// Symbol.toStringTag dei costruttori (Object.prototype.toString.call(new Map) = "[object Map]")
+(function () {
+  var T = Symbol.toStringTag, l = ["Map", "Set", "WeakMap", "WeakSet", "Promise", "ArrayBuffer", "DataView", "WeakRef",
+    "FinalizationRegistry", "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array",
+    "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "SharedArrayBuffer"], i, C;
+  for (i = 0; i < l.length; i++) { C = globalThis[l[i]]; if (typeof C === "function" && C.prototype) Object.defineProperty(C.prototype, T, { value: l[i], configurable: true }); }
+  Math[T] = "Math"; JSON[T] = "JSON";
 })();

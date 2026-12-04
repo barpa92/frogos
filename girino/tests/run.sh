@@ -1,10 +1,10 @@
 #!/bin/sh
 # Confronta l'output di Girino con quello di node su tutti i test JavaScript (t1..t10)
 # uso: sh girino/tests/run.sh [percorso-di-girino] [percorso-di-node]
-G=${1:-build/rootfs/bin/girino}; NODE=${2:-node}; bad=0
+G=${1:-build/rootfs/bin/girino}; NODE=${2:-node}; bad=0; T=$(mktemp -d)
 for f in girino/tests/t*.js; do
   case $f in *t9.js) continue;; esac          # t9 usa i timer: prova con --run
-  if "$G" --js "$f" > /tmp/g.out 2>&1 && TZ=UTC $NODE "$f" > /tmp/n.out 2>&1 && cmp -s /tmp/g.out /tmp/n.out; then echo "ok   $f"; else echo "DIFF $f"; bad=1; fi
+  if "$G" --js "$f" > $T/g.out 2>&1 && TZ=UTC $NODE "$f" > $T/n.out 2>&1 && cmp -s $T/g.out $T/n.out; then echo "ok   $f"; else echo "DIFF $f"; bad=1; fi
 done
 for f in girino/tests/dom*.html; do           # DOM: righe "dom:" contro il risultato atteso
   if GIRINO_FONT=girino/tests/font.bin timeout 30 "$G" --run "$PWD/$f" 800 2>&1 | grep '^dom:' | cmp -s - "${f%.html}.txt"; then echo "ok   $f"; else echo "DIFF $f"; bad=1; fi

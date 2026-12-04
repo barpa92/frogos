@@ -114,7 +114,7 @@ global js_val_init, str_new, str_from_c, str_hash, intern_bytes, intern_str, int
 global obj_new, arr_new, arr_push, obj_find, obj_get, obj_put, get_member, set_member
 global get_index, set_index, to_string, to_number, to_bool, js_typeof, strict_eq, loose_eq
 global js_cmp, js_add, num_to_str, str_to_num, str_eq_js, make_str_val, arr_get, obj_to_string
-extern throw_range
+extern throw_range, px_call
 global native_new, key_from_value, num_is_int, str_cmp_js, obj_delete, arr_bad_len, arr_too_big
 
 ; ============================================================================
@@ -606,6 +606,8 @@ obj_get:                        ; rdi = oggetto, rsi = chiave -> rax = valore (c
 .l:
     test rdi, rdi
     jz .u
+    cmp dword [rdi + O_CLASS], C_PROXY
+    je .px
     mov ecx, [rdi + O_COUNT]
     mov rax, [rdi + O_PROPS]
     cmp ecx, HASH_MIN
@@ -634,6 +636,53 @@ obj_get:                        ; rdi = oggetto, rsi = chiave -> rax = valore (c
     ret
 .u:
     mov rax, V_UNDEF
+    ret
+.px:                            ; un Proxy nella catena dei prototipi: la sua trappola get
+    push rsi
+    push rdx
+    push r8
+    push r9
+    push r10
+    push r11
+    call px_get
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdx
+    pop rsi
+    ret
+
+; px_get: rdi = Proxy (puntatore), rsi = chiave -> rax = __pxGet(p, k)
+global px_get, px_set
+px_get:
+    mov rax, OBJ_TAG
+    or rax, rdi
+    mov rcx, STR_TAG
+    or rcx, rsi
+    push rcx
+    push rax
+    mov edi, PX_GET
+    mov rsi, rsp
+    mov edx, 2
+    call px_call
+    add rsp, 16
+    ret
+; px_set: rdi = Proxy (puntatore), rsi = chiave, rdx = valore -> __pxSet(p, k, v)
+px_set:
+    mov rax, OBJ_TAG
+    or rax, rdi
+    mov rcx, STR_TAG
+    or rcx, rsi
+    push rdx
+    push rdx
+    push rcx
+    push rax
+    mov edi, PX_SET
+    mov rsi, rsp
+    mov edx, 3
+    call px_call
+    add rsp, 32
     ret
 
 obj_put:                        ; rdi = oggetto, rsi = chiave, rdx = valore
@@ -806,6 +855,8 @@ get_member:
     mov rcx, PTR_MASK
     and rdi, rcx
     mov eax, [rdi + O_CLASS]
+    cmp eax, C_PROXY
+    je px_get
     cmp eax, C_ARRAY
     je .len
     cmp eax, C_TYPED
@@ -925,6 +976,8 @@ set_member:
     mov rcx, PTR_MASK
     and rdi, rcx
     mov eax, [rdi + O_CLASS]
+    cmp eax, C_PROXY
+    je px_set
     cmp eax, C_ARRAY
     jne .nl
     cmp rsi, [k_length]
@@ -1765,6 +1818,11 @@ js_typeof:                      ; rdi = valore -> rax = stringa
     mov rcx, PTR_MASK
     and rdi, rcx
     mov eax, [rdi + O_CLASS]
+    cmp eax, C_PROXY            ; Proxy: "function" se il bersaglio si puo' chiamare
+    jne .npx
+    mov rdi, [rdi + O_X]
+    jmp js_typeof
+.npx:
     cmp eax, C_FUNCTION
     je .fn
     cmp eax, C_NATIVE

@@ -45,7 +45,17 @@ C_ABUF      equ 9               ; ArrayBuffer: O_X = byte (blocco di dati), O_LE
 C_TYPED     equ 10              ; Uint8Array...: O_X = primo elemento, O_LENGTH = elementi, O_FLAGS = tipo, O_Y = ArrayBuffer
 C_GENERATOR equ 8               ; O_X = blocco di controllo del generatore
 C_BIGINT    equ 11              ; BigInt: O_X = 64 bit bassi, O_Y = alti (complemento a due a 128 bit)
+C_PROXY     equ 12              ; Proxy: O_X = bersaglio (valore), O_Y = gestore (valore, null se revocato)
 C_ACCESSOR  equ 7               ; coppia getter (O_X) / setter (O_Y): vive come valore di una proprieta'
+
+; funzioni del prelude che applicano le trappole dei Proxy (px_call)
+PX_GET      equ 0
+PX_SET      equ 1
+PX_HAS      equ 2
+PX_DEL      equ 3
+PX_KEYS     equ 4
+PX_APPLY    equ 5
+PX_NEW      equ 6
 
 ; ambiente (variabili locali): genitore, variabili, "this"
 SC_PARENT   equ 0
@@ -55,7 +65,8 @@ SC_VARS     equ 16              ; coppie (nome | 1 se const, valore)
 SC_THIS     equ 24
 SC_KIND     equ 32              ; 1 = ambiente di funzione (o globale): li' vanno le var
 SC_HASH     equ 40              ; indice a hash dei nomi (ambienti grandi), o 0
-SC_NT       equ 48              ; ambienti di funzione: new.target (undefined se senza new)
+SC_NT       equ 48              ; ambienti di funzione: new.target (undefined se senza new); with: l'oggetto
+SK_WITH     equ 2               ; SC_KIND di un ambiente with: i nomi si cercano prima nell'oggetto
 SC_SIZEOF   equ 56
 
 ; nodo dell'albero
@@ -136,7 +147,8 @@ S_EMPTY     equ 55
 S_DECL      equ 56              ; dichiarazione: nome (a), inizializzazione (b)
 S_CASE      equ 57
 S_LABEL     equ 58              ; nome (a), istruzione (b)
-J_TYPES     equ 59
+S_WITH      equ 59              ; with (oggetto (a)) istruzione (b)
+J_TYPES     equ 60
 
 ; operatori (codici dei "punteggiatori")
 P_EQ3       equ 128
