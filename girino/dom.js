@@ -313,7 +313,7 @@ function Event(type, init) {
   var self = this;
   this.preventDefault = function () { self.defaultPrevented = true; };
   this.stopPropagation = function () { self._stop = true; };
-  this.stopImmediatePropagation = this.stopPropagation;
+  this.stopImmediatePropagation = function () { self._stop = true; self._stopNow = true; };
 }
 Event.NONE = 0; Event.CAPTURING_PHASE = 1; Event.AT_TARGET = 2; Event.BUBBLING_PHASE = 3;
 Event.prototype.cancelable = false; Event.prototype.composed = false; Event.prototype.eventPhase = 0;
@@ -362,14 +362,18 @@ function __callHandlers(n, ev) {
   ev.currentTarget = n;
   try {
     h = n['on' + ev.type];
-    if (h === undefined && n.nodeType === 1) {
+    if (h == null && n.nodeType === 1) {
       a = n.getAttribute('on' + ev.type);
       if (a !== null) { h = __mkfn(a); n['on' + ev.type] = h; }
     }
     if (typeof h === 'function') { r = h.call(n, ev); if (r === false) ev.preventDefault(); }
     if (m && m[ev.type]) {
       l = m[ev.type].slice();
-      for (i = 0; i < l.length; i++) l[i].call(n, ev);
+      for (i = 0; i < l.length && !ev._stopNow; i++) {
+        h = l[i];
+        if (h.__once) __EP.removeEventListener.call(n, ev.type, h.__once === true ? h : h.__once);
+        if (typeof h === 'function') h.call(n, ev); else if (h && typeof h.handleEvent === 'function') h.handleEvent(ev);
+      }
     }
   } catch (e) {
     console.error('Uncaught ' + e);
@@ -386,16 +390,31 @@ function __dispatch(target, type, x, y) {
   if (ev.type === 'click' && !ev.defaultPrevented && target !== window && target !== document) __clickDefault(target);
   return !ev.defaultPrevented;
 }
-__EP.addEventListener = function (t, f) {
-  var m = this.__ev || (this.__ev = {});
-  (m[t] || (m[t] = [])).push(f);
+__EP.addEventListener = function (t, f, o) {
+  if (f == null) return;
+  var m = this.__ev || (this.__ev = {}), l = m[t] || (m[t] = []);
+  if (l.indexOf(f) >= 0) return;                       // lo stesso ascoltatore una volta sola
+  if (o && typeof o === 'object') {
+    if (o.once) { var f0 = f, w = function (e) { return typeof f0 === 'function' ? f0.call(this, e) : f0.handleEvent(e); }; w.__once = f0; w.__orig = f0; f = w; }
+    if (o.signal && typeof o.signal.addEventListener === 'function') { var me = this, ff = f; o.signal.addEventListener('abort', function () { __EP.removeEventListener.call(me, t, ff); }); }
+  }
+  l.push(f);
 };
 __EP.removeEventListener = function (t, f) {
   var m = this.__ev, l, k;
   if (!m || !m[t]) return;
   k = m[t].indexOf(f);
+  if (k < 0) for (var j = 0; j < m[t].length; j++) if (m[t][j].__orig === f) { k = j; break; }
   if (k >= 0) m[t].splice(k, 1);
 };
+// le proprieta' on<evento> esistono (null) sugli elementi: le librerie le cercano con "onclick" in el
+['click', 'dblclick', 'input', 'change', 'submit', 'reset', 'keydown', 'keyup', 'keypress', 'focus', 'blur', 'focusin', 'focusout',
+ 'mousedown', 'mouseup', 'mousemove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'contextmenu', 'wheel', 'scroll',
+ 'load', 'error', 'abort', 'resize', 'select', 'touchstart', 'touchend', 'touchmove', 'touchcancel', 'pointerdown', 'pointerup',
+ 'pointermove', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'pointercancel', 'drag', 'dragstart', 'dragend',
+ 'dragover', 'dragenter', 'dragleave', 'drop', 'animationstart', 'animationend', 'animationiteration', 'transitionend',
+ 'transitionstart', 'play', 'pause', 'ended', 'timeupdate', 'volumechange', 'loadeddata', 'loadedmetadata', 'canplay',
+ 'invalid', 'toggle', 'copy', 'cut', 'paste', 'beforeinput'].forEach(function (t) { __EP['on' + t] = null; });
 __EP.dispatchEvent = function (ev) { return __dispatch(this, ev); };
 __EP.click = function () {
   var h;

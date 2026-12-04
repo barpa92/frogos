@@ -621,7 +621,8 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   512 livelli e sempre html/head/body, come nei browser.
 - **DOM**: getElementById, querySelector(All) con selettori completi, createElement, appendChild,
   innerHTML, textContent, attributi, classList (DOMTokenList), dataset, style, eventi (bubbling,
-  preventDefault, createEvent), setTimeout/setInterval, location, history, document.currentScript,
+  preventDefault, createEvent; addEventListener con once, signal, oggetti handleEvent, senza doppioni;
+  stopImmediatePropagation; proprieta' `onclick`... presenti e null sugli elementi), setTimeout/setInterval, location, history, document.currentScript,
   window.x per le variabili globali, matchMedia, performance.mark/measure/timing,
   Intersection/Mutation/ResizeObserver (il primo dice sempre "visibile"). Ogni modifica reimpagina la pagina.
 - **Audio**: `<audio>`/`<video>` con l'API HTMLMediaElement (play/pause con Promise, currentTime anche in
