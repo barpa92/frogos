@@ -2,7 +2,10 @@
 // socket, come farebbe un programma scritto in assembly. Apre una finestra
 // con un gradiente, stampa gli eventi che riceve (tasti, puntatore), si
 // chiude col bottone della cornice o col tasto Esc.
-//   wlraw [titolo] [larghezza altezza]
+//   wlraw [titolo] [larghezza altezza [opzioni]]
+// opzioni (lettere): a = animata (frame callback), f = misura fissa
+// (set_min_size = set_max_size), d = apre anche un dialogo ("Dialogo",
+// xdg_toplevel.set_parent), m = si riduce a icona da se' (set_minimized)
 #define _GNU_SOURCE
 #include <stdio.h>
 #include <stdlib.h>
@@ -40,10 +43,11 @@ static void flush_fd(int pass) {
 }
 static void flush(void) { flush_fd(-1); }
 
-enum { DISPLAY = 1, REGISTRY, COMPOSITOR, SHM, WM, SEAT, POOL, BUFFER, SURFACE, XDG, TOP, POINTER, KEYBOARD, CB };
+enum { DISPLAY = 1, REGISTRY, COMPOSITOR, SHM, WM, SEAT, POOL, BUFFER, SURFACE, XDG, TOP, POINTER, KEYBOARD, CB,
+       SURFACE2, XDG2, TOP2 };
 static int W = 320, H = 200;
 static uint32_t *pix;
-static int configured, running = 1, frames;
+static int configured, configured2, running = 1, frames;
 
 static void draw(int t) {
     for (int y = 0; y < H; y++)
@@ -69,6 +73,11 @@ static void handle(uint32_t obj, int op, uint32_t *a, int len) {
     } else if (obj == XDG && op == 0) {
         req(XDG, 4); put(a[0]); end();           // ack_configure
         configured = 1;
+    } else if (obj == XDG2 && op == 0) {
+        req(XDG2, 4); put(a[0]); end();
+        configured2 = 1;
+    } else if (obj == TOP2 && op == 1) {
+        printf("chiusura del dialogo richiesta\n"); running = 0;
     } else if (obj == TOP && op == 1) {
         printf("chiusura richiesta\n"); running = 0;
     } else if (obj == WM && op == 0) {
@@ -112,7 +121,9 @@ static void pump(void) {
 int main(int argc, char **argv) {
     const char *title = argc > 1 ? argv[1] : "wlraw";
     if (argc > 3) { W = atoi(argv[2]); H = atoi(argv[3]); }
-    int animate = argc > 4;
+    const char *opt = argc > 4 ? argv[4] : "";
+    int animate = strchr(opt, 'a') != 0, fixed = strchr(opt, 'f') != 0;
+    int dialog = strchr(opt, 'd') != 0, minimize = strchr(opt, 'm') != 0;
     const char *dir = getenv("XDG_RUNTIME_DIR"); if (!dir) dir = "/tmp";
     struct sockaddr_un sa = { AF_UNIX };
     snprintf(sa.sun_path, sizeof sa.sun_path, "%s/wayland-0", dir);
@@ -148,13 +159,32 @@ int main(int argc, char **argv) {
     req(WM, 2); put(XDG); put(SURFACE); end();
     req(XDG, 1); put(TOP); end();
     req(TOP, 2); puts_(title); end();
+    if (fixed) {                                         // set_max_size, set_min_size
+        req(TOP, 7); put(W); put(H); end();
+        req(TOP, 8); put(W); put(H); end();
+    }
+    if (dialog) {
+        req(COMPOSITOR, 0); put(SURFACE2); end();
+        req(WM, 2); put(XDG2); put(SURFACE2); end();
+        req(XDG2, 1); put(TOP2); end();
+        req(TOP2, 2); puts_("Dialogo"); end();
+        req(TOP2, 1); put(TOP); end();                   // set_parent
+        req(SURFACE2, 6); end();
+    }
     if (names[SEAT]) { req(SEAT, 0); put(POINTER); end(); req(SEAT, 1); put(KEYBOARD); end(); }
     req(SURFACE, 6); end();                              // commit senza buffer: chiede configure
-    while (!configured) pump();
+    while (!configured || (dialog && !configured2)) pump();
     req(SURFACE, 1); put(BUFFER); put(0); put(0); end();
     req(SURFACE, 2); put(0); put(0); put(W); put(H); end();
     if (animate) { req(SURFACE, 3); put(CB); end(); }
-    req(SURFACE, 6); end(); flush();
+    req(SURFACE, 6); end();
+    if (dialog) {
+        req(SURFACE2, 1); put(BUFFER); put(0); put(0); end();
+        req(SURFACE2, 2); put(0); put(0); put(W); put(H); end();
+        req(SURFACE2, 6); end();
+    }
+    if (minimize) { req(TOP, 13); end(); }               // set_minimized
+    flush();
     printf("finestra aperta: %s %dx%d\n", title, W, H); fflush(stdout);
     while (running) pump();
     printf("fine (%d quadri)\n", frames);

@@ -393,6 +393,80 @@ def gui_tests():
         check("chiudere una finestra", ok and list(wins) == ["Console"] and wins["Console"][4],
               "-> col bottone (xdg_toplevel.close) o perche' il programma muore: la finestra sparisce")
 
+        # tiling (Super+Alt), riduzione a icona e dock
+        def tiled(out):
+            return {int(t) for t in re.findall(r"tiling (\d+)", out)}
+
+        def ids(out):
+            return {m[2].rstrip(" *"): int(m[1]) for m in re.finditer(r"finestra (\d+) -?\d+ -?\d+ \d+ \d+ ([^\n]*)", out)}
+        vm.send("wlraw Uno 300 200 &")
+        vm.read_until("modificatori 0", 20)
+        vm.send("wlraw Due 300 200 &")
+        vm.read_until("modificatori 0", 20)
+        _p, wins, _o = gui()
+        ux, uy = wins["Uno"][:2]
+        move_to(ux + 100, uy - 10)                      # Uno: la finestra attiva
+        click()
+        vm.monitor("sendkey meta_l-alt")
+        time.sleep(0.5)
+        _p, wins, out = gui()
+        n = ids(out)
+        ok1 = wins["Uno"][:2] == (7, 29) and wins["Due"][:2] == (517, 29) \
+            and tiled(out) == {n["Uno"], n["Due"]} and wins["Uno"][4]
+        vm.send("wlraw Fissa 200 100 f &")
+        vm.read_until("modificatori 0", 20)
+        vm.send("wlraw Tre 300 200 d &")
+        vm.read_until("finestra aperta: Tre", 20)
+        time.sleep(0.5)
+        _p, wins, out = gui()
+        n = ids(out)
+        ok2 = tiled(out) == {n["Uno"], n["Due"], n["Tre"]} and wins["Tre"][:2] == (517, 411) \
+            and "Fissa" in wins and "Dialogo" in wins
+        check("tiling: la finestra attiva e' la master", ok1 and ok2,
+              "-> Super+Alt: la master e' quella con la tastiera; chi nasce va in fondo; "
+              "dialoghi (set_parent) e misure fisse (min = max) restano flottanti")
+
+        dx, dy, dw = wins["Due"][:3]
+        move_to(dx + dw - 32, dy - 11)                  # il bottone "_" di Due
+        click()
+        time.sleep(0.3)
+        _p, wins, out = gui()
+        n = ids(out)
+        ok1 = re.search(r"ridotta %d\b" % n["Due"], out) and wins["Tre"][:2] == (517, 29) \
+            and wins["Uno"][:2] == (7, 29)
+        move_to(500, 767)                               # il bordo basso: il dock
+        time.sleep(0.3)
+        _p, _w, out = gui()
+        img = shot("gui-dock")
+        ok2 = "dock 1" in out and img.getpixel((512, 713)) == (0x60, 0xA0, 0x60)
+        move_to(512, 740)
+        click()
+        time.sleep(0.3)
+        _p, wins, out = gui()
+        ok3 = "ridotta" not in out and "dock" not in out and n["Due"] in tiled(out) \
+            and wins["Due"][4] and wins["Due"][:2] == (517, 411)
+        check("riduzione a icona e dock", ok1 and ok2 and ok3,
+              "-> il bottone _ la toglie dallo schermo e dal tiling; il dock compare dal bordo basso; "
+              "un clic la rimette al suo posto (in fondo alla disposizione)")
+
+        vm.monitor("sendkey meta_l-ret")                # Due diventa la master
+        time.sleep(0.3)
+        _p, wins, out = gui()
+        ok1 = wins["Due"][:2] == (7, 29) and wins["Uno"][:2] == (517, 29)
+        vm.monitor("sendkey esc")                       # Due si chiude: le altre si allargano
+        time.sleep(0.5)
+        _p, wins, out = gui()
+        ok2 = "Due" not in wins and wins["Uno"][:2] == (7, 29) and wins["Tre"][:2] == (517, 29)
+        vm.monitor("sendkey meta_l-alt")                # di nuovo: ognuna com'era
+        time.sleep(0.3)
+        _p, wins, out = gui()
+        ok3 = not tiled(out) and wins["Uno"][:2] == (ux, uy)
+        sh("killall wlraw; sleep 1")
+        _p, wins, out = gui()
+        check("Super+Invio, chiusura, di nuovo Super+Alt", ok1 and ok2 and ok3 and list(wins) == ["Console"],
+              "-> la finestra attiva diventa la master; chi si chiude lascia il posto alle altre; "
+              "Super+Alt rimette tutte com'erano")
+
         vm.read_until("\x00", 0.3)
         vm.send("wlraw Animata 300 200 a &")
         vm.read_until("modificatori 0", 20)
