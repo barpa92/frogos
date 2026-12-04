@@ -211,8 +211,8 @@ cambio di contesto tra chi disegna e chi mostra, nessun processo "server".
   xkb, layout US), `wl_output`, `xdg_wm_base`/`xdg_surface`/`xdg_toplevel`,
   `zxdg_decoration_manager_v1`. I file viaggiano sul socket con SCM_RIGHTS;
 - **finestre**: cornice e titolo disegnati dal compositore, clic per portare
-  in cima e dare la tastiera, trascinamento dalla barra del titolo, bottone
-  di chiusura; mouse PS/2;
+  in cima e dare la tastiera, trascinamento dalla barra del titolo, bottoni
+  per ridurre a icona (nel dock, vedi "Tiling e dock") e per chiudere; mouse PS/2;
 - la **console di testo** del kernel diventa una finestra (col font della
   VGA): la shell resta sempre a portata di clic.
 
@@ -375,26 +375,57 @@ un'altra finestra se questa ha un file); Ctrl-S salva (chiede il nome se non c'e
 esce (chiede se ci sono modifiche, anche chiudendo la finestra). Stagno apre con Ninfea i file
 che non sono pagine, immagini o programmi (e con F4); nella griglia di Super e' "Editor di testo".
 
-## Tiling (Super+Alt)
+## Tiling (Super+Alt) e dock
 Super+Alt (in un ordine o nell'altro) dispone le finestre dei programmi come il layout "dwindle"
 di Hyprland; di nuovo Super+Alt e ognuna torna esattamente dov'era, con la sua misura e il suo
 stato (anche massimizzata). Nessuna animazione: le finestre ricevono la misura nuova e si
 ridisegnano.
 
-- la prima finestra prende tutto lo schermo, ogni altra divide a meta' lo spazio che resta,
-  lungo il lato piu' lungo; 4 punti di spazio fra le finestre e attorno;
-- si dispongono le finestre dei programmi (xdg_toplevel), non i popup ne' la console del kernel;
+- la finestra attiva (quella con la tastiera) diventa la **master**: prende la prima area, la
+  meta' sinistra dello schermo; le altre seguono nell'ordine della pila (dal basso). Ognuna
+  divide a meta' lo spazio che resta, lungo il lato piu' lungo; 4 punti di spazio fra le
+  finestre e attorno;
+- **Super+Invio** (anche quello del tastierino) promuove la finestra attiva a master; cambiare
+  finestra col clic non sposta niente (come Hyprland). Col tiling spento non fa nulla;
+- si dispongono le finestre dei programmi (xdg_toplevel); restano **flottanti** (al loro posto,
+  sopra le altre quando nascono) i popup, la console del kernel, i dialoghi (una madre con
+  `xdg_toplevel.set_parent`) e le finestre a misura fissa (`set_min_size` = `set_max_size`). Se
+  una finestra disposta diventa un dialogo o prende una misura fissa, esce dal tiling e torna
+  com'era;
 - i programmi ricevono la misura e lo stato "massimizzata" (GTK e Firefox tolgono ombre e
   angoli tondi); un programma con una misura minima piu' grande del suo posto resta piu'
-  grande (come in Hyprland);
-- una finestra che nasce o sparisce mentre il tiling e' acceso fa ridisporre le altre;
+  grande (come in Hyprland), uno che non cambia misura (wlraw) resta della sua;
+- ridisposizione automatica, senza buchi: quando una finestra nasce (va in fondo), si chiude,
+  viene ridotta a icona o torna dal dock (in fondo) le altre si ridispongono. Una finestra
+  disposta non si trascina, non si ridimensiona e non si massimizza (doppio clic, o la
+  richiesta del programma): il posto lo decide il tiling. Lo schermo e' fisso a 1024x768 (la
+  risoluzione non cambia mai): se un giorno cambiera', basta chiamare `wl_retile`;
 - Super+Alt non apre il menu delle applicazioni (Super da solo si'); la ripetizione automatica
   dei tasti non lo riattiva;
-- codice: `wl_tile_toggle`, `wl_retile`, `wl_untile` in `wl.asm` (W_TX/W_TY/W_TW/W_TH/W_TMAX
-  salvano com'era la finestra); `/proc/gui` ha una riga "tiling N" per ogni finestra disposta.
-- per provarlo da fuori serve premere i tasti uno per uno: `sendkey` del monitor di QEMU mette
-  in fila i comandi (il secondo arriva dopo il rilascio del primo); con QMP
-  (`input-send-event`) si'.
+- codice: `wl_tile_toggle`, `wl_retile`, `wl_untile`, `wl_tile_new`, `wl_tile_check`,
+  `wl_tile_promote` in `wl.asm` (W_TX/W_TY/W_TW/W_TH/W_TMAX salvano com'era la finestra,
+  W_TSEQ e' il suo posto nell'ordine); `/proc/gui` ha una riga "tiling N" per ogni finestra
+  disposta.
+
+**Ridurre a icona**: il bottone grigio `_` accanto alla chiusura, **Super+H**, o il programma
+stesso (`xdg_toplevel.set_minimized`, per chi si disegna la cornice). La finestra sparisce con
+i suoi popup e le sue sottosuperfici (i menu aperti si chiudono), perde la tastiera (passa alla
+finestra in cima) ed esce dal tiling. **Il dock**: quando c'e' almeno una finestra ridotta e il
+puntatore tocca il bordo basso dello schermo, compare in basso al centro, sopra le finestre;
+una voce per finestra ridotta, con una tessera colorata con l'iniziale e il titolo (le icone
+PNG della griglia di Super e di Bottega le decodificano i programmi, non il kernel). La voce
+sotto il puntatore si illumina; un clic rimette la finestra com'era, in cima e con la
+tastiera (col tiling acceso rientra nella disposizione, in fondo). Il dock si nasconde quando
+il puntatore sale oltre 40 punti sopra di lui, o quando non resta nessuna finestra ridotta.
+Se sono tante le voci si stringono. `/proc/gui`: "ridotta N" per ogni finestra nel dock,
+"dock N" quando si vede (N voci). Codice: `win_minimize`, `win_unminimize`, `dock_*` in
+`gui.asm`.
+
+Per provarli da fuori: `sendkey meta_l-alt`, `sendkey meta_l-h`, `sendkey meta_l-ret` del
+monitor di QEMU (i tasti di una combinazione si premono insieme; due `sendkey` separati invece
+arrivano uno dopo il rilascio dell'altro), oppure QMP `input-send-event`. `wlraw TITOLO L A
+OPZIONI` apre finestre di prova: `a` animata, `f` misura fissa, `d` con un dialogo, `m` si
+riduce da se'. `tools/test.py gui` prova tiling, dock e scorciatoie.
 
 ## Bottega: i programmi di Alpine
 `bottega` e' ancora `stagno` con un altro nome: installa, toglie e aggiorna i pacchetti di
