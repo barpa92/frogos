@@ -9,7 +9,7 @@ bits 64
 %include "g.inc"
 
 extern page_ptr
-extern inflate
+extern inflate, brotli_decode
 extern palloc, read_file, url_resolve, copy_cstr, cstr_len, mem_eq
 extern cookie_init, cookie_set, cookie_get, cookie_cross
 
@@ -64,9 +64,10 @@ s_http:     db "http://", 0
 s_https:    db "https://", 0
 r_get:      db "GET ", 0
 r_mid:      db " HTTP/1.1", 13, 10, "Host: ", 0
-r_tail:     db 13, 10, "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0 Girino/0.1", 13, 10
-            db "Accept: text/html,text/plain;q=0.9,*/*;q=0.5", 13, 10
-            db "Accept-Encoding: gzip, deflate", 13, 10
+r_tail:     db 13, 10, "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0 Girino/0.2", 13, 10
+            db "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", 13, 10
+            db "Accept-Language: it-IT,it;q=0.9,en-US;q=0.6,en;q=0.4", 13, 10
+            db "Accept-Encoding: gzip, deflate, br", 13, 10
             db "Connection: close", 13, 10, 0
 r_clen:     db "Content-Length: ", 0
 r_ref:      db "Referer: ", 0
@@ -494,6 +495,12 @@ decode_body:
     cmp edx, 'iden'             ; identity
     je .same
 .ng:
+    cmp rcx, 2
+    jne .ng2
+    and edx, 0xFFFF
+    cmp edx, 'br'
+    je .br
+.ng2:
     cmp rcx, 4
     jb .bad
     cmp edx, 'gzip'
@@ -586,6 +593,40 @@ decode_body:
     test rax, rax
     js .bad
     lea rcx, [rbx + rax + 16]   ; dell'arena si tiene solo cio' che e' scritto
+    and rcx, -16
+    mov [page_ptr], rcx
+    mov rdx, rax
+    mov rax, rbx
+    clc
+    jmp .out
+.br:                            ; Brotli: capienza 40 volte (tra 64 KiB e 64 MiB), poi 64 MiB
+    mov r14, r13
+    imul r14, r14, 40
+    cmp r14, 64 << 10
+    jae .b1
+    mov r14d, 64 << 10
+.b1:
+    cmp r14, 64 << 20
+    jbe .b2
+    mov r14d, 64 << 20
+.b2:
+    lea rdi, [r14 + 16]
+    call palloc
+    mov rbx, rax
+    mov rdi, rbx
+    mov rsi, r12
+    mov rdx, r13
+    mov rcx, r14
+    call brotli_decode
+    test rax, rax
+    jns .bok
+    mov [page_ptr], rbx         ; non bastava? si riprova una volta con il massimo
+    cmp r14, 64 << 20
+    jae .bad
+    mov r14d, 64 << 20
+    jmp .b2
+.bok:
+    lea rcx, [rbx + rax + 16]
     and rcx, -16
     mov [page_ptr], rcx
     mov rdx, rax

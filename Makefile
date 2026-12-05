@@ -186,6 +186,7 @@ test-crypto:
 	python3 girino/tests/crypto.py
 	python3 girino/tests/pk.py
 	python3 girino/tests/inflate.py
+	python3 girino/tests/brotli.py
 
 clean:
 	rm -rf build

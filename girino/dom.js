@@ -468,7 +468,7 @@ var performance = {
   clearResourceTimings: function () {}, setResourceTimingBufferSize: function () {},
   toJSON: function () { return { timeOrigin: this.timeOrigin }; }
 };
-var navigator = { userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0 Girino/0.1', language: 'it', languages: ['it'], platform: 'Frog', onLine: true, cookieEnabled: true };
+var navigator = { userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0 Girino/0.2', language: 'it-IT', languages: ['it-IT', 'it', 'en-US', 'en'], platform: 'Frog', onLine: true, cookieEnabled: true };
 var screen = { width: innerWidth, height: innerHeight, availWidth: innerWidth, availHeight: innerHeight, colorDepth: 24 };
 var history = { length: 1, back: function () { __back(); }, forward: function () {}, go: function () {}, pushState: function () {}, replaceState: function () {} };
 function __makeStorage() {

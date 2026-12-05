@@ -5,6 +5,8 @@ import os, socket, subprocess, sys, threading, time, zlib, gzip
 
 G = sys.argv[1] if len(sys.argv) > 1 else "build/girino/girino"
 BODY = ("<html><body><p>rana " + "verde " * 3000 + "fine</p></body></html>").encode()
+BR = subprocess.run(["node", "-e", "process.stdout.write(require('zlib').brotliCompressSync(require('fs').readFileSync(0)))"],
+                    input=BODY, capture_output=True).stdout
 
 
 def risposta(path, req=b""):
@@ -36,6 +38,13 @@ def risposta(path, req=b""):
         while i < len(BODY):
             p = BODY[i:i + 777]; b += b"%x\r\n" % len(p) + p + b"\r\n"; i += 777
         return h + ["Transfer-Encoding: chunked"], b + b"0\r\n\r\n", False
+    if path == "/br":                      # Brotli (compresso da node: python non ha brotli)
+        return h + ["Content-Encoding: br", "Content-Length: %d" % len(BR)], BR, True
+    if path == "/br-rotto":
+        return h + ["Content-Encoding: br"], BR[:len(BR) // 2] + b"spazzatura", True
+    if path == "/eco-intestazioni":
+        b = req.split(b"\r\n\r\n")[0]
+        return h + ["Content-Length: %d" % len(b)], b, True
     if path == "/gzip":
         return h + ["Content-Encoding: gzip", "Content-Length: %d" % len(gzip.compress(BODY))], gzip.compress(BODY), True
     if path == "/zlib":
@@ -100,6 +109,7 @@ env = dict(os.environ, GIRINO_FONT="girino/tests/font.bin")
 casi = [("/lungo-aperto", BODY), ("/chunked-aperto", BODY), ("/gzip", BODY), ("/zlib", BODY), ("/deflate-puro", BODY),
         ("/gzip-chunked", BODY), ("/rimanda/5", BODY), ("/vuoto", b""), ("/lento", b"".join(b"goccia %d\n" % i for i in range(10))),
         ("/rotto", None), ("/rimanda/11", None), ("/enorme", "troncata"), ("/bomba", 40 << 20),
+        ("/br", BODY), ("/br-rotto", None),
         ("/ck/set", b"Cookie: a=1; b=2; d=4; f=6; h=8; q=\"z y\""), ("/ck/set2", b"Cookie: a=nuovo")]
 male = 0
 for path, atteso in casi:
@@ -115,6 +125,10 @@ for path, atteso in casi:
     ok = ok and dt < 6
     male += not ok
     print("%s %-16s %5.1f s  %7d byte  %s" % ("ok  " if ok else "MALE", path, dt, len(r.stdout), r.stderr.decode(errors="replace").strip()[:70]))
+r = subprocess.run([G, "--get", "http://127.0.0.1:%d/eco-intestazioni" % port], capture_output=True, env=env, timeout=60)
+ok = b"Accept-Encoding: gzip, deflate, br" in r.stdout and b"Accept-Language: it" in r.stdout and b"Firefox/140" in r.stdout
+male += not ok
+print("%s %-16s %s" % ("ok  " if ok else "MALE", "intestazioni", r.stdout.decode(errors="replace").split("\r\n")[2:6]))
 r = subprocess.run([G, "--run", "http://127.0.0.1:%d/ck/js" % port, "800"], capture_output=True, env=env, timeout=60)
 righe = [l for l in r.stdout.decode(errors="replace").splitlines() if l[:3] in ("js:", "js2", "srv")]
 ok = righe == ["js: v=2", "js2: v=2; j=9", "srv: Cookie: h=1; v=2; j=9"]

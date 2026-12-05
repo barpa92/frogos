@@ -684,7 +684,9 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   punti dati e salva il fotogramma; con `DUMP=1` il figlio stampa la sua lista di disegno).
   Cosi' funziona il lettore di **YouTube** incorporato in una pagina: VP9 + Opus via MSE (SABR compreso).
   Mancano `contentWindow`/`postMessage` tra padre e figlio.
-- **Rete**: HTTP/1.1 con DNS, redirect, chunked e gzip/deflate (`Accept-Encoding`); la lettura si ferma
+- **Rete**: HTTP/1.1 con DNS, redirect, chunked, gzip/deflate e **Brotli** (`brotli.asm`, RFC 7932: dizionario
+  statico e trasformazioni generati dal testo dell'RFC con `tools/brotligen.py`, CRC controllati; prova contro node:
+  `python3 girino/tests/brotli.py`); intestazioni da Firefox 140 (`User-Agent` con `Girino/0.2`, `Accept-Language: it-IT`); la lettura si ferma
   a Content-Length o all'ultimo pezzo anche se il server non chiude; connessione con tempo massimo di 10 s,
   risposte fino a 24 MB (oltre si tronca); `Referer` come nei browser (strict-origin-when-cross-origin:
   stesso sito l'indirizzo senza #frammento, altro sito solo l'origine, niente da https a http, niente per
