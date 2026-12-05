@@ -941,6 +941,9 @@ scroll_step:
 anim_delay:
     cmp byte [anim], 0
     jne .a
+    mov ecx, 50                 ; GIF animate
+    cmp dword [an_cnt], 0
+    jne .m
     cmp byte [note_buf], 0
     je .r
     mov ecx, 500
@@ -3540,4 +3543,76 @@ is_download:
     jmp .l
 .no:
     xor eax, eax
+    ret
+
+; ============================================================================
+;  GIF animate: a ogni giro il fotogramma giusto per l'ora
+; ============================================================================
+anim_tick:
+    cmp dword [an_cnt], 0
+    je .r
+    push rbx
+    push r12
+    push r13
+    call now_ms
+    mov r12, rax
+    mov rbx, [items]
+.l:
+    test rbx, rbx
+    jz .d
+    cmp dword [rbx + I_TYPE], IT_IMAGE
+    jne .n
+    mov rdi, [rbx + I_TEXT]
+    call anim_find
+    test rax, rax
+    jz .n
+    mov r13, rax                ; primo fotogramma
+    xor r9d, r9d                ; durata del giro
+    xor r10d, r10d
+.s:
+    cmp r10d, ecx
+    jae .s1
+    add r9d, [rdx + r10 * 4]
+    inc r10d
+    jmp .s
+.s1:
+    test r9d, r9d
+    jz .n
+    push rdx
+    mov rax, r12
+    xor edx, edx
+    div r9                      ; rdx = istante nel giro
+    mov rax, rdx
+    pop rdx
+    xor r10d, r10d
+.f:
+    cmp r10d, ecx
+    jae .n
+    mov r11d, [rdx + r10 * 4]
+    cmp rax, r11
+    jb .got
+    sub rax, r11
+    inc r10d
+    jmp .f
+.got:
+    mov rax, [rbx + I_TEXT]     ; stesso punto dentro il fotogramma
+    sub rax, r13
+    xor edx, edx
+    div r8
+    mov rax, r10
+    imul rax, r8
+    add rax, rdx
+    add rax, r13
+    cmp rax, [rbx + I_TEXT]
+    je .n
+    mov [rbx + I_TEXT], rax
+    mov byte [dirty], 1
+.n:
+    mov rbx, [rbx + I_NEXT]
+    jmp .l
+.d:
+    pop r13
+    pop r12
+    pop rbx
+.r:
     ret

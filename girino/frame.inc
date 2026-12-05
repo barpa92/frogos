@@ -760,6 +760,7 @@ fr_loop:
     call fr_child_msg
 .chk:
     call scroll_step            ; scorrimento morbido
+    call anim_tick              ; GIF animate
     call timers_run
     call after_js
     cmp byte [running], 0
@@ -831,6 +832,11 @@ tab_main:
 .normal:
     xor esi, esi
     call navigate
+    cmp dword [cur_url], 'abou'   ; scheda nuova: si scrive subito l'indirizzo
+    jne fr_loop
+    cmp dword [cur_url + 6], 'home'
+    jne fr_loop
+    call focus_address
     jmp fr_loop
 
 ; tab_publish: scheda: titolo, indirizzo e stato nell'intestazione, poi avviso al padre

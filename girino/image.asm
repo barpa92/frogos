@@ -9,7 +9,8 @@ HFAST       equ 608
 HCODE_SZ    equ HFAST + 4096
 %include "g.inc"
 
-global img_decode, inflate, img_free, img_alloc, img_get, img_reset
+global img_decode, inflate, img_free, img_alloc, img_get, img_reset, png_decode
+extern gif_decode, bmp_decode, ico_decode, anim_reset
 extern fetch
 extern jpeg_decode
 
@@ -562,6 +563,12 @@ img_decode:
     je png_decode
     cmp word [rdi], 0xD8FF
     je jpeg_decode
+    cmp dword [rdi], 0x38464947     ; GIF8
+    je gif_decode
+    cmp word [rdi], 0x4D42          ; BM
+    je bmp_decode
+    cmp dword [rdi], 0x00010000     ; ICO
+    je ico_decode
 .no:
     xor eax, eax
     ret
@@ -1319,5 +1326,6 @@ img_reset:
     jmp .l
 .d:
     mov dword [ic_n], 0
+    call anim_reset
     pop rbx
     ret

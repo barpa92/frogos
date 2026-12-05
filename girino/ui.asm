@@ -15,7 +15,7 @@ extern js_page_init, js_lib_init, js_dom_init, dom_run_scripts, dom_fire_load, d
 extern timers_run, timers_delay, nav_pending, pending_nav, dom_root, dom_dirty
 extern img_reset, view_w, media_h, pf_page, media_reset, media_redraw
 extern fetch, url_resolve, copy_cstr, err_page, err_tail, err_mid, net_msg, final_url
-extern env_ptr, read_file, resp_hdr, resp_hlen
+extern env_ptr, read_file, resp_hdr, resp_hlen, anim_find, an_cnt
 
 TOOL_H      equ 32
 SB_W        equ 10

@@ -22,7 +22,7 @@ TB_T0       equ 24              ; quando e' nato (ms)
 TB_SIZE     equ 32
 DDM         equ 14              ; wl_data_device_manager
 DDEV        equ 15              ; wl_data_device
-SRC0        equ 0x10000         ; id delle wl_data_source (crescenti)
+SRC0        equ 3000            ; id delle wl_data_source (3000..3999: il compositore ne accetta < 4096)
 CLIP_MAX    equ 65536
 
 section .bss
@@ -1133,8 +1133,13 @@ clip_offer:
     call wl_end
 .new:
     mov eax, [src_next]
+    inc eax
+    cmp eax, 1000
+    jb .sn
+    xor eax, eax
+.sn:
+    mov [src_next], eax
     add eax, SRC0
-    inc dword [src_next]
     mov [src_id], eax
     mov edi, DDM
     xor esi, esi

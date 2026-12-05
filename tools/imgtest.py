@@ -89,7 +89,9 @@ def run_all(binary):
         ref = argb(Image.open(path))
         got = run(binary, path)
         ok = got is not None and got[:2] == ref[:2]
-        if ok:
+        if ok:                          # i pixel del tutto trasparenti valgono 0 (il colore non conta)
+            clr = lambda b: b"".join(b[i:i + 4] if b[i + 3] else bytes(4) for i in range(0, len(b), 4))
+            ref, got = (ref[0], ref[1], clr(ref[2])), (got[0], got[1], clr(got[2]))
             mx = max(abs(a - b) for i, (a, b) in enumerate(zip(ref[2], got[2])) if i % 4 != 3 or tol == 0 and a != b)
             ok = mx <= tol
         res.append((name, ok))
@@ -111,6 +113,23 @@ def run_all(binary):
     check("gray.jpg", im=smooth(50, 40).convert("L"), tol=3, quality=90)
     check("big.jpg", im=smooth(640, 480), tol=3, quality=80)
     check("c420.jpg", im=smooth(100, 75), tol=6, quality=90, subsampling=2)
+    # GIF: tavolozze diverse, trasparenza, interlacciata, animata (si confronta il primo fotogramma)
+    check("pal.gif", im=smooth(60, 40).quantize(64))
+    check("noise.gif", im=noise(rnd, 37, 23, "RGB").quantize(256))
+    check("two.gif", im=noise(rnd, 17, 9, "L").convert("1"))
+    t = smooth(40, 30).quantize(16)
+    t.info["transparency"] = 3
+    check("trans.gif", im=t, transparency=3)
+    check("inter.gif", im=smooth(41, 37).quantize(32), interlace=True)
+    frames = [smooth(30, 20).quantize(8), noise(rnd, 30, 20, "RGB").quantize(8)]
+    check("anim.gif", im=frames[0], save_all=True, append_images=frames[1:], duration=100, loop=0)
+    # BMP e ICO
+    check("rgb.bmp", im=noise(rnd, 37, 23, "RGB"))
+    check("pal.bmp", im=smooth(33, 17).quantize(200))
+    check("p4.bmp", im=smooth(31, 7).quantize(16), bits=4)
+    check("one.bmp", im=noise(rnd, 35, 9, "L").convert("1"))
+    check("png.ico", im=noise(rnd, 48, 48, "RGBA"), sizes=[(48, 48)])
+    check("bmp.ico", im=noise(rnd, 32, 32, "RGBA"), sizes=[(32, 32)], bitmap_format="bmp")
     return res
 
 
