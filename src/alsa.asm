@@ -115,6 +115,7 @@ a_start:    resq 1              ; start_threshold
 a_stop:     resq 1              ; stop_threshold
 a_boundary: resq 1
 a_trig:     resq 1              ; millisecondi della partenza
+a_zend:     resq 1              ; DRAIN: silenzio scritto fin qui (frame assoluto)
 
 section .data
 align 8
@@ -509,8 +510,21 @@ hw_sync:
     call hw_stop
     mov dword [st_page + MS_STATE], S_XRUN
     jmp .r
-.drain:
-    cmp rax, [ctl_page + MC_APPL]
+.drain:                         ; dopo i dati si suona silenzio: QEMU ha ancora
+    add rax, [a_bsize]          ; qualche decina di ms nella sua coda, che uscirebbero
+    mov rsi, rax                ; solo alla partenza seguente
+    sub rsi, [a_zend]
+    jle .dz
+    mov rdi, [a_zend]
+    mov [a_zend], rax
+    call zero_ring
+.dz:
+    mov eax, [a_rate]           ; finita: 50 ms oltre l'ultimo frame
+    xor edx, edx
+    mov ecx, 20
+    div ecx
+    add rax, [ctl_page + MC_APPL]
+    cmp [a_hw], rax
     jl .r
     call hw_stop
     mov dword [st_page + MS_STATE], S_SETUP
@@ -1548,6 +1562,8 @@ pcm_ioctl:
 .dr3:
     mov rsi, rax
     mov rdi, [ctl_page + MC_APPL]
+    lea rax, [rdi + rsi]
+    mov [a_zend], rax
     call zero_ring
     mov dword [st_page + MS_STATE], S_DRAINING
 .drw:
