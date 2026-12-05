@@ -2749,6 +2749,14 @@ parse_object:                   ; il token e' '{'
     call next_token
     call parse_assign
     mov [r13 + JN_B], rax
+    cmp dword [rax], E_FUNC         ; { k: function () {} }: la funzione si chiama k
+    jne .link
+    cmp qword [rax + JN_NAME], 0
+    jne .link
+    test dword [r13 + JN_FLAGS], 1
+    jnz .link
+    mov rcx, [r13 + JN_A]
+    mov [rax + JN_NAME], rcx
     jmp .link
 .method:                        ; metodo: nome(parametri) { ... }
     IFNP '(', .bad

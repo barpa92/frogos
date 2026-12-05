@@ -2278,6 +2278,21 @@ js_lib_init:
     push rbx
     push r12
     call big_init
+    ; i prototipi della libreria: i loro metodi non sono enumerabili (for-in, Object.keys)
+    mov rax, [proto_object]
+    or dword [rax + O_FLAGS], OF_ALLNE
+    mov rax, [proto_function]
+    or dword [rax + O_FLAGS], OF_ALLNE
+    mov rax, [proto_array]
+    or dword [rax + O_FLAGS], OF_ALLNE
+    mov rax, [proto_string]
+    or dword [rax + O_FLAGS], OF_ALLNE
+    mov rax, [proto_number]
+    or dword [rax + O_FLAGS], OF_ALLNE
+    mov rax, [proto_boolean]
+    or dword [rax + O_FLAGS], OF_ALLNE
+    mov rax, [proto_error]
+    or dword [rax + O_FLAGS], OF_ALLNE
     ; prototipo dei generatori
     mov rdi, [proto_object]
     call obj_new

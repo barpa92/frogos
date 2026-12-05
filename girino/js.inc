@@ -27,7 +27,8 @@ OF_FROZEN   equ 256             ; Object.freeze: le proprieta' proprie non si sc
 OF_NOEXT    equ 512             ; preventExtensions (anche seal/freeze): niente proprieta' nuove
 OF_SEALED   equ 1024            ; seal/freeze: niente delete
 OF_NONENUM  equ 2048            ; ha chiavi non enumerabili, elencate nell'oggetto nascosto "\x01ne"
-OF_USER     equ OF_FROZEN | OF_NOEXT | OF_SEALED | OF_NONENUM             ; prototype o costruttore di una classe: i suoi metodi non si elencano
+OF_ALLNE    equ 4096            ; nessuna chiave enumerabile (prototipi e costruttori della libreria)
+OF_USER     equ OF_FROZEN | OF_NOEXT | OF_SEALED | OF_NONENUM | OF_ALLNE             ; prototype o costruttore di una classe: i suoi metodi non si elencano
 O_PROTO     equ 8
 O_PROPS     equ 16              ; coppie (chiave interna, valore), 16 byte ciascuna
 O_COUNT     equ 24              ; dword

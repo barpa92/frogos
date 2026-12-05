@@ -69,3 +69,17 @@ console.log(new C().g()); console.log(new C().f());
   console.log(Object.keys(p).join(), JSON.stringify(p), p.x, Object.getOwnPropertyDescriptor(p, "x").enumerable, JSON.stringify({ ...p }));
   var sl = Object.seal({ q: 1 }); sl.q = 5; sl.z = 1; delete sl.q; console.log(sl.q, sl.z, Object.isSealed(sl), Object.isExtensible(sl));
 })();
+// ---- nomi e length delle funzioni, toPrimitive, hasInstance, for-in ereditato, toSorted (4/12) ----
+(function () {
+  function f(a, b) { return 1 } var g = f.bind(null, 2);
+  console.log(g.name, g.length, f.length, ({ m() { } }).m.name, ({ k: function () { } }).k.name, ((a, b = 1, ...c) => 1).length, (function ([a], { b }) { }).length);
+  var o = { [Symbol.toPrimitive](h) { return h == "number" ? 42 : "s" } };
+  console.log(+o, `${o}`, o + "", o * 2, String(o));
+  try { String({ [Symbol.toPrimitive]() { return {} } }) } catch (e) { console.log(e.constructor.name) }
+  class E { static [Symbol.hasInstance](x) { return x === 1 } } class F extends E { }
+  console.log(1 instanceof E, [] instanceof Object, 2 instanceof E, 1 instanceof F);
+  var p = Object.create({ p: 1, a: 3 }); p.a = 2; var r = []; for (var k in p) r.push(k); console.log(r.join());
+  class A { m() { } } var x = new A(); x.z = 1; r = []; for (k in x) r.push(k); console.log(r.join(), Object.keys(Array.prototype).length, Object.keys(Math).length);
+  var a = [3, 1, 2]; console.log(a.toSorted().join(), a.toReversed().join(), a.with(0, 9).join(), a.toSpliced(0, 1).join(), a.join());
+  console.log(typeof Symbol.unscopables, typeof Symbol.split);
+})();

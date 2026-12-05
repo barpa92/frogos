@@ -32,7 +32,8 @@ ret_val:        resq 1
 call_depth:     resq 1
 with_pair:      resq 2          ; coppia provvisoria (nome, valore) per i nomi trovati in un with
 with_obj:       resq 1
-k_ne:           resq 1          ; la chiave nascosta "\x01ne" (elenco delle non enumerabili)
+k_ne:           resq 1
+k_hasinst:      resq 1          ; la chiave nascosta "\x01ne" (elenco delle non enumerabili)
 global_scope:   resq 1
 cur_scope_hint: resq 1
 keys_all:       resb 1          ; collect_keys: 1 = anche le non enumerabili
@@ -2481,6 +2482,39 @@ instance_of:
     cmp eax, C_NATIVE
     jne .bad
 .ok:
+    cmp eax, C_FUNCTION         ; static [Symbol.hasInstance](x) di una classe
+    jne .nohi
+    mov rsi, [k_hasinst]
+    test rsi, rsi
+    jnz .hk
+    lea rdi, [c_hasinst]
+    call intern_c
+    mov [k_hasinst], rax
+    mov rsi, rax
+.hk:
+    mov rdi, r12
+    call obj_get
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .nohi
+    mov rcx, PTR_MASK
+    and rcx, rax
+    cmp dword [rcx + O_CLASS], C_FUNCTION
+    jne .nohi
+    push rbx
+    push rbx
+    mov rdi, rax
+    mov rsi, OBJ_TAG
+    or rsi, r12
+    mov rdx, rsp
+    mov ecx, 1
+    call call_function
+    add rsp, 16
+    mov rdi, rax
+    call to_bool
+    jmp .r
+.nohi:
     mov rax, rbx
     shr rax, 48
     cmp eax, 0xFFFB
@@ -2917,6 +2951,68 @@ ne_has:
     xor eax, eax
     ret
 c_ne: db 1, "ne", 0
+c_hasinst: db 2, "Symbol.hasInstance", 3, "w", 0
+
+; forin_protos: rdi = oggetto, rsi = array delle chiavi (puntatore): for-in elenca anche le chiavi
+; enumerabili dei prototipi (non quelli della libreria, segnati OF_ALLNE), senza doppioni
+forin_protos:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rsi
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .r
+    mov rbx, PTR_MASK
+    and rbx, rdi
+.p:
+    mov rbx, [rbx + O_PROTO]
+    test rbx, rbx
+    jz .r
+    cmp dword [rbx + O_CLASS], C_OBJECT
+    jne .p
+    test dword [rbx + O_FLAGS], OF_ALLNE
+    jnz .p
+    cmp dword [rbx + O_COUNT], 0
+    je .p
+    xor edi, edi
+    call arr_new
+    mov r13, rax
+    mov rdi, OBJ_TAG
+    or rdi, rbx
+    mov rsi, r13
+    call collect_keys
+    xor r14d, r14d
+.k:
+    cmp r14d, [r13 + O_LENGTH]
+    jae .p
+    mov rax, [r13 + O_X]
+    mov r15, [rax + r14*8]
+    inc r14d
+    mov rax, [r12 + O_X]            ; c'e' gia'?
+    mov ecx, [r12 + O_LENGTH]
+.d:
+    test ecx, ecx
+    jz .add
+    dec ecx
+    cmp [rax + rcx*8], r15
+    je .k
+    jmp .d
+.add:
+    mov rdi, r12
+    mov rsi, r15
+    call arr_push
+    jmp .k
+.r:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
 
 collect_keys:
     push rbx
@@ -2993,6 +3089,10 @@ collect_keys:
 .pn:
     cmp byte [keys_all], 0          ; chiavi segnate non enumerabili (defineProperty)
     jne .pn2
+    cmp dword [rbx + O_CLASS], C_TYPED
+    je .pn2
+    test dword [rbx + O_FLAGS], OF_ALLNE
+    jnz .pskip
     test dword [rbx + O_FLAGS], OF_NONENUM
     jz .pn2
     cmp dword [rbx + O_CLASS], C_TYPED
@@ -5491,7 +5591,12 @@ ex_forin:
     call iterate_to_array
     jmp .go
 .keys:
+    push rdi
+    push rsi
     call collect_keys
+    pop rsi
+    pop rdi
+    call forin_protos
 .go:
     xor ebp, ebp
 .l:

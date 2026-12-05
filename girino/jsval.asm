@@ -101,7 +101,8 @@ c_tostring: db "toString", 0
 c_message:  db "message", 0
 c_name:     db "name", 0
 c_valueof:  db "valueOf", 0
-c_toprim:   db "__toPrim", 0
+c_noprim:   db "Cannot convert object to primitive value", 0
+c_toprim:   db 2, "Symbol.toPrimitive", 3, "w", 0
 c_default:  db "default", 0
 c_func_text: db "function () { [native code] }", 0
 c_error:    db "Error", 0
@@ -899,6 +900,40 @@ get_member:
     jne .nl2
     jmp fn_prototype_get        ; il prototipo di una funzione nasce al primo uso
 .nl2:
+    cmp eax, C_FUNCTION         ; length di una funzione: propria, o i parametri prima del primo predefinito/resto
+    jne .nl3
+    cmp rsi, [k_length]
+    jne .nl3
+    push rdi
+    push rsi
+    call obj_find
+    pop rsi
+    pop rdi
+    test rax, rax
+    jz .flen
+    mov rax, [rax + 8]
+    ret
+.flen:
+    mov rcx, [rdi + O_X]
+    mov rcx, [rcx + JN_A]
+    xor eax, eax
+.fll:
+    test rcx, rcx
+    jz .fld
+    cmp dword [rcx + JN_TYPE], E_IDENT
+    jne .fld
+    cmp dword [rcx + JN_OP], 0
+    jne .fld
+    cmp qword [rcx + JN_B], 0
+    jne .fld
+    inc eax
+    mov rcx, [rcx + JN_NEXT]
+    jmp .fll
+.fld:
+    cvtsi2sd xmm0, eax
+    movq rax, xmm0
+    ret
+.nl3:
     cmp rsi, [k_name]           ; nome di una funzione: proprio, o quello della dichiarazione
     jne .nf
     cmp eax, C_FUNCTION
@@ -919,7 +954,10 @@ get_member:
     cmp dword [rdi + O_CLASS], C_FUNCTION
     jne .fr
     mov rcx, [rdi + O_X]
+    mov rdx, [rcx + JN_NAME]    ; senza nome proprio: quello dedotto (metodo, var f = function)
     mov rcx, [rcx + JN_C]
+    test rcx, rcx
+    cmovz rcx, rdx
     test rcx, rcx
     jz .fr
     mov rax, STR_TAG
@@ -1562,6 +1600,25 @@ to_string:
     and rax, rcx
     ret
 .obj:
+    push rdi
+    mov rcx, PTR_MASK
+    and rdi, rcx
+    mov rsi, [k_toprim]         ; [Symbol.toPrimitive]("string") se c'e'
+    call obj_get
+    pop rdi
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .objs
+    mov esi, 2
+    call to_prim
+    mov rdi, rax
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne to_string
+    lea rdi, [c_noprim]
+    call throw_type
+.objs:
     mov rcx, PTR_MASK
     and rdi, rcx
     jmp obj_to_string

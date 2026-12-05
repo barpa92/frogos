@@ -86,11 +86,14 @@ Object.prototype.valueOf = function () { return this; };
 Function.prototype.bind = function (t) {
   var f = this, a = [], i;
   for (i = 1; i < arguments.length; i++) a.push(arguments[i]);
-  return function () {
+  var g = function () {
     var b = a.slice(), j;
     for (j = 0; j < arguments.length; j++) b.push(arguments[j]);
     return f.apply(t, b);
   };
+  Object.defineProperty(g, "name", { value: "bound " + (typeof f.name === "string" ? f.name : ""), configurable: true });
+  Object.defineProperty(g, "length", { value: Math.max(0, (f.length | 0) - a.length), configurable: true });
+  return g;
 };
 
 // ---- Array -------------------------------------------------------------------------------
@@ -828,7 +831,7 @@ function __civil(t) {
     return __DAY[get.Day(this._t)] + ", " + __p2(c[2]) + " " + __MON[c[1] - 1] + " " + y4(this._t) + " " + hms(this._t) + " GMT";
   };
 })(Date.prototype);
-Object.defineProperty(Date.prototype, "__toPrim", { value: function (h) { return h === "number" ? this._t : this.toString(); } });
+Object.defineProperty(Date.prototype, Symbol.toPrimitive, { configurable: true, value: function (h) { if (h !== "number" && h !== "string" && h !== "default") throw new TypeError("Invalid hint: " + h); return h === "number" ? this._t : this.toString(); } });
 function __p2(n) { return n < 10 ? '0' + n : String(n); }
 
 // ---- JSON -----------------------------------------------------------------------------------------------------
@@ -2881,6 +2884,12 @@ Object.isExtensible = function (o) { return (typeof o === "object" && o !== null
     else for (var w of Array.from(it)) { w = await w; r.push(f ? await f.call(th, w, i++) : w); }
     return r;
   });
+  def(AP, "toSorted", function (f) { if (f !== undefined && typeof f !== "function") throw new TypeError("The comparison function must be either a function or undefined"); return AP.slice.call(this).sort(f); });
+  def(AP, "toReversed", function () { var n = this.length, r = new Array(n), i; for (i = 0; i < n; i++) r[i] = this[n - 1 - i]; return r; });
+  def(AP, "toSpliced", function () { var r = AP.slice.call(this); AP.splice.apply(r, arguments); return r; });
+  def(AP, "with", function (i, v) { var n = this.length, k = Math.trunc(Number(i)) || 0; if (k < 0) k += n; if (k < 0 || k >= n) throw new RangeError("Invalid index : " + i); var r = AP.slice.call(this); r[k] = v; return r; });
+  if (!Symbol.unscopables) Symbol.unscopables = "\x02Symbol.unscopables\x03w";
+  if (!Symbol.match) { Symbol.match = "\x02Symbol.match\x03w"; Symbol.matchAll = "\x02Symbol.matchAll\x03w"; Symbol.replace = "\x02Symbol.replace\x03w"; Symbol.search = "\x02Symbol.search\x03w"; Symbol.split = "\x02Symbol.split\x03w"; Symbol.isConcatSpreadable = "\x02Symbol.isConcatSpreadable\x03w"; }
   def(Object, "hasOwn", function (o, k) { if (o == null) throw new TypeError("Cannot convert undefined or null to object"); return Object.prototype.hasOwnProperty.call(o, k); });
   def(Object, "groupBy", function (it, f) { var r = Object.create(null), i = 0; for (var v of it) { var k = f(v, i++); k = typeof k === "symbol" ? k : String(k); (r[k] || (r[k] = [])).push(v); } return r; });
   def(Map, "groupBy", function (it, f) { var r = new Map(), i = 0; for (var v of it) { var k = f(v, i++); if (!r.has(k)) r.set(k, []); r.get(k).push(v); } return r; });
@@ -3030,4 +3039,14 @@ Object.isExtensible = function (o) { return (typeof o === "object" && o !== null
   };
   Object.propertyIsEnumerable = undefined;
   Object.prototype.propertyIsEnumerable = function (k) { var h; return __hasOwn(this, k) && !((h = ne(this)) && h[k]) && Object.keys(this).indexOf(String(k)) >= 0; };
+})();
+// i metodi della libreria (assegnati, quindi enumerabili) non compaiono in for-in/Object.keys, come nei browser
+(function () {
+  var names = ["Object", "Function", "Array", "String", "Number", "Boolean", "Symbol", "Error", "TypeError", "RangeError", "SyntaxError",
+    "ReferenceError", "EvalError", "URIError", "AggregateError", "Promise", "Map", "Set", "WeakMap", "WeakSet", "WeakRef", "Date", "RegExp",
+    "ArrayBuffer", "SharedArrayBuffer", "DataView", "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array",
+    "Uint32Array", "Float32Array", "Float64Array", "BigInt", "Iterator", "Proxy", "FinalizationRegistry"], i, c;
+  for (i = 0; i < names.length; i++) { c = globalThis[names[i]]; if (c) { __objFlags(c, 4096); if (c.prototype) __objFlags(c.prototype, 4096); } }
+  [Math, JSON, Reflect, Atomics, Intl, Object.getPrototypeOf(Int8Array.prototype), Object.getPrototypeOf(function* () { }()),
+   Object.getPrototypeOf(Object.getPrototypeOf(function* () { }()))].forEach(function (o) { if (o) __objFlags(o, 4096); });
 })();
