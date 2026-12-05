@@ -34,7 +34,10 @@ with_pair:      resq 2          ; coppia provvisoria (nome, valore) per i nomi t
 with_obj:       resq 1
 k_ne:           resq 1
 k_hasinst:      resq 1
-k_retkw:        resq 1          ; la chiave nascosta "\x01ne" (elenco delle non enumerabili)
+k_retkw:        resq 1
+eval_scope:     resq 1          ; dove gira il codice dell'eval diretto in corso (valore di completamento)
+k_evalname:     resq 1
+direct_eval_scope: resq 1    ; eval diretto: l'ambiente di chi chiama (lo consuma nat_eval)          ; la chiave nascosta "\x01ne" (elenco delle non enumerabili)
 global_scope:   resq 1
 cur_scope_hint: resq 1
 keys_all:       resb 1          ; collect_keys: 1 = anche le non enumerabili
@@ -1554,7 +1557,27 @@ nat_eval:
     push rbx
     push rbp
     push r12
+    push r13
+    push r14
     push qword [last_value]
+    push qword [eval_scope]
+    mov r13, [global_scope]     ; r13 = dove vanno le var, r14 = dove gira il codice
+    mov r14, r13
+    mov rcx, [direct_eval_scope]
+    mov qword [direct_eval_scope], 0
+    test rcx, rcx
+    jz .ind
+    mov r14, rcx                ; diretto: le var nell'ambiente della funzione che chiama
+    mov r13, rcx
+.fs:
+    cmp qword [r13 + SC_KIND], 1
+    je .ind
+    mov rdx, [r13 + SC_PARENT]
+    test rdx, rdx
+    jz .ind
+    mov r13, rdx
+    jmp .fs
+.ind:
     mov rcx, PTR_MASK
     and rax, rcx
     lea rdi, [rax + JS_DATA]
@@ -1563,11 +1586,18 @@ nat_eval:
     mov [last_value], rax
     call js_parse_program
     mov rbx, rax
-    mov rbp, [rbx + JN_D]       ; var del codice: nell'ambito globale
+    cmp r14, [global_scope]     ; diretto: let/const in un ambiente nuovo sopra quello di chi chiama
+    je .nsc
+    mov rdi, r14
+    call scope_new
+    mov r14, rax
+.nsc:
+    mov [eval_scope], r14
+    mov rbp, [rbx + JN_D]       ; var del codice
 .vl:
     test rbp, rbp
     jz .h
-    mov rdi, [global_scope]
+    mov rdi, r13
     mov rsi, [rbp + JN_A]
     push rsi
     push rsi
@@ -1576,7 +1606,7 @@ nat_eval:
     pop rsi
     test rax, rax
     jnz .vn
-    mov rdi, [global_scope]
+    mov rdi, r13
     mov rdx, V_UNDEF
     call scope_define
 .vn:
@@ -1584,17 +1614,21 @@ nat_eval:
     jmp .vl
 .h:
     mov rdi, [rbx + JN_A]
-    mov rsi, [global_scope]
+    mov rsi, r13                ; le funzioni dichiarate vanno con le var
     call hoist_functions
     mov rdi, [rbx + JN_A]
-    mov rsi, [global_scope]
+    mov rsi, r14
     call exec_list
     mov rax, [last_value]
+    pop qword [eval_scope]
     pop qword [last_value]
+    pop r14
+    pop r13
     pop r12
     pop rbp
     pop rbx
 .r:
+    mov qword [direct_eval_scope], 0
     ret
 
 ; js_page_init: prepara il mondo JavaScript di una pagina (dopo page_reset)
@@ -1656,6 +1690,9 @@ js_page_init:
     lea rdi, [s_asyncrun]
     call intern_c
     mov [asyncrun_kw], rax
+    lea rdi, [s_evalname]
+    call intern_c
+    mov [k_evalname], rax
     lea rdi, [s_agenrun]
     call intern_c
     mov [agenrun_kw], rax
@@ -1692,6 +1729,7 @@ s_regexf:   db "__regex", 0
 s_taggedf:  db "__tagged", 0
 s_asyncrun: db "__asyncRun", 0
 s_agenrun:  db "__asyncGenRun", 0
+s_evalname: db "eval", 0
 s_agy:      db 1, "agy", 0
 m_genrun:   db "il generatore e' gia' in esecuzione", 0
 m_genout:   db "yield fuori da un generatore", 0
@@ -4170,6 +4208,25 @@ ev_call:
     mov [pending_nt], rax
     mov dword [new_flag], 1
 .go2:
+    mov rax, [rbx + JN_A]       ; eval(...) diretto: il codice vede l'ambiente di chi chiama
+    cmp dword [rax], E_IDENT
+    jne .go3
+    mov rax, [rax + JN_A]
+    cmp rax, [k_evalname]
+    jne .go3
+    mov rax, r14
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .go3
+    mov rax, PTR_MASK
+    and rax, r14
+    cmp dword [rax + O_CLASS], C_NATIVE
+    jne .go3
+    lea rcx, [nat_eval]
+    cmp [rax + O_X], rcx
+    jne .go3
+    mov [direct_eval_scope], r12
+.go3:
     mov rdi, r14
     mov rsi, r15
     mov rdx, rbp
@@ -5374,7 +5431,10 @@ ex_expr:
     mov rsi, r12
     call eval
     cmp r12, [global_scope]     ; valore di completamento (per eval)
+    je .c
+    cmp r12, [eval_scope]
     jne .nc
+.c:
     mov [last_value], rax
 .nc:
     xor eax, eax

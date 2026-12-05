@@ -96,3 +96,12 @@ console.log(new C().g()); console.log(new C().f());
   (async () => { var i = ag(); console.log(JSON.stringify(await i.next()), JSON.stringify(await i.next("X")), JSON.stringify(await i.return(5)));
     var r = []; for await (var z of ag()) r.push(z); console.log(r.join(), Object.prototype.toString.call(ag())); })();
 })();
+// ---- eval diretto nell'ambiente di chi chiama (4/12) ----
+(function () {
+  function f() { var x = 5; return eval("x + 1"); }
+  function g() { var y = 1; eval("var z = y + 10; y = 3"); return y + z; }
+  var ie = eval; globalThis.gx = "glob"; function h() { var gx = "loc"; return [eval("gx"), ie("gx"), (0, eval)("gx")].join(); }
+  function k() { let a = 2; { let b = 3; return eval("a * b"); } }
+  function m() { eval("function inner() { return 9 }"); return inner(); }
+  console.log(f(), g(), h(), k(), m(), eval("1+1"));
+})();
