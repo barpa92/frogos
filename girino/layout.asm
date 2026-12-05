@@ -12,7 +12,7 @@
 bits 64
 %include "g.inc"
 
-extern img_get, url_resolve, cur_url, adv_char, media_video, frame_get
+extern img_get, img_data, url_resolve, cur_url, adv_char, media_video, frame_get
 extern salloc, scratch_reset, get_attr, parse_uint, str_eq_c, style_tree, view_w, media_h
 
 TB_N        equ 0               ; colonne
@@ -1050,14 +1050,15 @@ bg_fill:
     mov eax, [rdx]
     or eax, 0x20202020
     cmp eax, 'data'
-    je .out
+    jne .bgu
+    mov rdi, rdx
+    mov esi, ecx
+    call img_data
+    jmp .bgd
+.bgu:
     mov eax, [rdx + rcx - 4]
     or eax, 0x20202020
     cmp eax, '.svg'
-    je .out
-    cmp eax, '.gif'
-    je .out
-    cmp eax, 'webp'
     je .out
 .chk:
     mov rdi, rsp
@@ -1065,6 +1066,7 @@ bg_fill:
     call url_resolve
     mov rdi, rsp
     call img_get
+.bgd:
     test rax, rax
     jz .out
     mov r12, rax                ; pixel
@@ -1302,6 +1304,17 @@ img_node:
     call get_attr
     test rax, rax
     jz .no
+    cmp rdx, 5
+    jb .url
+    mov ecx, [rax]
+    or ecx, 0x20202020
+    cmp ecx, 'data'
+    jne .url
+    mov rdi, rax
+    mov rsi, rdx
+    call img_data
+    jmp .out
+.url:
     mov rcx, rdx
     mov rdx, rax
     mov rdi, rsp

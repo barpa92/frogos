@@ -9,9 +9,9 @@ HFAST       equ 608
 HCODE_SZ    equ HFAST + 4096
 %include "g.inc"
 
-global img_decode, inflate, img_free, img_alloc, img_get, img_reset, png_decode
+global img_decode, inflate, img_free, img_alloc, img_get, img_reset, png_decode, img_data, data_decode
 extern gif_decode, bmp_decode, ico_decode, anim_reset, webp_decode
-extern fetch
+extern fetch, palloc
 extern jpeg_decode
 
 MAXPIX      equ 16 * 1024 * 1024    ; pixel al massimo
@@ -1309,6 +1309,224 @@ img_get:
     xor edx, edx
     xor ecx, ecx
 .out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; data_decode: rdi = "data:..." , rsi = byte -> rax = contenuto (arena della pagina), rdx = byte
+; (base64 se prima della virgola c'e' ";base64", altrimenti %xx). rax = 0 se non e' un data:
+data_decode:
+    push rbx
+    push r12
+    push r13
+    push r14
+    cmp rsi, 6
+    jb .no
+    mov eax, [rdi]
+    or eax, 0x20202020
+    cmp eax, 'data'
+    jne .no
+    cmp byte [rdi + 4], ':'
+    jne .no
+    lea r12, [rdi + rsi]        ; fine
+    lea rbx, [rdi + 5]
+    xor r14d, r14d              ; 1 = base64
+.m:
+    cmp rbx, r12
+    jae .no
+    cmp byte [rbx], ','
+    je .md
+    lea rax, [rbx + 7]
+    cmp rax, r12
+    ja .mn
+    cmp byte [rbx], ';'
+    jne .mn
+    mov rax, [rbx]
+    mov rcx, 0x00FFFFFFFFFFFFFF
+    and rax, rcx
+    mov rcx, 0x0020202020202000
+    or rax, rcx
+    mov rcx, ';base64'
+    cmp rax, rcx
+    jne .mn
+    mov r14d, 1
+.mn:
+    inc rbx
+    jmp .m
+.md:
+    inc rbx                     ; dati
+    mov rdi, r12
+    sub rdi, rbx
+    inc rdi
+    call palloc
+    test rax, rax
+    jz .no
+    mov r13, rax
+    mov rdi, rax
+    test r14d, r14d
+    jz .pct
+    xor edx, edx                ; riserva di bit
+    xor ecx, ecx                ; quanti
+.b:
+    cmp rbx, r12
+    jae .done
+    movzx eax, byte [rbx]
+    inc rbx
+    cmp al, '='
+    je .done
+    cmp al, '%'                 ; %3D e simili dentro un base64 (capita negli attributi)
+    jne .b1
+    lea r8, [rbx + 2]
+    cmp r8, r12
+    ja .done
+    cmp word [rbx], '3D'
+    je .done
+    add rbx, 2
+    jmp .b
+.b1:
+    lea r8d, [rax - 'A']
+    cmp r8d, 26
+    jb .bv
+    lea r8d, [rax - 'a' + 26]
+    cmp eax, 'a'
+    jb .b2
+    cmp eax, 'z'
+    jbe .bv
+.b2:
+    lea r8d, [rax - '0' + 52]
+    cmp eax, '0'
+    jb .b3
+    cmp eax, '9'
+    jbe .bv
+.b3:
+    mov r8d, 62
+    cmp eax, '+'
+    je .bv
+    cmp eax, '-'
+    je .bv
+    mov r8d, 63
+    cmp eax, '/'
+    je .bv
+    cmp eax, '_'
+    je .bv
+    jmp .b                      ; spazi e altro: si saltano
+.bv:
+    shl edx, 6
+    or edx, r8d
+    add ecx, 6
+    cmp ecx, 8
+    jb .b
+    sub ecx, 8
+    mov eax, edx
+    shr eax, cl
+    stosb
+    jmp .b
+.pct:
+    cmp rbx, r12
+    jae .done
+    movzx eax, byte [rbx]
+    inc rbx
+    cmp al, '%'
+    jne .ps
+    lea r8, [rbx + 2]
+    cmp r8, r12
+    ja .ps
+    movzx eax, byte [rbx]
+    call .hex
+    mov r8d, eax
+    movzx eax, byte [rbx + 1]
+    call .hex
+    shl r8d, 4
+    or eax, r8d
+    add rbx, 2
+.ps:
+    stosb
+    jmp .pct
+.done:
+    mov rax, r13
+    mov rdx, rdi
+    sub rdx, r13
+    jmp .r
+.no:
+    xor eax, eax
+    xor edx, edx
+.r:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.hex:
+    or eax, 0x20
+    sub eax, '0'
+    cmp eax, 10
+    jb .hr
+    sub eax, 'a' - '0' - 10
+    and eax, 15
+.hr:
+    ret
+
+; img_data: rdi = "data:..." (non terminato), rsi = byte -> come img_get (nella stessa cache)
+img_data:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rdi
+    mov r14, rsi
+    mov rax, 0xcbf29ce484222325
+    mov rcx, 0x100000001b3
+    xor edx, edx
+.h:
+    cmp rdx, rsi
+    jae .hd
+    movzx r8d, byte [rdi + rdx]
+    xor rax, r8
+    imul rax, rcx
+    inc rdx
+    jmp .h
+.hd:
+    mov r13, rax
+    xor ebx, ebx
+.f:
+    cmp ebx, [ic_n]
+    jae .miss
+    cmp [ic_hash + rbx * 8], r13
+    je .hit
+    inc ebx
+    jmp .f
+.hit:
+    mov rax, [ic_pix + rbx * 8]
+    mov edx, [ic_w + rbx * 4]
+    mov ecx, [ic_h + rbx * 4]
+    jmp .out
+.miss:
+    cmp ebx, IC_MAX
+    jae .none
+    inc dword [ic_n]
+    mov [ic_hash + rbx * 8], r13
+    mov qword [ic_pix + rbx * 8], 0
+    mov rdi, r12
+    mov rsi, r14
+    call data_decode
+    test rax, rax
+    jz .none
+    mov rdi, rax
+    mov rsi, rdx
+    call img_decode
+    test rax, rax
+    jz .none
+    mov [ic_pix + rbx * 8], rax
+    mov [ic_w + rbx * 4], edx
+    mov [ic_h + rbx * 4], ecx
+    jmp .out
+.none:
+    xor eax, eax
+    xor edx, edx
+    xor ecx, ecx
+.out:
+    pop r14
     pop r13
     pop r12
     pop rbx

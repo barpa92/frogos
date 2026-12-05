@@ -2608,12 +2608,44 @@ apply_decls:
     jmp .nt
 .v:
     inc r12
-    mov r8, r12                 ; valore fino a ';'
+    mov r8, r12                 ; valore fino a ';' (non dentro parentesi o virgolette: url(data:...;base64,...))
+    xor ecx, ecx                ; parentesi aperte
+    xor edx, edx                ; virgoletta aperta
 .ve:
     cmp r12, r13
     jae .vend
-    cmp byte [r12], ';'
+    movzx eax, byte [r12]
+    test edx, edx
+    jz .vq
+    cmp eax, edx
+    jne .vn
+    xor edx, edx
+    jmp .vn
+.vq:
+    cmp al, '"'
+    je .vqo
+    cmp al, "'"
+    je .vqo
+    cmp al, '('
+    je .vpo
+    cmp al, ')'
+    je .vpc
+    test ecx, ecx
+    jnz .vn
+    cmp al, ';'
     je .vend
+    jmp .vn
+.vqo:
+    mov edx, eax
+    jmp .vn
+.vpo:
+    inc ecx
+    jmp .vn
+.vpc:
+    test ecx, ecx
+    jz .vn
+    dec ecx
+.vn:
     inc r12
     jmp .ve
 .vend:
