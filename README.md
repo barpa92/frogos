@@ -594,6 +594,8 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
     girino [URL|file]          apre la finestra (about:home, file, http://)
     girino --js FILE           esegue uno script con il solo motore JavaScript
     girino --run PAGINA [L]    esegue la pagina (file o URL) senza finestra e stampa l'impaginazione
+    girino --img FILE          decodifica un'immagine e scrive larghezza, altezza e pixel ARGB (prove)
+    girino --tab URL L A MODO  una scheda (processo figlio della finestra; vedi sotto)
 
 - **HTML**: parser tollerante, ~90 tag, attributi, entita'.
 - **CSS**: selettori (tag, id, classe, discendente, figlio...), colori, margini, bordi, display, larghezze.
@@ -719,13 +721,55 @@ Costruire stringhe con `s += ...` copia ogni volta (costo quadratico): 3000 aggi
   radio, select e pulsanti, con contorno blu e cursore; scrittura, Backspace/Canc, frecce,
   Home/Fine, maxlength/readonly/disabled, placeholder, password mascherate; eventi
   `keydown/keypress/keyup/input/change/focus/blur/submit`; Invio o clic su submit inviano il
-  modulo (solo GET: l'invio POST ricade su GET). Nessuna selezione di testo ne' copia/incolla.
+  modulo (solo GET: l'invio POST ricade su GET).
 
-- **Immagini**: `<img>` mostra PNG (tutti i tipi di colore, 1-16 bit, palette con trasparenza,
-  interlacciato) e JPEG (baseline/sequenziale, Huffman, 8 bit, grigio e YCbCr, restart); inflate scritto
-  da zero. Dimensione reale o da `width`/`height`, ridotta se piu' larga della riga, con cache per
-  indirizzo; se manca o e' in un formato non supportato resta la cornice con il testo `alt`.
-  Non gestiti: GIF, WebP, SVG, JPEG progressivo, `background-image`, `srcset`, `data:`.
+- **Finestra, schede e barra** (`tabs.inc`, `chrome.inc`): `girino [URL]` e' il processo "ospite" che
+  tiene la finestra Wayland, la striscia delle schede e gli appunti; ogni scheda e' un processo figlio
+  `girino --tab URL L A MODO` (stesso meccanismo degli iframe: socketpair e memoria condivisa con
+  doppio buffer; la storia avanti/indietro sta nella memoria condivisa e sopravvive a un riavvio).
+  Una scheda che si blocca o cade non porta giu' le altre (riparte con una pagina d'errore).
+  Barra: indietro, avanti, ricarica/ferma, home, indirizzo modificabile (testo che non e' un indirizzo:
+  ricerca su DuckDuckGo), lucchetto per HTTPS, stella dei segnalibri; rotellina che gira e barra verde
+  mentre carica; scorrimento morbido; indirizzo del collegamento sotto il puntatore.
+  Tasti: Ctrl-T nuova scheda, Ctrl-W chiude, Ctrl-Shift-T riapre l'ultima chiusa, Ctrl-Tab /
+  Ctrl-Shift-Tab / Ctrl-PagSu/PagGiu' / Ctrl-1..9 cambiano scheda, clic centrale o Ctrl-clic su un
+  collegamento: scheda in secondo piano; Ctrl-L / F6 barra dell'indirizzo, Alt-frecce o Alt-Home
+  indietro/avanti/home, F5 / Ctrl-R ricarica, Esc ferma, Ctrl-D segnalibro, Ctrl-H cronologia,
+  Ctrl-F cerca nella pagina (F3 / Invio successivo, Shift prima, "n di m"), Ctrl +/-/0 zoom (30-300%),
+  Ctrl-A / Ctrl-C / Ctrl-V seleziona, copia e incolla (appunti Wayland: `wl_data_device`), trascinando
+  si seleziona il testo. Clic destro: menu (apri in nuova scheda, copia indirizzo, salva
+  collegamento/immagine, indietro, ricarica, seleziona tutto, copia). Le pagine interne `about:home`,
+  `about:cronologia`, `about:segnalibri` si generano dal profilo: `/mnt/.girino` se il disco e'
+  montato, altrimenti `$HOME/.config/girino` (file `cronologia` e `segnalibri`, righe
+  "URL<tab>titolo"). Risposte `application/*` si salvano in `Scaricati/` (sul disco se c'e'), le
+  immagini aperte da sole hanno una pagina che le mostra. Prova senza finestra:
+  `python3 tools/tabtest.py girino URL L A uscita.png [passi...]` (fa da ospite: clic, trascinamenti,
+  tasti, rotellina, incolla, schermate).
+
+- **Immagini**: `<img>`, `background-image` e indirizzi `data:` (base64 o %xx) mostrano:
+  PNG (tutti i tipi di colore, 1-16 bit, palette con trasparenza, interlacciato; inflate scritto da zero);
+  JPEG baseline, sequenziale e **progressivo** (scansioni DC/AC con raffinamenti, EOBRUN, restart; un
+  progressivo troncato mostra quel che c'e'); **GIF** (`gif.asm`: LZW, tavolozze, trasparenza,
+  interlacciate) anche **animate** (tutti i fotogrammi composti con lo smaltimento 0-3, la scheda li
+  cambia secondo i tempi); **WebP** (`webp.asm`): con perdita (il fotogramma chiave lo decodifica
+  `vp8.asm`, colore sovracampionato come libwebp), senza perdita (`vp8l.asm`: codici prefissi, cache
+  dei colori, LZ77, meta-codici, le quattro trasformazioni) e con alfa (ALPH grezzo o VP8L, filtri);
+  delle animate il primo fotogramma; **BMP** (1/4/8/24/32 bit) e **ICO** (PNG o BMP dentro, la piu'
+  grande); **SVG** (`svg.asm`, sotto). Dimensione reale o da `width`/`height`, ridotta se piu' larga della
+  riga, con cache per indirizzo; se manca o non si decodifica resta la cornice con il testo `alt`.
+  Prove: `python3 tools/imgtest.py girino` confronta ogni formato con PIL (46 casi, alfa compreso).
+  Non gestiti: `srcset`, WebP animate (si vede il primo fotogramma).
+- **SVG** (`svg.asm`): `<svg>` nella pagina e file SVG come immagine. Forme `path` (tutti i comandi,
+  archi e curve), `rect` (anche rx), `circle`, `ellipse`, `line`, `polygon`, `polyline`, dentro `g`/`svg`
+  annidati con `transform`; riempimento nonzero/evenodd con antialiasing, contorni (`stroke`,
+  `stroke-width`, giunzioni tonde), `opacity`/`fill-opacity`/`stroke-opacity`, `currentColor`, fill e
+  stroke ereditati da attributi e CSS (proprieta' `fill`, `stroke`, `stroke-width`), `viewBox` e misure
+  da width/height (px, em, %), `<use href="#id">` con `<symbol>` (sprite di icone). `/>` chiude gli
+  elementi dentro `<svg>`. Mancano gradienti (si usa il colore ereditato), `<text>`, clip e maschere,
+  e i fogli `<style>` dentro un file SVG.
+- **Flex**: `display:flex` (e `inline-flex`) in riga senza a capo si impagina come una riga di tabella
+  anonima: i figli affiancati, larghi quanto il contenuto. `flex-direction: column`, `flex-wrap: wrap`
+  e i flex con testo diretto restano a blocco. Mancano grow/shrink, justify-content, gap, grid.
 
 - **Font proporzionale**: il testo della pagina usa avanzamenti per carattere ricavati dal font 8x16
   del kernel (inchiostro del glifo + 1 px, margine sinistro tolto); `<pre>`, campi di modulo e
