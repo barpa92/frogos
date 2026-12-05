@@ -44,6 +44,13 @@ dns_ip:     resd 1
 recv_buf:   resq 1              ; buffer della risposta in corso (0 = nessuno)
 tls_msgbuf: resb 96
 port:       resd 1
+kc_fd1:     resd 1              ; connessione tenuta aperta (keep-alive): descrittore + 1, 0 = nessuna
+kc_port:    resd 1
+kc_tls:     resd 1
+kc_reused:  resd 1              ; la richiesta in corso usa una connessione riusata
+kc_done:    resd 1              ; la risposta e' finita da sola (lunghezza nota): la connessione si puo' tenere
+sig_done:   resd 1
+kc_host:    resb 256
 
 section .rodata
 m_tls:      db "Connessione sicura (TLS) non riuscita (errore -", 0
@@ -68,7 +75,7 @@ r_tail:     db 13, 10, "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Ge
             db "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", 13, 10
             db "Accept-Language: it-IT,it;q=0.9,en-US;q=0.6,en;q=0.4", 13, 10
             db "Accept-Encoding: gzip, deflate, br", 13, 10
-            db "Connection: close", 13, 10, 0
+            db "Connection: keep-alive", 13, 10, 0
 r_clen:     db "Content-Length: ", 0
 r_ref:      db "Referer: ", 0
 r_cookie:   db "Cookie: ", 0
@@ -80,11 +87,12 @@ h_location: db "location:", 0
 h_te:       db "transfer-encoding:", 0
 h_clen:     db "content-length:", 0
 h_cenc:     db "content-encoding:", 0
+h_conn:     db "connection:", 0
 m_enc:      db "Risposta compressa non valida o in una codifica non supportata.", 0
 k_chunked:  db "chunked", 0
 
 section .text
-global http_fetch
+global http_fetch, kc_drop
 extern tls_connect, tls_send, tls_recv, tls_alert
 
 ; --- piccoli attrezzi -------------------------------------------------------------------
@@ -931,6 +939,7 @@ http_fetch:
     mov qword [resp_hdr], 0
     mov qword [resp_hlen], 0
     call cookie_init            ; nel processo principale, prima dei figli del precaricamento
+    call ignore_sigpipe
     mov rsi, rdi
     lea rdi, [http_url]
     call copy_cstr
@@ -1025,6 +1034,13 @@ http_fetch:
     jmp .pcopy
 .pend2:
     mov byte [rdi], 0
+    call kc_take                ; connessione gia' aperta con lo stesso server?
+    jc .newconn
+    mov ebx, eax
+    mov dword [kc_reused], 1
+    jmp .req
+.newconn:
+    mov dword [kc_reused], 0
     ; indirizzo del server
     lea rdi, [host_buf]
     call resolve_host
@@ -1169,6 +1185,7 @@ http_fetch:
     call .send
     jc .closefail
 .sent:
+    mov dword [kc_done], 0
     mov edi, RMAX
     call palloc
     mov [recv_buf], rax
@@ -1198,6 +1215,7 @@ http_fetch:
     mov rdi, r12
     mov rsi, r13
     call resp_complete
+    mov [kc_done], eax
     test eax, eax
     jnz .done
     jmp .trecv
@@ -1222,6 +1240,7 @@ http_fetch:
     mov rdi, r12
     mov rsi, r13
     call resp_complete
+    mov [kc_done], eax
     test eax, eax
     jnz .done
     jmp .recv
@@ -1231,8 +1250,12 @@ http_fetch:
     mov qword [net_msg], m_time
     jmp .closefail
 .done:
-    mov edi, ebx
-    SYS 3
+    test r13, r13               ; connessione riusata ma chiusa dal server: si rifa' da capo
+    jnz .dkeep
+    cmp dword [kc_reused], 0
+    jne .retry
+.dkeep:
+    call .keep_or_close
     lea rax, [r12 + r13 + 16]   ; dell'arena si tiene solo cio' che e' arrivato
     and rax, -16                ; (piu' lo zero finale): il resto torna libero
     mov [page_ptr], rax
@@ -1361,6 +1384,8 @@ http_fetch:
     mov qword [net_msg], m_bad
     jmp .fail
 .closefail:
+    cmp dword [kc_reused], 0
+    jne .retry
     mov edi, ebx
     SYS 3
     mov rax, [recv_buf]         ; errore prima di ricevere: il buffer
@@ -1378,6 +1403,54 @@ http_fetch:
     pop r12
     pop rbp
     pop rbx
+    ret
+; .retry: la connessione riusata non va piu': la si chiude e si ricomincia con una nuova
+.retry:
+    mov dword [kc_reused], 0
+    mov qword [net_msg], 0
+    mov edi, ebx
+    SYS 3
+    mov rax, [recv_buf]
+    test rax, rax
+    jz .again
+    mov [page_ptr], rax
+    mov qword [recv_buf], 0
+    jmp .again
+; .keep_or_close: risposta finita (r12, r13 byte; ebx = socket): HTTP/1.1, lunghezza nota e niente
+; "Connection: close" -> la connessione resta aperta per la prossima richiesta allo stesso server
+.keep_or_close:
+    cmp dword [kc_done], 0
+    je .kclose
+    cmp r13, 12
+    jb .kclose
+    cmp dword [r12 + 4], '/1.1'
+    jne .kclose
+    mov rsi, r12
+    lea rdx, [r12 + r13]
+    mov rdi, h_conn
+    call hdr_find
+    test rax, rax
+    jz .kkeep
+    cmp rcx, 5
+    jb .kkeep
+    mov edx, [rax]
+    or edx, 0x20202020
+    cmp edx, 'clos'
+    je .kclose
+.kkeep:
+    lea eax, [rbx + 1]
+    mov [kc_fd1], eax
+    mov eax, [port]
+    mov [kc_port], eax
+    mov eax, [use_tls]
+    mov [kc_tls], eax
+    lea rdi, [kc_host]
+    lea rsi, [host_buf]
+    call copy_cstr
+    ret
+.kclose:
+    mov edi, ebx
+    SYS 3
     ret
 ; .cookies: rdi = fine della richiesta -> aggiunge "Cookie: ..." se ce ne sono; rdi avanza
 .cookies:
@@ -1701,6 +1774,74 @@ tls_errmsg:
     jmp .d2
 .dret:
     ret
+
+; kc_take: (host_buf, port, use_tls) -> CF = 0 e eax = descrittore se la connessione tenuta aperta e'
+; con lo stesso server ed e' ancora viva (niente dati ne' chiusura in attesa); altrimenti la chiude, CF = 1
+kc_take:
+    mov eax, [kc_fd1]
+    test eax, eax
+    jz .no
+    mov eax, [port]
+    cmp eax, [kc_port]
+    jne .drop
+    mov eax, [use_tls]
+    cmp eax, [kc_tls]
+    jne .drop
+    lea rsi, [host_buf]
+    lea rdi, [kc_host]
+.c: mov al, [rsi]
+    cmp al, [rdi]
+    jne .drop
+    inc rsi
+    inc rdi
+    test al, al
+    jnz .c
+    mov edi, [kc_fd1]
+    dec edi
+    xor esi, esi
+    call poll_in                ; qualcosa da leggere ora = chiusa (o spazzatura): non si usa
+    test eax, eax
+    jnz .drop
+    mov eax, [kc_fd1]
+    dec eax
+    mov dword [kc_fd1], 0
+    clc
+    ret
+.drop:
+    call kc_drop
+.no:
+    stc
+    ret
+
+; kc_drop: chiude la connessione tenuta aperta (anche nei figli del precaricamento, che ne hanno una copia)
+kc_drop:
+    mov edi, [kc_fd1]
+    test edi, edi
+    jz .r
+    dec edi
+    SYS 3
+    mov dword [kc_fd1], 0
+.r: ret
+
+; ignore_sigpipe: scrivere su una connessione chiusa dal server non deve uccidere Girino
+ignore_sigpipe:
+    cmp dword [sig_done], 0
+    jne .r
+    mov dword [sig_done], 1
+    sub rsp, 40
+    mov qword [rsp], 1          ; SIG_IGN
+    mov qword [rsp + 8], 0
+    mov qword [rsp + 16], 0
+    mov qword [rsp + 24], 0
+    push rdi
+    mov edi, 13                 ; SIGPIPE
+    lea rsi, [rsp + 8]
+    xor edx, edx
+    mov r10d, 8
+    SYS 13
+    pop rdi
+    add rsp, 40
+.r: ret
 
 ; set_referrer: rdi = indirizzo (C) o 0: da ora le richieste partono da questo documento
 set_referrer:

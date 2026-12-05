@@ -64,6 +64,15 @@ def risposta(path, req=b""):
         return h + ["Content-Encoding: gzip", "Content-Length: %d" % len(z)], z, True
     if path == "/rotto":
         return h + ["Content-Encoding: gzip"], b"\x1f\x8b\x08\x00" + b"spazzatura" * 5, True
+    if path == "/ka":
+        b = (b"<html><body><script>var n = 0; for (var i = 0; i < 5; i++) n += __fetch('/x' + i).length;"
+             b"console.log('letti ' + n); __fetch('/chiudi'); console.log('dopo ' + __fetch('/y').length);</script></body></html>")
+        return h + ["Content-Length: %d" % len(b)], b, False
+    if path in ("/x0", "/x1", "/x2", "/x3", "/x4", "/y"):
+        b = b"dato " + path.encode()
+        return h + ["Content-Length: %d" % len(b)], b, False
+    if path == "/chiudi":
+        return h + ["Content-Length: 2", "Connection: close"], b"ok", True
     if path.startswith("/rimanda/"):
         n = int(path.split("/")[2])
         loc = "/rimanda/%d" % (n - 1) if n > 1 else "/lungo-aperto"
@@ -75,29 +84,36 @@ def risposta(path, req=b""):
     return ["HTTP/1.1 404 Not Found", "Content-Length: 9"], b"non c'e'\n", True
 
 
+conn = [0]
+
+
 def servi(c):
+    conn[0] += 1
     try:
         if muto[0]:                        # accetta e tace (HTTP e TLS): Girino deve arrendersi da solo
             time.sleep(40); c.close(); return
-        req = b""
-        while b"\r\n\r\n" not in req:
-            d = c.recv(4096)
-            if not d: return
-            req += d
-        path = req.split(b" ")[1].decode()
-        h, body, chiudi = risposta(path, req)
-        c.sendall(("\r\n".join(h) + "\r\n\r\n").encode())
-        if body is None:
-            for i in range(10):
-                c.sendall(b"goccia %d\n" % i); time.sleep(0.3)
-        else:
-            for i in range(0, len(body), 1000):     # a pezzi, come una rete vera
-                c.sendall(body[i:i + 1000])
-        if not chiudi:
-            time.sleep(30)                          # il server "dimentica" di chiudere
-        c.close()
+        c.settimeout(30)
+        while True:                        # HTTP/1.1: piu' richieste sulla stessa connessione
+            req = b""
+            while b"\r\n\r\n" not in req:
+                d = c.recv(4096)
+                if not d: return
+                req += d
+            path = req.split(b" ")[1].decode()
+            h, body, chiudi = risposta(path, req)
+            c.sendall(("\r\n".join(h) + "\r\n\r\n").encode())
+            if body is None:
+                for i in range(10):
+                    c.sendall(b"goccia %d\n" % i); time.sleep(0.3)
+            else:
+                for i in range(0, len(body), 1000):     # a pezzi, come una rete vera
+                    c.sendall(body[i:i + 1000])
+            if chiudi:
+                break                      # altrimenti resta aperta (30 s) per la prossima richiesta
     except OSError:
         pass
+    finally:
+        c.close()
 
 
 s = socket.socket(); s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -134,6 +150,13 @@ righe = [l for l in r.stdout.decode(errors="replace").splitlines() if l[:3] in (
 ok = righe == ["js: v=2", "js2: v=2; j=9", "srv: Cookie: h=1; v=2; j=9"]
 male += not ok
 print("%s %-16s %s" % ("ok  " if ok else "MALE", "document.cookie", " | ".join(righe)))
+# keep-alive: piu' richieste sulla stessa connessione (e ripresa quando il server la chiude)
+conn[0] = 0
+r = subprocess.run([G, "--run", "http://127.0.0.1:%d/ka" % port, "800"], capture_output=True, env=env, timeout=60)
+righe = [l for l in r.stdout.decode(errors="replace").splitlines() if l.startswith(("letti", "dopo"))]
+ok = righe == ["letti 40", "dopo 7"] and conn[0] == 2
+male += not ok
+print("%s %-16s %s, %d connessioni (attese 2)" % ("ok  " if ok else "MALE", "keep-alive", righe, conn[0]))
 muto[0] = True
 for url in ("http://127.0.0.1:%d/muto" % port, "https://127.0.0.1:%d/muto" % port):
     t = time.time()

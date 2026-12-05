@@ -13,7 +13,7 @@
 bits 64
 %include "g.inc"
 
-extern palloc, memcpy_, cstr_len, fetch, url_resolve, get_attr, cur_url, net_msg, final_url
+extern palloc, memcpy_, cstr_len, fetch, url_resolve, get_attr, cur_url, net_msg, final_url, kc_drop
 
 PF_MAX      equ 128             ; risorse per pagina
 PF_PAR      equ 6               ; download contemporanei (come i browser per sito)
@@ -364,6 +364,7 @@ pf_spawn:
     mov edi, [pf_fds]
     SYS 3
     mov dword [pf_n], 0         ; il figlio non usa la tabella (fetch non deve trovarci nulla)
+    call kc_drop                ; ne' la connessione tenuta aperta dal padre
     mov rdi, [rbx + E_URL]
     call fetch
     push rax
