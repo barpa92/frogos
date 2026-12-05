@@ -92,7 +92,7 @@ def run_all(binary):
         if ok:                          # i pixel del tutto trasparenti valgono 0 (il colore non conta)
             clr = lambda b: b"".join(b[i:i + 4] if b[i + 3] else bytes(4) for i in range(0, len(b), 4))
             ref, got = (ref[0], ref[1], clr(ref[2])), (got[0], got[1], clr(got[2]))
-            mx = max(abs(a - b) for i, (a, b) in enumerate(zip(ref[2], got[2])) if i % 4 != 3 or tol == 0 and a != b)
+            mx = max(abs(a - b) for a, b in zip(ref[2], got[2]))
             ok = mx <= tol
         res.append((name, ok))
 
@@ -130,6 +130,17 @@ def run_all(binary):
     check("one.bmp", im=noise(rnd, 35, 9, "L").convert("1"))
     check("png.ico", im=noise(rnd, 48, 48, "RGBA"), sizes=[(48, 48)])
     check("bmp.ico", im=noise(rnd, 32, 32, "RGBA"), sizes=[(32, 32)], bitmap_format="bmp")
+    # WebP senza perdita (trasformazioni, cache, tavolozza) e con perdita (VP8, alfa)
+    check("ll.webp", im=noise(rnd, 37, 23, "RGB"), lossless=True)
+    check("lla.webp", im=noise(rnd, 31, 17, "RGBA"), lossless=True, exact=True)
+    check("lls.webp", im=smooth(120, 80), lossless=True, method=6)
+    check("llp.webp", im=smooth(64, 48).quantize(12).convert("RGB"), lossless=True)
+    check("llbig.webp", im=smooth(400, 300), lossless=True, quality=100)
+    check("lossy.webp", im=smooth(100, 75), tol=3, quality=90)
+    check("lossyn.webp", im=noise(rnd, 33, 21, "RGB"), tol=3, quality=80)
+    a = smooth(60, 40).convert("RGBA")
+    a.putalpha(Image.linear_gradient("L").resize((60, 40)))
+    check("lossya.webp", im=a, tol=3, quality=90)
     return res
 
 

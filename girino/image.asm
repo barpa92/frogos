@@ -10,7 +10,7 @@ HCODE_SZ    equ HFAST + 4096
 %include "g.inc"
 
 global img_decode, inflate, img_free, img_alloc, img_get, img_reset, png_decode
-extern gif_decode, bmp_decode, ico_decode, anim_reset
+extern gif_decode, bmp_decode, ico_decode, anim_reset, webp_decode
 extern fetch
 extern jpeg_decode
 
@@ -569,6 +569,8 @@ img_decode:
     je bmp_decode
     cmp dword [rdi], 0x00010000     ; ICO
     je ico_decode
+    cmp dword [rdi], 'RIFF'         ; WebP
+    je webp_decode
 .no:
     xor eax, eax
     ret
