@@ -7,7 +7,8 @@ V_UNDEF     equ 0xFFF9000000000000
 V_NULL      equ 0xFFF9000000000001
 V_FALSE     equ 0xFFF9000000000002
 V_TRUE      equ 0xFFF9000000000003
-V_SHORT     equ 0xFFF9000000000009  ; interno: catena con ?. interrotta (diventa undefined alla fine)
+V_SHORT     equ 0xFFF9000000000009
+V_GENRET    equ 0xFFF900000000000A  ; interno: "eccezione" che chiude un generatore con return(v) (salta i catch, esegue i finally)  ; interno: catena con ?. interrotta (diventa undefined alla fine)
 STR_TAG     equ 0xFFFA000000000000
 OBJ_TAG     equ 0xFFFB000000000000
 PTR_MASK    equ 0x0000FFFFFFFFFFFF
@@ -97,6 +98,7 @@ JF_LET      equ 32
 JF_GEN      equ 64              ; function* (anche async: e' un generatore pilotato da una Promise)
 JF_ASYNC    equ 128
 JF_STRICT   equ 256             ; codice strict: this resta undefined nelle chiamate semplici
+JF_AGEN     equ 512             ; async function*: la pilota __asyncGenRun (gli yield sono marcati, flag 4)
 
 ; tipi di nodo: espressioni
 E_NUM       equ 1

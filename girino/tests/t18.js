@@ -83,3 +83,16 @@ console.log(new C().g()); console.log(new C().f());
   var a = [3, 1, 2]; console.log(a.toSorted().join(), a.toReversed().join(), a.with(0, 9).join(), a.toSpliced(0, 1).join(), a.join());
   console.log(typeof Symbol.unscopables, typeof Symbol.split);
 })();
+// ---- return() dei generatori con finally, chiusura degli iteratori, async function* (4/12) ----
+(function () {
+  function* g() { try { yield 1 } catch (e) { console.log("no catch") } finally { console.log("fin") } }
+  var it = g(); it.next(); console.log(JSON.stringify(it.return(9)), JSON.stringify(it.next()));
+  function* h() { try { yield 1 } finally { yield 2; console.log("dopo") } }
+  var j = h(); j.next(); console.log(JSON.stringify(j.return(7)), JSON.stringify(j.next()));
+  for (var v of (function* () { try { yield 1; yield 2 } finally { console.log("chiuso") } })()) break;
+  var o = { i: 0, [Symbol.iterator]() { return this }, next() { return { value: this.i++, done: this.i > 5 } }, return() { console.log("ret"); return { done: true } } };
+  function f() { for (var y of o) return y; } console.log(f());
+  async function* ag() { try { var x = yield 1; console.log("got", x); yield await Promise.resolve(2); } finally { console.log("fin ag") } }
+  (async () => { var i = ag(); console.log(JSON.stringify(await i.next()), JSON.stringify(await i.next("X")), JSON.stringify(await i.return(5)));
+    var r = []; for await (var z of ag()) r.push(z); console.log(r.join(), Object.prototype.toString.call(ag())); })();
+})();

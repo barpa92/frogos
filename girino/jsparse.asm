@@ -1316,6 +1316,9 @@ parse_func_body:
     test rax, rax
     jz .ng
     or dword [rbx + JN_FLAGS], JF_GEN
+    cmp qword [in_async], 0
+    je .ng
+    or dword [rbx + JN_FLAGS], JF_AGEN
 .ng:
     mov r12, [var_list]
     mov r13, [uses_args]
@@ -1521,9 +1524,13 @@ parse_assign:
     mov edi, E_YIELD
     call node_new
     mov rbx, rax
+    cmp qword [in_async], 0         ; in un async function*: yield marcato (4)
+    je .yna
+    mov dword [rbx + JN_FLAGS], 4
+.yna:
     IFNP '*', .y1
     call next_token
-    mov dword [rbx + JN_FLAGS], 1
+    or dword [rbx + JN_FLAGS], 1
     jmp .yarg
 .y1:
     cmp dword [tok_nl], 0

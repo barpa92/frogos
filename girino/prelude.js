@@ -1265,6 +1265,40 @@ function __asyncRun(g) {
   });
 }
 
+// async function*: il generatore produce { "\x01agy": v } per yield e il valore nudo per await
+var __AGP = Object.create(Object.prototype);
+__AGP[Symbol.asyncIterator] = function () { return this; };
+__AGP.next = function (a) { return this.__r("next", a); };
+__AGP.throw = function (a) { return this.__r("throw", a); };
+__AGP.return = function (a) { return this.__r("return", a); };
+__AGP[Symbol.toStringTag] = "AsyncGenerator";
+function __asyncGenRun(g) {
+  var q = [], busy = false, done = false, it = Object.create(__AGP);
+  function isY(v) { return v !== null && typeof v === "object" && __hasOwn(v, "\x01agy"); }
+  function finish(req, ok, v) { busy = false; q.shift(); if (ok) req.res(v); else req.rej(v); pump(); }
+  function pump() {
+    if (busy || !q.length) return;
+    var req = q[0];
+    if (done) {
+      if (req.m === "throw") finish(req, false, req.a);
+      else if (req.m === "return") { busy = true; Promise.resolve(req.a).then(function (v) { finish(req, true, { value: v, done: true }); }, function (e) { finish(req, false, e); }); }
+      else finish(req, true, { value: undefined, done: true });
+      return;
+    }
+    busy = true;
+    (function step(m, a) {
+      var r;
+      try { r = g[m](a); } catch (e) { done = true; finish(req, false, e); return; }
+      if (r.done) { done = true; Promise.resolve(r.value).then(function (v) { finish(req, true, { value: v, done: true }); }, function (e) { finish(req, false, e); }); return; }
+      var v = r.value;
+      if (isY(v)) Promise.resolve(v["\x01agy"]).then(function (x) { finish(req, true, { value: x, done: false }); }, function (e) { step("throw", e); });
+      else Promise.resolve(v).then(function (x) { step("next", x); }, function (e) { step("throw", e); });
+    })(req.m, req.a);
+  }
+  Object.defineProperty(it, "__r", { value: function (m, a) { return new Promise(function (res, rej) { q.push({ m: m, a: a, res: res, rej: rej }); pump(); }); } });
+  return it;
+}
+
 // ---- RegExp: motore a backtracking (continuazioni), compilato in funzioni --------------------------
 function __rxCompile(src, flags) {
   var S = "", N = 0, C = [], pos = 0, plen = src.length, ng = 0, names = [];

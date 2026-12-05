@@ -33,7 +33,8 @@ call_depth:     resq 1
 with_pair:      resq 2          ; coppia provvisoria (nome, valore) per i nomi trovati in un with
 with_obj:       resq 1
 k_ne:           resq 1
-k_hasinst:      resq 1          ; la chiave nascosta "\x01ne" (elenco delle non enumerabili)
+k_hasinst:      resq 1
+k_retkw:        resq 1          ; la chiave nascosta "\x01ne" (elenco delle non enumerabili)
 global_scope:   resq 1
 cur_scope_hint: resq 1
 keys_all:       resb 1          ; collect_keys: 1 = anche le non enumerabili
@@ -1143,6 +1144,10 @@ call_function:
     push rax                    ; async: il generatore lo pilota __asyncRun, che restituisce una Promise
     mov rdi, [global_scope]
     mov rsi, [asyncrun_kw]
+    test dword [rbx + JN_FLAGS], JF_AGEN
+    jz .agn
+    mov rsi, [agenrun_kw]       ; async function*: __asyncGenRun, che restituisce l'iteratore asincrono
+.agn:
     call scope_find
     mov rdi, [rax + 8]
     mov rsi, V_UNDEF
@@ -1651,6 +1656,12 @@ js_page_init:
     lea rdi, [s_asyncrun]
     call intern_c
     mov [asyncrun_kw], rax
+    lea rdi, [s_agenrun]
+    call intern_c
+    mov [agenrun_kw], rax
+    lea rdi, [s_agy]
+    call intern_c
+    mov [k_agy], rax
     lea rdi, [s_regexf]
     call intern_c
     mov [regex_kw], rax
@@ -1680,6 +1691,8 @@ s_drain:    db "__drain", 0
 s_regexf:   db "__regex", 0
 s_taggedf:  db "__tagged", 0
 s_asyncrun: db "__asyncRun", 0
+s_agenrun:  db "__asyncGenRun", 0
+s_agy:      db 1, "agy", 0
 m_genrun:   db "il generatore e' gia' in esecuzione", 0
 m_genout:   db "yield fuori da un generatore", 0
 m_notgen:   db "non e' un generatore", 0
@@ -1719,6 +1732,8 @@ jump_label: resq 1
 draining:   resq 1
 drain_kw:   resq 1
 asyncrun_kw: resq 1
+agenrun_kw: resq 1
+k_agy:      resq 1
 regex_kw:   resq 1
 tagged_kw:  resq 1
 cur_gen:    resq 1
@@ -4606,6 +4621,7 @@ G_DEPTH       equ 104
 G_CALLER_DEPTH equ 112
 G_PREV        equ 120
 G_REG         equ 128
+G_RETV        equ 136           ; return(v): il valore, mentre girano i finally
 G_SIZEOF      equ 144
 GEN_STACK     equ 256*1024
 
@@ -4853,9 +4869,10 @@ gen_yield:
     jne .ret
     mov rdi, rax
     call js_throw
-.ret:                           ; return(v): il generatore finisce qui
-    mov qword [rbx + G_OUTKIND], 1
-    jmp gen_leave
+.ret:                           ; return(v): si esce lanciando V_GENRET, cosi' girano i finally
+    mov [rbx + G_RETV], rax
+    mov rdi, V_GENRET
+    call js_throw
 .r:
     ret
 
@@ -4874,8 +4891,16 @@ gen_tramp:
     mov [rbx + G_XFER], rax
     jmp gen_leave
 .thrown:
-    mov qword [rbx + G_OUTKIND], 2
     mov rax, [exc_val]
+    mov rcx, V_GENRET
+    cmp rax, rcx
+    je .retv
+    mov qword [rbx + G_OUTKIND], 2
+    mov [rbx + G_XFER], rax
+    jmp gen_leave
+.retv:
+    mov qword [rbx + G_OUTKIND], 1
+    mov rax, [rbx + G_RETV]
     mov [rbx + G_XFER], rax
 gen_leave:                      ; rbx = blocco: si torna a chi ci aveva ripreso, per sempre
     mov dword [rbx + G_STATE], 3
@@ -5049,6 +5074,22 @@ ev_yield:
 .na:
     test dword [rbx + JN_FLAGS], 1
     jnz .deleg
+    test dword [rbx + JN_FLAGS], 4
+    jz .plainy
+    push rax                    ; yield di async function*: { "\x01agy": v }, per distinguerlo da await
+    push rax
+    mov rdi, [proto_object]
+    call obj_new
+    mov [rsp + 8], rax
+    mov rdi, rax
+    mov rsi, [k_agy]
+    mov rdx, [rsp]
+    call obj_put
+    pop rax
+    pop rax
+    mov rcx, OBJ_TAG
+    or rax, rcx
+.plainy:
     mov rdi, rax
     call gen_yield
     pop r13
@@ -5720,8 +5761,20 @@ ex_forin:
     call scope_free
     pop rax
 .nofree:
-    LOOPCTL .zero, .out
+    LOOPCTL .close0, .close
     jmp .l
+.close0:
+    xor eax, eax
+.close:                         ; uscita anticipata (break, return): iteratore.return() se c'e'
+    test rbp, rbp
+    jns .out
+    push rax
+    push qword [ret_val]        ; il return() dell'iteratore non deve cambiare il valore restituito
+    mov rdi, r13
+    call iter_close
+    pop qword [ret_val]
+    pop rax
+    jmp .out
 .zero:
     xor eax, eax
 .out:
@@ -5730,6 +5783,36 @@ ex_forin:
     pop r14
     pop r13
     jmp ex_ret
+
+; iter_close: rdi = iteratore: chiama il suo return() se c'e'
+iter_close:
+    push rbx
+    mov rbx, rdi
+    mov rsi, [k_retkw]
+    test rsi, rsi
+    jnz .k
+    lea rdi, [c_retkw]
+    call intern_c
+    mov [k_retkw], rax
+    mov rsi, rax
+.k:
+    mov rdi, rbx
+    call get_member
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .r
+    mov rdi, rax
+    mov rsi, rbx
+    sub rsp, 8
+    mov rdx, rsp
+    xor ecx, ecx
+    call call_function
+    add rsp, 8
+.r:
+    pop rbx
+    ret
+c_retkw: db "return", 0
 
 ex_return:
     mov rax, V_UNDEF
@@ -5812,6 +5895,9 @@ ex_try:
     test r14d, r14d
     jz .afterc
     mov r15, [exc_val]
+    mov rax, V_GENRET               ; return() di un generatore: niente catch, solo finally
+    cmp r15, rax
+    je .afterc
     cmp qword [rbx + JN_C], 0
     je .afterc
     mov rdi, r12
