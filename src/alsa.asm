@@ -27,7 +27,7 @@ extern nabm_port, nam_port, dsp_bufs, dsp_bdl, dsp_vra, audio_present, dsp_hwres
 extern mknode_path
 
 global alsa_init, alsa_busy, alsa_tick, alsa_frame, snd_open, pcm_release, pcm_ioctl, pcm_poll
-global ctl_ioctl, ctl_poll
+global ctl_ioctl, ctl_poll, mixer_ioctl
 
 KERNEL_VMA  equ 0xFFFFFFFF80000000
 EINTR       equ 4
@@ -190,6 +190,8 @@ p_pinfo:    db "proc/asound/card0/pcm0p/info", 0
 d_snd:      db "dev/snd", 0
 d_ctl:      db "dev/snd/controlC0", 0
 d_pcm:      db "dev/snd/pcmC0D0p", 0
+d_mixer:    db "dev/mixer", 0
+t_oss:      db "AC97", 0
 c_version:  db "Advanced Linux Sound Architecture Driver Version k6.1.0-frog.", 10
 c_version_e:
 c_cards:    db " 0 [AC97           ]: FrogAC97 - Frog AC97", 10
@@ -249,6 +251,7 @@ alsa_init:
     MKN d_snd, S_IFDIR | 0o755, 0, 0
     MKN d_ctl, S_IFCHR | 0o666, DEV_SNDCTL, 0x7400
     MKN d_pcm, S_IFCHR | 0o666, DEV_SNDPCM, 0x7410
+    MKN d_mixer, S_IFCHR | 0o666, DEV_MIXER, 0x0E00
     MKN p_dir, S_IFDIR | 0o555, 0, 0
 %macro MKF 2
     lea rdi, [%1]
@@ -2172,4 +2175,174 @@ elem_find:
 .yes:
     mov eax, edx
     clc
+    ret
+
+; ============================================================================
+;  /dev/mixer: il mixer OSS (SOUND_MIXER_*), volume generale e PCM
+; ============================================================================
+; mixer_ioctl: rdi = file, esi = richiesta, rdx = argomento
+mixer_ioctl:
+    push r12
+    mov r12, rdx
+    cmp byte [audio_present], 0
+    je .nodev
+    mov eax, esi
+    cmp eax, 0x80044DFE         ; READ_DEVMASK: volume (0) e pcm (4)
+    je .devmask
+    cmp eax, 0x80044DFB         ; READ_STEREODEVS
+    je .devmask
+    cmp eax, 0x80044DFD         ; READ_RECMASK
+    je .zero_int
+    cmp eax, 0x80044DFF         ; READ_RECSRC
+    je .zero_int
+    cmp eax, 0x80044DFC         ; READ_CAPS
+    je .zero_int
+    cmp eax, 0x80044D76         ; OSS_GETVERSION
+    je .version
+    cmp eax, 0x805C4D65         ; SOUND_MIXER_INFO
+    je .info
+    cmp eax, 0x80044D00         ; READ_VOLUME
+    je .rmaster
+    cmp eax, 0x80044D04         ; READ_PCM
+    je .rpcm
+    cmp eax, 0xC0044D00         ; WRITE_VOLUME
+    je .wmaster
+    cmp eax, 0xC0044D04         ; WRITE_PCM
+    je .wpcm
+    and eax, 0xFFFF00FF         ; altri canali: non ci sono
+    cmp eax, 0x80044D00
+    je .inval
+    cmp eax, 0xC0044D00
+    je .inval
+    mov rax, -ENOTTY
+    jmp .out
+.nodev:
+    mov rax, -19
+    jmp .out
+.inval:
+    mov rax, -EINVAL
+    jmp .out
+.devmask:
+    mov eax, 0x11
+    jmp .putint
+.zero_int:
+    xor eax, eax
+    jmp .putint
+.version:
+    mov eax, 0x030802
+    jmp .putint
+.info:
+    lea rdi, [cbuf]
+    mov ecx, 92
+    xor eax, eax
+    rep stosb
+    lea rsi, [t_oss]
+    lea rdi, [cbuf]
+    call strcpy
+    lea rsi, [t_name]
+    lea rdi, [cbuf + 16]
+    call strcpy
+    mov rdi, r12
+    lea rsi, [cbuf]
+    mov edx, 92
+    call copy_to_user
+    jmp .done
+.rmaster:
+    mov edx, NAM_MASTER
+    jmp .read
+.rpcm:
+    mov edx, NAM_PCMOUT
+.read:                          ; attenuazione 0..31 -> 0..100 per canale
+    add edx, [nam_port]
+    in ax, dx
+    movzx ecx, ax
+    test ecx, 0x8000
+    jnz .muted
+    mov eax, ecx
+    and eax, 31
+    call att_pct
+    mov r8d, eax
+    mov eax, ecx
+    shr eax, 8
+    and eax, 31
+    call att_pct
+    shl r8d, 8
+    or eax, r8d
+    jmp .putint
+.muted:
+    xor eax, eax
+    jmp .putint
+.wmaster:
+    mov r8d, NAM_MASTER
+    jmp .write
+.wpcm:
+    mov r8d, NAM_PCMOUT
+.write:
+    lea rdi, [cbuf]
+    mov rsi, r12
+    mov edx, 4
+    push r8
+    call copy_from_user
+    pop r8
+    test rax, rax
+    jnz .fault
+    mov ecx, [cbuf]
+    movzx eax, cl               ; sinistra
+    call pct_att
+    mov r9d, eax
+    movzx eax, ch               ; destra
+    call pct_att
+    shl r9d, 8
+    or eax, r9d
+    mov edx, [nam_port]
+    add edx, r8d
+    out dx, ax
+    jmp .rmaster_again
+.rmaster_again:                 ; come Linux: risponde con il valore impostato
+    mov edx, r8d
+    jmp .read
+.putint:
+    mov [cbuf], eax
+    mov rdi, r12
+    lea rsi, [cbuf]
+    mov edx, 4
+    call copy_to_user
+.done:
+    test rax, rax
+    jnz .fault
+    xor eax, eax
+    jmp .out
+.fault:
+    mov rax, -EFAULT
+.out:
+    pop r12
+    ret
+
+; att_pct: eax = attenuazione 0..31 -> eax = 0..100
+att_pct:
+    neg eax
+    add eax, 31
+    imul eax, 100
+    add eax, 15
+    xor edx, edx
+    push rcx
+    mov ecx, 31
+    div ecx
+    pop rcx
+    ret
+; pct_att: eax = 0..100 -> eax = attenuazione 0..31
+pct_att:
+    cmp eax, 100
+    jbe .a
+    mov eax, 100
+.a:
+    imul eax, 31
+    add eax, 50
+    xor edx, edx
+    push rcx
+    mov ecx, 100
+    div ecx
+    pop rcx
+    neg eax
+    add eax, 31
     ret

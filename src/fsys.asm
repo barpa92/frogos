@@ -10,7 +10,7 @@ bits 64
 extern efd_read, efd_write
 extern inh_file, inh_attr, inh_move_begin, inh_move_end, inh_move_abort, in_read, in_ioctl
 extern inh_moved_from, inh_open, inh_access
-extern dsp_write, dsp_ioctl, snd_open, pcm_ioctl, ctl_ioctl
+extern dsp_write, dsp_ioctl, snd_open, pcm_ioctl, ctl_ioctl, mixer_ioctl
 extern pty_open, pty_opened, pty_mread, pty_sread, pty_mwrite, pty_swrite, pty_ioctl
 extern copy_to_user, copy_from_user, tty_read, tty_write, tty_ioctl, sys_getrandom
 extern pipe_read, pipe_write, proc_generate, blkdev_read, blkdev_write
@@ -2072,6 +2072,11 @@ vfs_ioctl:
     mov rdi, r8
     jmp ctl_ioctl
 .cons4:
+    cmp qword [rax + I_DEV], DEV_MIXER
+    jne .cons5
+    mov rdi, r8
+    jmp mixer_ioctl
+.cons5:
     cmp qword [rax + I_DEV], DEV_INOTIFY
     jne .cons2
     mov rdi, r8
