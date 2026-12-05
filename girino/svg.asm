@@ -15,7 +15,7 @@ bits 64
 default rel
 %include "g.inc"
 
-extern salloc, get_attr, css_color
+extern salloc, get_attr, css_color, img_alloc, node_new, html_parse
 
 ED_MAX      equ 16384           ; spigoli per forma
 XS_MAX      equ 2048            ; incroci per sottoriga
@@ -41,6 +41,11 @@ sv_w:       resd 1
 sv_h:       resd 1
 sv_evenodd: resd 1
 sub_open:   resd 1              ; 1 = c'e' un sottopercorso da chiudere
+no_style:   resb S_SIZEOF          ; stile vuoto (nessun *SET)
+use_depth:  resd 1
+root_vw:    resq 1
+root_vh:    resq 1
+sv_keep:    resd 1              ; 1 = pixel da tenere (img_alloc), non nell'arena di lavoro
 SK_MAX      equ 8192
 sk:         resq SK_MAX * 4     ; segmenti per il contorno (anche orizzontali), pixel
 sk_n:       resd 1
@@ -55,7 +60,9 @@ st_eo:      resb 1              ; evenodd
 st_sw:      resq 1              ; stroke-width (unita' dell'SVG)
 st_fop:     resq 1              ; opacita' (fill-opacity x opacity)
 st_sop:     resq 1
-ST_SIZE     equ 40
+st_color:   resd 1              ; il colore per currentColor (dentro un <use>: quello del <use>)
+            resd 1
+ST_SIZE     equ 48
 
 section .rodata
 align 16
@@ -98,6 +105,8 @@ a_op:       db "opacity", 0
 a_fop:      db "fill-opacity", 0
 a_sop:      db "stroke-opacity", 0
 a_x1:       db "x1", 0
+a_href:     db "href", 0
+a_xhref:    db "xlink:href", 0
 a_y1:       db "y1", 0
 a_x2:       db "x2", 0
 a_y2:       db "y2", 0
@@ -108,7 +117,17 @@ k_curr:     db "currentcolor"
 k_evenodd:  db "evenodd"
 
 section .text
-global svg_render, svg_size
+; tag: confronta il nome dell'elemento rbx con la stringa C %1 -> ZF=1 se uguale
+%macro TAGIS 1
+    lea rdi, [%%s]
+    call tag_is
+    jmp %%e
+%%s: db %1, 0
+%%e:
+    test eax, eax
+%endmacro
+
+global svg_render, svg_size, svg_decode
 
 ; ---------------------------------------------------------------------------
 ; svg_render: rdi = nodo <svg>, esi = larghezza, edx = altezza -> rax = pixel ARGB (0 = niente)
@@ -135,7 +154,15 @@ svg_render:
     cmp edi, 4 * 1024 * 1024    ; l'arena di lavoro non e' infinita
     ja .none
     shl rdi, 2
+    cmp dword [sv_keep], 0
+    jne .keep
     call salloc                 ; la memoria temporanea arriva a zero: tutto trasparente
+    jmp .got
+.keep:
+    call img_alloc
+    test rax, rax
+    jz .none
+.got:
     mov [sv_buf], rax
     ; viewBox: unita' -> pixel (preserveAspectRatio xMidYMid meet)
     cvtsi2sd xmm0, dword [sv_w]
@@ -178,6 +205,10 @@ svg_render:
     movsd xmm0, [tmpd + 24]
     movsd [nums + 24], xmm0
 .vbdone:
+    movsd xmm0, [nums + 16]
+    movsd [root_vw], xmm0
+    movsd xmm0, [nums + 24]
+    movsd [root_vh], xmm0
     movsd xmm0, [tmpd + 64]
     divsd xmm0, [nums + 16]     ; sx
     movsd xmm1, [tmpd + 72]
@@ -208,7 +239,20 @@ svg_render:
     movsd [ctm + 40], xmm2
     mov rax, [rbx + N_STYLE]     ; stato iniziale: il CSS dell'<svg> (ereditato dall'HTML)
     test rax, rax
-    jz .none
+    jnz .css
+    mov dword [st_fill], 0      ; SVG come immagine: senza CSS, fill nero
+    mov dword [st_stroke], NOCOLOR
+    mov word [st_fcur], 0
+    mov byte [st_eo], 0
+    movsd xmm0, [d_one]
+    movsd [st_sw], xmm0
+    movsd [st_fop], xmm0
+    movsd [st_sop], xmm0
+    mov dword [st_color], 0
+    jmp .sw0
+.css:
+    mov ecx, [rax + S_COLOR]
+    mov [st_color], ecx
     mov ecx, [rax + S_FILL]
     mov [st_fill], ecx
     mov ecx, [rax + S_STROKE]
@@ -401,6 +445,290 @@ svg_size:
 .lr:
     ret
 
+; svg_decode: rdi = testo di un file SVG (modificabile), rsi = byte -> rax = pixel (img_alloc), edx, ecx
+svg_decode:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov r13, rsi
+    mov edi, NT_DOCUMENT
+    xor esi, esi
+    call node_new
+    mov rbx, rax
+    mov rdi, rax
+    mov rsi, r12
+    mov rdx, r13
+    call html_parse
+    mov rdi, rbx                ; il primo <svg>
+    call find_svg
+    test rax, rax
+    jz .no
+    mov rbx, rax
+    mov rdi, rax
+    mov esi, 300
+    call svg_size
+    mov r12d, eax
+    mov r13d, edx
+.fit:                           ; non oltre 2048 per lato
+    cmp r12d, 2048
+    ja .half
+    cmp r13d, 2048
+    jbe .ok
+.half:
+    shr r12d, 1
+    shr r13d, 1
+    jmp .fit
+.ok:
+    test r12d, r12d
+    jz .no
+    test r13d, r13d
+    jz .no
+    mov dword [sv_keep], 1
+    mov rdi, rbx
+    mov esi, r12d
+    mov edx, r13d
+    call svg_render
+    mov dword [sv_keep], 0
+    test rax, rax
+    jz .no
+    mov edx, r12d
+    mov ecx, r13d
+    jmp .r
+.no:
+    xor eax, eax
+.r:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; find_svg: rdi = nodo -> rax = primo <svg> dentro (o lui stesso), 0 se non c'e'
+find_svg:
+    cmp dword [rdi + N_TYPE], NT_ELEMENT
+    jne .kids
+    cmp dword [rdi + N_TAG], T_SVG
+    jne .kids
+    mov rax, rdi
+    ret
+.kids:
+    push rbx
+    mov rbx, [rdi + N_FIRST]
+.l:
+    test rbx, rbx
+    jz .none
+    mov rdi, rbx
+    call find_svg
+    test rax, rax
+    jnz .r
+    mov rbx, [rbx + N_NEXT]
+    jmp .l
+.none:
+    xor eax, eax
+.r:
+    pop rbx
+    ret
+
+; svg_use: rdi = <use href="#id">: l'elemento con quell'id nel documento, spostato di x, y;
+; un <symbol> col viewBox si adatta a width/height del <use> (o al viewBox dell'<svg>)
+svg_use:
+    push rbx
+    push r12
+    push r13
+    sub rsp, 48
+    mov rbx, rdi
+    cmp dword [use_depth], 8
+    jae .r
+    lea rsi, [a_href]
+    call get_attr
+    test rax, rax
+    jnz .h
+    mov rdi, rbx
+    lea rsi, [a_xhref]
+    call get_attr
+    test rax, rax
+    jz .r
+.h:
+    cmp rdx, 2
+    jb .r
+    cmp byte [rax], '#'
+    jne .r
+    lea r12, [rax + 1]
+    lea r13, [rdx - 1]
+    mov rdi, rbx                ; la radice del documento
+.up:
+    mov rax, [rdi + N_PARENT]
+    test rax, rax
+    jz .top
+    mov rdi, rax
+    jmp .up
+.top:
+    mov rsi, r12
+    mov rdx, r13
+    call svg_find_id
+    test rax, rax
+    jz .r
+    mov r12, rax
+    ; spostamento x, y
+    mov rdi, rbx
+    lea rsi, [a_x]
+    call attr_dbl
+    movsd [rsp], xmm0
+    mov rdi, rbx
+    lea rsi, [a_y]
+    call attr_dbl
+    movsd xmm1, [d_one]
+    movsd [tmpd], xmm1
+    xorpd xmm2, xmm2
+    movsd [tmpd + 8], xmm2
+    movsd [tmpd + 16], xmm2
+    movsd [tmpd + 24], xmm1
+    movsd xmm1, [rsp]
+    movsd [tmpd + 32], xmm1
+    movsd [tmpd + 40], xmm0
+    call mul_ctm
+    inc dword [use_depth]
+    mov r13, rbx
+    mov rbx, r12
+    TAGIS "symbol"
+    mov rbx, r13                ; (mov non tocca i flag)
+    jz .sym
+    mov rdi, r12
+    call svg_el
+    jmp .done
+.sym:
+    ; misura dello spazio: width/height del <use>, altrimenti il viewBox della radice, altrimenti i pixel
+    mov rdi, rbx
+    lea rsi, [a_w]
+    call attr_dbl
+    movsd [rsp + 16], xmm0
+    mov rdi, rbx
+    lea rsi, [a_h]
+    call attr_dbl
+    movsd [rsp + 24], xmm0
+    xorpd xmm1, xmm1
+    ucomisd xmm0, xmm1
+    jbe .vp
+    movsd xmm0, [rsp + 16]
+    ucomisd xmm0, xmm1
+    ja .vpok
+.vp:
+    movsd xmm0, [root_vw]       ; il viewBox della radice
+    movsd [rsp + 16], xmm0
+    movsd xmm0, [root_vh]
+    movsd [rsp + 24], xmm0
+.vpok:
+    mov rdi, r12                ; viewBox del simbolo
+    lea rsi, [a_viewbox]
+    call get_attr
+    test rax, rax
+    jz .draw
+    mov rsi, rax
+    lea r13, [rax + rdx]
+    mov rdx, r13
+    call svg_num
+    jc .draw
+    movsd [rsp + 32], xmm0
+    mov rdx, r13
+    call svg_num
+    jc .draw
+    movsd [rsp + 40], xmm0
+    mov rdx, r13
+    call svg_num
+    jc .draw
+    movsd [rsp], xmm0
+    mov rdx, r13
+    call svg_num
+    jc .draw
+    movsd [rsp + 8], xmm0
+    xorpd xmm1, xmm1
+    ucomisd xmm0, xmm1
+    jbe .draw
+    movsd xmm2, [rsp]
+    ucomisd xmm2, xmm1
+    jbe .draw
+    movsd xmm2, [rsp + 16]      ; s = min(W / vw, H / vh)
+    divsd xmm2, [rsp]
+    movsd xmm3, [rsp + 24]
+    divsd xmm3, [rsp + 8]
+    minsd xmm2, xmm3
+    movsd [tmpd], xmm2
+    movsd [tmpd + 24], xmm2
+    xorpd xmm1, xmm1
+    movsd [tmpd + 8], xmm1
+    movsd [tmpd + 16], xmm1
+    movsd xmm0, [rsp + 32]      ; -vx s, -vy s
+    mulsd xmm0, xmm2
+    subsd xmm1, xmm0
+    movsd [tmpd + 32], xmm1
+    xorpd xmm1, xmm1
+    movsd xmm0, [rsp + 40]
+    mulsd xmm0, xmm2
+    subsd xmm1, xmm0
+    movsd [tmpd + 40], xmm1
+    call mul_ctm
+.draw:
+    mov rdi, r12
+    call paint_update
+    mov rdi, r12
+    call svg_kids
+.done:
+    dec dword [use_depth]
+.r:
+    add rsp, 48
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; svg_find_id: rdi = nodo, rsi = id, rdx = lunghezza -> rax = elemento (0 = nessuno)
+svg_find_id:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+    cmp dword [rbx + N_TYPE], NT_ELEMENT
+    jne .k
+    cmp [rbx + N_IDLEN], r13
+    jne .k
+    mov rdi, [rbx + N_ID]
+    test rdi, rdi
+    jz .k
+    xor ecx, ecx
+.c:
+    cmp rcx, r13
+    jae .found
+    mov al, [rdi + rcx]
+    cmp al, [r12 + rcx]
+    jne .k
+    inc rcx
+    jmp .c
+.found:
+    mov rax, rbx
+    jmp .out
+.k:
+    mov rbx, [rbx + N_FIRST]
+.l:
+    test rbx, rbx
+    jz .none
+    mov rdi, rbx
+    mov rsi, r12
+    mov rdx, r13
+    call svg_find_id
+    test rax, rax
+    jnz .out
+    mov rbx, [rbx + N_NEXT]
+    jmp .l
+.none:
+    xor eax, eax
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 ; svg_kids: rdi = elemento: disegna i figli (con la sua trasformazione)
 svg_kids:
     push rbx
@@ -419,15 +747,6 @@ svg_kids:
     pop rbx
     ret
 
-; tag: confronta il nome dell'elemento rbx con la stringa C %1 -> ZF=1 se uguale
-%macro TAGIS 1
-    lea rdi, [%%s]
-    call tag_is
-    jmp %%e
-%%s: db %1, 0
-%%e:
-    test eax, eax
-%endmacro
 
 ; tag_is: rbx = elemento, rdi = nome (C) -> eax = 0 se e' quello (per jz), 1 se no
 tag_is:
@@ -459,10 +778,11 @@ svg_el:
     sub rsp, 48 + ST_SIZE
     mov rbx, rdi
     mov rax, [rbx + N_STYLE]
-    test rax, rax
-    jz .r
+    test rax, rax               ; senza stile (SVG come immagine): si disegna
+    jz .vis
     cmp byte [rax + S_DISPLAY], D_NONE
     je .r
+.vis:
     movdqu xmm0, [ctm]          ; si salva la trasformazione del genitore
     movdqu [rsp], xmm0
     movdqu xmm0, [ctm + 16]
@@ -484,6 +804,8 @@ svg_el:
     jz .group
     TAGIS "switch"
     jz .group
+    TAGIS "use"
+    jz .use
     mov dword [ed_n], 0
     mov dword [sk_n], 0
     mov dword [sub_open], 0
@@ -506,6 +828,10 @@ svg_el:
 .group:
     mov rdi, rbx
     call svg_kids
+    jmp .restore
+.use:
+    mov rdi, rbx
+    call svg_use
     jmp .restore
 .path:
     mov rdi, rbx
@@ -573,8 +899,7 @@ fill_color:
 paint_color:
     test ecx, ecx
     jz .c
-    mov rax, [rdi + N_STYLE]
-    mov eax, [rax + S_COLOR]
+    mov eax, [st_color]
     and eax, 0xFFFFFF
 .c:
     cmp eax, NOCOLOR
@@ -612,7 +937,15 @@ paint_update:
     mov rbx, rdi
     mov r12, [rbx + N_STYLE]
     test r12, r12
-    jz .out
+    jnz .fs0
+    lea r12, [no_style]         ; senza stile: solo gli attributi
+    jmp .fs
+.fs0:
+    cmp dword [use_depth], 0    ; dentro un <use> il colore resta quello del <use>
+    jne .fs
+    mov eax, [r12 + S_COLOR]
+    mov [st_color], eax
+.fs:
     cmp byte [r12 + S_FILLSET], 0
     je .fa
     mov eax, [r12 + S_FILL]

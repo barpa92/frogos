@@ -1084,10 +1084,6 @@ bg_fill:
     call img_data
     jmp .bgd
 .bgu:
-    mov eax, [rdx + rcx - 4]
-    or eax, 0x20202020
-    cmp eax, '.svg'
-    je .out
 .chk:
     mov rdi, rsp
     lea rsi, [cur_url]

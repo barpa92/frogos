@@ -10,7 +10,7 @@ HCODE_SZ    equ HFAST + 4096
 %include "g.inc"
 
 global img_decode, inflate, img_free, img_alloc, img_get, img_reset, png_decode, img_data, data_decode
-extern gif_decode, bmp_decode, ico_decode, anim_reset, webp_decode
+extern gif_decode, bmp_decode, ico_decode, anim_reset, webp_decode, svg_decode
 extern fetch, palloc
 extern jpeg_decode
 
@@ -571,6 +571,24 @@ img_decode:
     je ico_decode
     cmp dword [rdi], 'RIFF'         ; WebP
     je webp_decode
+    xor eax, eax                    ; testo che comincia con '<' (anche dopo spazi o BOM): SVG?
+.sv:
+    cmp rax, rsi
+    jae .no
+    cmp rax, 64
+    jae .no
+    movzx ecx, byte [rdi + rax]
+    inc rax
+    cmp ecx, ' '
+    jbe .sv
+    cmp ecx, 0xEF
+    je .sv
+    cmp ecx, 0xBB
+    je .sv
+    cmp ecx, 0xBF
+    je .sv
+    cmp ecx, '<'
+    je svg_decode
 .no:
     xor eax, eax
     ret
