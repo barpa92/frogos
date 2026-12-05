@@ -1774,6 +1774,15 @@ parse_binary:                   ; edi = precedenza minima
     mov [rax + JN_OP], r14d
     mov [rax + JN_A], rbx
     mov [rax + JN_B], r8
+    cmp r14d, OP_IN             ; #x in o: il nome privato e' la chiave (una stringa)
+    jne .nopriv
+    cmp dword [rbx], E_IDENT
+    jne .nopriv
+    mov rcx, [rbx + JN_A]
+    cmp byte [rcx + JS_DATA], 1
+    jne .nopriv
+    mov dword [rbx], E_STR
+.nopriv:
     mov rbx, rax
     jmp .l
 .done:

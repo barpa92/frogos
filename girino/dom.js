@@ -192,9 +192,9 @@ function __nodes(args, doc) {
 }
 __EP.append = function () { var a = __nodes(arguments), i; for (i = 0; i < a.length; i++) this.appendChild(a[i]); };
 __EP.prepend = function () { var a = __nodes(arguments), i, f = this.firstChild; for (i = 0; i < a.length; i++) this.insertBefore(a[i], f); };
-__EP.before = function () { var a = __nodes(arguments), i, p = this.parentNode; for (i = 0; i < a.length; i++) p.insertBefore(a[i], this); };
-__EP.after = function () { var a = __nodes(arguments), i, p = this.parentNode, nx = this.nextSibling; while (nx && a.indexOf(nx) >= 0) nx = nx.nextSibling; for (i = 0; i < a.length; i++) p.insertBefore(a[i], nx); };
-__EP.replaceWith = function () { var a = __nodes(arguments), i, p = this.parentNode; for (i = 0; i < a.length; i++) p.insertBefore(a[i], this); p.removeChild(this); };
+__EP.before = function () { var a = __nodes(arguments), i, p = this.parentNode; if (!p) return; for (i = 0; i < a.length; i++) p.insertBefore(a[i], this); };
+__EP.after = function () { var a = __nodes(arguments), i, p = this.parentNode, nx = this.nextSibling; if (!p) return; while (nx && a.indexOf(nx) >= 0) nx = nx.nextSibling; for (i = 0; i < a.length; i++) p.insertBefore(a[i], nx); };
+__EP.replaceWith = function () { var a = __nodes(arguments), i, p = this.parentNode; if (!p) return; for (i = 0; i < a.length; i++) p.insertBefore(a[i], this); p.removeChild(this); };
 __EP.insertAdjacentHTML = function (pos, html) {
   var d = document.createElement('div'), p = this.parentNode, k;
   d.innerHTML = html;
@@ -1818,4 +1818,50 @@ if (__traceOn()) window.addEventListener('load', function () {
   __EP.checkVisibility = function () { var r = this.getBoundingClientRect(); return r.width > 0 || r.height > 0; };
   __EP.setPointerCapture = __EP.releasePointerCapture = function () {};
   __EP.hasPointerCapture = function () { return false; };
+})();
+// le proprieta' calcolate dal motore (firstChild, textContent...) sul prototipo dei nodi si vedono come accessori:
+// Svelte prende Object.getOwnPropertyDescriptor(Node.prototype, 'firstChild').get e lo chiama con call
+(function () {
+  var G = ["nodeType", "nodeName", "tagName", "id", "className", "textContent", "innerText", "nodeValue", "data", "innerHTML",
+    "outerHTML", "parentNode", "parentElement", "firstChild", "lastChild", "nextSibling", "previousSibling", "firstElementChild",
+    "lastElementChild", "nextElementSibling", "previousElementSibling", "children", "childNodes", "style", "classList", "dataset",
+    "href", "src", "value", "type", "name", "title", "alt", "placeholder", "checked", "disabled", "offsetWidth", "offsetHeight",
+    "offsetLeft", "offsetTop", "clientWidth", "clientHeight", "ownerDocument"],
+    S = ["id", "className", "textContent", "innerText", "nodeValue", "data", "innerHTML", "style", "href", "src", "value", "type",
+    "name", "title", "alt", "placeholder", "checked", "disabled"], cache = {}, GOPD = Object.getOwnPropertyDescriptor;
+  function mk(k) {
+    var d = { get: function () { return this[k]; }, set: undefined, enumerable: true, configurable: true };
+    if (S.indexOf(k) >= 0) d.set = function (v) { this[k] = v; };
+    return d;
+  }
+  Object.getOwnPropertyDescriptor = function (o, k) {
+    var d = GOPD(o, k);
+    if (d === undefined && o === __EP && G.indexOf(k) >= 0) d = cache[k] || (cache[k] = mk(k));
+    return d;
+  };
+})();
+// DocumentFragment: un elemento "#document-fragment" (nodeType 11) che inserito porta dentro i suoi figli;
+// <template>.content; document.importNode/adoptNode
+(function () {
+  var AC = __EP.appendChild, IB = __EP.insertBefore;
+  function isF(n) { return n !== null && typeof n === 'object' && n.nodeType === 11; }
+  __EP.appendChild = function (n) {
+    if (isF(n)) { while (n.firstChild) AC.call(this, n.firstChild); return n; }
+    return AC.call(this, n);
+  };
+  __EP.insertBefore = function (n, r) {
+    if (r === undefined) r = null;
+    if (isF(n)) { while (n.firstChild) IB.call(this, n.firstChild, r); return n; }
+    return IB.call(this, n, r);
+  };
+  document.createDocumentFragment = function () { return document.createElement('#document-fragment'); };
+  document.importNode = function (n, deep) { return n.cloneNode(!!deep); };
+  document.adoptNode = function (n) { if (n.parentNode) n.parentNode.removeChild(n); return n; };
+  Object.defineProperty(__EP, 'content', { configurable: true, get: function () {
+    if (this.nodeType !== 1 || this.tagName !== 'TEMPLATE') return undefined;
+    var f = this.__content || (this.__content = document.createDocumentFragment());
+    while (this.firstChild) AC.call(f, this.firstChild);
+    return f;
+  } });
+  globalThis.DocumentFragment = function DocumentFragment() { return document.createDocumentFragment(); };
 })();

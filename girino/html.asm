@@ -80,6 +80,9 @@ s_html:     db "html"
 s_head:     db "head"
 s_body:     db "body"
 
+section .bss
+keep_cm:    resb 8              ; 1 = i commenti diventano nodi (frammenti)
+cm_start:   resq 1
 section .text
 global html_parse, node_new, node_append, node_remove, get_attr, set_attr, tag_lookup, entity_decode
 global text_node_new
@@ -675,8 +678,10 @@ html_parse_raw:
     mov r12, rsi
     lea r13, [rsi + rdx]
     mov r15, rdi
+    mov byte [keep_cm], 1       ; frammenti (innerHTML): i commenti restano nodi (Svelte, Vue li usano come ancore)
     test r15, r15
     jnz .have
+    mov byte [keep_cm], 0
     mov edi, NT_DOCUMENT
     xor esi, esi
     call node_new
@@ -980,6 +985,7 @@ html_parse_raw:
     cmp word [r12 + 1], '--'
     jne .skipgt
     add r12, 3                  ; commento: fino a "-->"
+    mov [cm_start], r12
 .cm:
     lea rax, [r12 + 3]
     cmp rax, r13
@@ -992,6 +998,17 @@ html_parse_raw:
     inc r12
     jmp .cm
 .cmfound:
+    cmp byte [keep_cm], 0
+    je .cmskip
+    mov rsi, [cm_start]
+    mov rdx, r12
+    sub rdx, rsi
+    call text_node_new
+    mov dword [rax + N_TYPE], NT_COMMENT
+    mov rdi, r14
+    mov rsi, rax
+    call node_append
+.cmskip:
     add r12, 3
     jmp .text
 .cmend:

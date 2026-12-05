@@ -41,3 +41,8 @@ var ts = Object.prototype.toString;
 console.log([ts.call([]), ts.call({}), ts.call(null), ts.call(undefined), ts.call(1), ts.call("s"), ts.call(function(){}), ts.call(new Date(0)), ts.call(/x/), ts.call(new Map), ts.call(new Set), ts.call(Promise.resolve()), ts.call(new Error("x")), ts.call(new Uint8Array(1)), ts.call(Math), ts.call(JSON), ts.call(true), ts.call({[Symbol.toStringTag]: "Q"})].join());
 console.log(String([1,[2,3]]), String({}), ({}).toString(), [1,2].toString(), String(new Error("e")), String(new TypeError("t")), new Error("q").toString(), `${{a:1}}`);
 })();
+var o = { m: new Map([[1, 2]]) };
+var a = (o.m.get(1)); console.log(a);
+var b = /** c */ (o.m.get(1)); console.log(b);
+class C { #m = new Map([[1, 3]]); f() { var k = (this.#m.get(1)); return k; } g() { var k = this.#m.get(1); return k; } }
+console.log(new C().g()); console.log(new C().f());

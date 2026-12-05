@@ -1859,7 +1859,7 @@ function __splitList(t) {
 }
 function __nl(t) { var n = 0, i = -1; while ((i = t.indexOf("\n", i + 1)) >= 0) n++; return "\n".repeat(n); }
 function __modTransform(S) {
-  var out = '', pos = 0, imports = '', exps = [], mn = 0, ia = -2, ib = -2, k, w, wl, j, q, spec, clause, end, e, nm, inner, d, r, tail;
+  var out = '', pos = 0, imports = '', exps = [], mn = 0, specs = [], binds = [], ia = -2, ib = -2, k, w, wl, j, q, spec, clause, end, e, nm, inner, d, r, tail;
   while (true) {
     // si cerca di nuovo solo la parola gia' superata (prima: due ricerche fino in fondo a ogni giro,
     // quadratico sui moduli minificati da centinaia di KB: github 110 s di calcolo)
@@ -1877,18 +1877,17 @@ function __modTransform(S) {
       end = __skipWs(S, e + 1); if (S[end] === ";") end++;
       clause = S.slice(j, q).trim();
       if (clause.slice(-4) === "from") clause = clause.slice(0, -4).trim();
-      imports += "var __m" + mn + " = __import(" + JSON.stringify(spec) + ");";
+      var si = specs.length; imports += "var __m" + mn + " = __mods[" + si + "];"; specs.push(spec);
       if (clause !== "") {
         var br = clause.indexOf("{"), dflt = clause, lst = null;
         if (br >= 0) { dflt = clause.slice(0, br); lst = clause.slice(br + 1, clause.indexOf("}")); }
         dflt = dflt.trim(); if (dflt.slice(-1) === ",") dflt = dflt.slice(0, -1).trim();
-        if (dflt.charAt(0) === "*") imports += "var " + dflt.slice(dflt.indexOf("as") + 2).trim() + " = __m" + mn + ";";
-        else if (dflt !== "") imports += "var " + dflt + " = __m" + mn + ".default;";
-        if (lst !== null) { d = __splitList(lst); for (r = 0; r < d.length; r++) imports += "var " + d[r][1] + " = __m" + mn + "." + d[r][0] + ";"; }
-        else if (dflt.indexOf(",") > 0) { /* "d, * as ns" */
-          var parts2 = dflt.split(","); imports = imports.slice(0, imports.lastIndexOf("var "));
-          imports += "var " + parts2[0].trim() + " = __m" + mn + ".default;var " + parts2[1].slice(parts2[1].indexOf("as") + 2).trim() + " = __m" + mn + ";";
-        }
+        if (dflt.indexOf(",") > 0) {                       // "d, * as ns"
+          var parts2 = dflt.split(",");
+          binds.push([parts2[0].trim(), si, "default"], [parts2[1].slice(parts2[1].indexOf("as") + 2).trim(), si, "*"]);
+        } else if (dflt.charAt(0) === "*") binds.push([dflt.slice(dflt.indexOf("as") + 2).trim(), si, "*"]);
+        else if (dflt !== "") binds.push([dflt, si, "default"]);
+        if (lst !== null) { d = __splitList(lst); for (r = 0; r < d.length; r++) binds.push([d[r][1], si, d[r][0].replace(/^["']|["']$/g, "")]); }
       }
       mn++;
       out += S.slice(pos, k) + __nl(S.slice(k, end)); pos = end; continue;
@@ -1909,7 +1908,7 @@ function __modTransform(S) {
       if (S.substr(end, 4) === "from") {
         q = end + 4; while (q < S.length && S[q] !== '"' && S[q] !== "'") q++;
         var e2 = S.indexOf(S[q], q + 1); spec = S.slice(q + 1, e2); end = __skipWs(S, e2 + 1);
-        imports += "__reexp(__exports, __import(" + JSON.stringify(spec) + "), " + JSON.stringify(d) + ");";
+        imports += "__reexp(__exports, __import(" + JSON.stringify(spec) + "), " + JSON.stringify(d) + ");"; specs.push(spec);
       } else for (r = 0; r < d.length; r++) exps.push([d[r][1], d[r][0]]);
       if (S[end] === ";") end++;
       out += S.slice(pos, k) + __nl(S.slice(k, end)); pos = end; continue;
@@ -1919,7 +1918,7 @@ function __modTransform(S) {
       if (S.substr(e, 2) === "as") { e = __skipWs(S, e + 2); asn = __ident(S, e); e = __skipWs(S, e + asn.length); }
       e += 4; q = e; while (q < S.length && S[q] !== '"' && S[q] !== "'") q++;
       var e3 = S.indexOf(S[q], q + 1); spec = S.slice(q + 1, e3); end = __skipWs(S, e3 + 1); if (S[end] === ";") end++;
-      imports += asn ? "__exports." + asn + " = __import(" + JSON.stringify(spec) + ");" : "__expstar(__exports, __import(" + JSON.stringify(spec) + "));";
+      imports += asn ? "__exports." + asn + " = __import(" + JSON.stringify(spec) + ");" : "__expstar(__exports, __import(" + JSON.stringify(spec) + "));"; specs.push(spec);
       out += S.slice(pos, k) + __nl(S.slice(k, end)); pos = end; continue;
     }
     // export const|let|var|function|async function|class ...
@@ -1948,26 +1947,78 @@ function __modTransform(S) {
   out = k + out.slice(pos);
   k = '';
   for (r = 0; r < exps.length; r++) k += (r ? "," : "") + JSON.stringify(exps[r][0]) + ": function () { return " + exps[r][1] + "; }";
-  return imports + (exps.length ? "__expo(__exports, {" + k + "});" : "") + out;
+  // gli export (accessori) prima degli import: in un ciclo chi ci importa trova gia' i nomi
+  return { pre: (exps.length ? "__expo(__exports, {" + k + "});" : "") + imports, binds: binds, body: out, specs: specs };
 }
 function __expo(ex, getters) {
   var k;
-  for (k in getters) Object.defineProperty(ex, k, { get: getters[k], enumerable: true });
+  for (k in getters) Object.defineProperty(ex, k, { get: getters[k], enumerable: true, configurable: true });
 }
-function __expstar(ex, src) {
+function __reget(src, k) { return function () { return src[k]; }; }
+function __expstar(ex, src) {            // export * from: accessori anche qui (binding vivi, cicli)
   var ks = Object.keys(src), i;
-  for (i = 0; i < ks.length; i++) if (ks[i] !== "default" && !(ks[i] in ex)) ex[ks[i]] = src[ks[i]];
+  for (i = 0; i < ks.length; i++) if (ks[i] !== "default" && !(ks[i] in ex)) Object.defineProperty(ex, ks[i], { get: __reget(src, ks[i]), enumerable: true, configurable: true });
 }
 function __reexp(ex, src, list) {
   var i;
-  for (i = 0; i < list.length; i++) ex[list[i][1]] = src[list[i][0]];
+  for (i = 0; i < list.length; i++) Object.defineProperty(ex, list[i][1], { get: __reget(src, list[i][0]), enumerable: true, configurable: true });
 }
-function __loadModule(url) {
-  var m = __modules[url], text;
-  if (m) return m.exports;
-  text = __fetch(url);
-  if (text === null) throw new TypeError("Failed to fetch module " + url);
-  return __evalModule(text, url);
+function __lv(imp, name, f) { Object.defineProperty(imp, name, { get: f, enumerable: true, configurable: true }); }
+// Caricamento in due tempi: prima si scarica e si trasforma tutto il grafo (__modPrepare), si trovano i cicli
+// (componenti fortemente connesse); poi si esegue. Nei moduli di un ciclo gli import nominati sono vivi (un
+// oggetto di accessori visto con with); negli altri sono copiati all'import (piu' veloce).
+function __modPrepare(url, text) {
+  var m = __modules[url], i;
+  if (m) return m;
+  if (text === undefined) { text = __fetch(url); if (text === null) throw new TypeError("Failed to fetch module " + url); }
+  m = __modules[url] = { exports: {}, url: url, t: __modTransform(text), deps: [], state: 0, idx: -1, low: 0, async: text.indexOf("await ") >= 0 };
+  for (i = 0; i < m.t.specs.length; i++) { try { m.deps.push(__resolveSpec(url, m.t.specs[i])); } catch (e) { } }
+  for (i = 0; i < m.deps.length; i++) __modPrepare(m.deps[i]);
+  return m;
+}
+function __modSCC(root) {                // Tarjan: segna m.cyc nei moduli che stanno in un ciclo
+  var idx = 0, st = [];
+  function visit(m) {
+    m.idx = m.low = idx++; st.push(m); m.on = true;
+    for (var i = 0; i < m.deps.length; i++) {
+      var d = __modules[m.deps[i]];
+      if (!d || d.state !== 0 && d.idx < 0) continue;
+      if (d === m) m.cyc = true;
+      if (d.idx < 0) { visit(d); if (d.low < m.low) m.low = d.low; }
+      else if (d.on && d.idx < m.low) m.low = d.idx;
+    }
+    if (m.low === m.idx) {
+      var c = [], x;
+      do { x = st.pop(); x.on = false; c.push(x); } while (x !== m);
+      if (c.length > 1) for (var j = 0; j < c.length; j++) c[j].cyc = true;
+    }
+  }
+  if (root.idx < 0) visit(root);
+}
+function __modExec(m) {
+  if (m.state !== 0) return m.exports;
+  m.state = 1;
+  var t = m.t, b = t.binds, i, a = m.async ? "async " : "", fn, mods = [], lv = [], ns = "";
+  // gli import si risolvono prima del corpo (in un ciclo si ottengono le esportazioni non ancora eseguite)
+  for (i = 0; i < t.specs.length; i++) mods.push(__loadModule(__resolveSpec(m.url, t.specs[i])));
+  for (i = 0; i < b.length; i++) {
+    if (b[i][2] === "*") ns += "var " + b[i][0] + " = __mods[" + b[i][1] + "];";
+    else lv.push(b[i][0], mods[b[i][1]], b[i][2]);     // binding vivo: legge ogni volta esportazioni[nome]
+  }
+  __runScript("var __modfn = " + a + "function (__exports, __import, __meta, __mods) {\"use strict\";" + ns + t.pre + t.body + "\n};", m.url);   // i moduli sono strict
+  fn = __modfn;
+  if (lv.length) __liveScope(fn, lv);
+  m.t = null;
+  fn(m.exports, function (spec) { return __loadModule(__resolveSpec(m.url, spec)); }, { url: m.url }, mods);
+  m.state = 2;
+  return m.exports;
+}
+function __loadModule(url, text) {
+  var m = __modules[url];
+  if (m && m.state !== 0) return m.exports;
+  m = __modPrepare(url, text);
+  __modSCC(m);
+  return __modExec(m);
 }
 // specificatori dei moduli: relativi/assoluti come URL, gli altri ("react-dom/client") dalla import map
 var __importMap = [];   // coppie [chiave, URL] in ordine di lunghezza decrescente della chiave
@@ -1989,14 +2040,7 @@ function __resolveSpec(base, spec) {
   if (url === null) throw new TypeError('Failed to resolve module specifier "' + spec + '". Relative references must start with either "/", "./", or "../".');
   return url;
 }
-function __evalModule(text, url) {
-  var exports = {}, code = __modTransform(text), a = text.indexOf("await ") >= 0 ? "async " : "", fn, res;
-  __modules[url] = { exports: exports };
-  __runScript("var __modfn = " + a + "function (__exports, __import, __meta) {\"use strict\";" + code + "\n};");   // i moduli sono strict
-  fn = __modfn;
-  res = fn(exports, function (spec) { return __loadModule(__resolveSpec(url, spec)); }, { url: url });
-  return exports;
-}
+function __evalModule(text, url) { return __loadModule(url, text); }
 function __runModule(src, url) {
   if (typeof url !== "string" || url === "") url = location.href;
   __evalModule(src, __modules[url] ? url + "#inline" + (++__modCount) : url);

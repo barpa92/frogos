@@ -19,7 +19,7 @@ extern str_empty, str_undefined, num_to_str, call_function, collect_keys, parse_
 extern keys_all, global_scope, scope_find
 extern ta_elsize, ta_rawload, ta_rawstore
 extern pow_d, fmod_d, fn_prototype, js_run_script, throw_type, make_error, js_throw
-extern get_index
+extern live_scope, get_index, script_url_c, script_id, script_register
 extern num_is_int, str_to_num, js_typeof, get_member, arr_bad_len, arr_too_big
 
 %macro ARG 2                    ; ARG registro, indice -> il valore, o undefined
@@ -1907,15 +1907,42 @@ nat_create:
 %endmacro
 
 ; __runScript(testo): esegue codice come uno script (usato dal caricatore dei moduli e da Function)
+; __runScript(testo, url): con l'URL gli errori e le tracce dicono [url:riga] (moduli)
 nat_runscript:
-    mov rdi, [rsi]
+    push rbx
+    push r12
+    push r13
+    mov rbx, rsi
+    mov r12, [script_url_c]
+    mov r13d, [script_id]
+    cmp rdx, 2
+    jb .nourl
+    mov rdi, [rbx + 8]
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFA
+    jne .nourl
+    mov rax, PTR_MASK
+    and rdi, rax
+    add rdi, JS_DATA
+    mov [script_url_c], rdi
+    call script_register
+.nourl:
+    mov rdi, [rbx]
     call to_string
+    push rax
     push rax
     lea rdi, [rax + JS_DATA]
     mov esi, [rax + JS_LEN]
     call js_run_script
     pop rax
+    pop rax
+    mov [script_url_c], r12
+    mov [script_id], r13d
     mov rax, V_UNDEF
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 nat_isascii:                    ; __isAscii(s)
@@ -2328,6 +2355,7 @@ js_lib_init:
     DEF [global_obj], "__pxHandler", nat_pxhandler
     DEF [global_obj], "__pxRevoke", nat_pxrevoke
     DEF [global_obj], "__getr", nat_getr
+    DEF [global_obj], "__liveScope", live_scope
     DEF [proto_function], "call", nat_call
     DEF [proto_function], "apply", nat_apply
     DEF [proto_object], "toString", nat_objtag

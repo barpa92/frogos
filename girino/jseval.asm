@@ -77,6 +77,7 @@ global make_error, scope_new, scope_define, get_var, set_var, call_function, run
 global eval, exec, exec_list, report_exception, report_prefixed, trace_calls
 global to_str_hook_native, make_closure, lookup_this, iterate_to_array, has_property, to_int32
 global scope_find_local, fn_prototype_get, throw_type_set, keys_all
+global live_scope
 global collect_keys, parse_index, fmod_d, copy_props, js_run_script, js_call_safe, js_page_init, instance_of, throw_not_function_str, pow_d, fn_prototype, binop_apply, new_flag, scope_find, get_var_soft
 
 ; ============================================================================
@@ -603,7 +604,7 @@ scope_define:
     mov r12, rsi
     mov r13, rdx
     mov r8, rsi
-    and r8, -2
+    and r8, -4
     mov ecx, [rbx + SC_COUNT]
     cmp ecx, SC_HMIN
     jb .lin
@@ -620,7 +621,7 @@ scope_define:
     test ecx, ecx
     jz .add
     mov rdx, [rax]
-    and rdx, -2
+    and rdx, -4
     cmp rdx, r8
     je .set
     add rax, 16
@@ -671,7 +672,7 @@ scope_define:
     mov r9d, [r8]
     dec r9d
     mov rax, r12
-    and rax, -2
+    and rax, -4
     shr rax, 4
     imul eax, eax, 0x9E3779B1
     mov edx, eax
@@ -733,7 +734,7 @@ sc_hfind:
     shl rdx, 4
     add rdx, r10
     mov rcx, [rdx]
-    and rcx, -2
+    and rcx, -4
     cmp rcx, rsi
     je .f
     inc eax
@@ -774,7 +775,7 @@ sc_hfind:
     shl rcx, 4
     add rcx, [rbx + SC_VARS]
     mov rax, [rcx]
-    and rax, -2
+    and rax, -4
     shr rax, 4
     imul eax, eax, 0x9E3779B1
     mov edx, eax
@@ -816,7 +817,7 @@ scope_find:
     test ecx, ecx
     jz .up
     mov rdx, [rax]
-    and rdx, -2
+    and rdx, -4
     cmp rdx, rsi
     je .r
     add rax, 16
@@ -876,14 +877,98 @@ with_lookup:
     pop rbx
     ret
 
+; live_val: rax = coppia di un ambiente -> rax = valore. Un import di un modulo (bit 1 della chiave) vale
+; ref.O_X[ref.O_Y]: il binding e' vivo (l'esportatore puo' cambiarlo dopo). Conserva tutti i registri.
+live_val:
+    test byte [rax], 2
+    jnz .live
+    mov rax, [rax + 8]
+    ret
+.live:
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    push r8
+    push r9
+    push r10
+    push r11
+    mov rax, [rax + 8]
+    mov rcx, PTR_MASK
+    and rax, rcx
+    mov rdi, [rax + O_X]
+    mov rsi, [rax + O_Y]
+    call get_member
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    ret
+
+; live_scope (nativa __liveScope(f, [locale, esportazioni, nome, ...])): mette sopra l'ambiente della funzione f
+; un ambiente con i binding vivi degli import (costanti: assegnarli e' un TypeError, come in ES)
+live_scope:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov rbx, [rsi]
+    mov r12, [rsi + 8]
+    mov rax, PTR_MASK
+    and rbx, rax
+    and r12, rax
+    mov rdi, [rbx + O_SCOPE]
+    call scope_new
+    mov r13, rax
+    xor r14d, r14d
+.l:
+    lea eax, [r14d + 2]
+    cmp eax, [r12 + O_LENGTH]
+    jae .d
+    mov rdi, 0
+    call obj_new
+    mov rcx, [r12 + O_X]
+    mov rdx, [rcx + r14*8 + 8]
+    mov [rax + O_X], rdx
+    mov rdi, [rcx + r14*8 + 16]
+    push rax
+    call key_from_value
+    mov rdx, rax
+    pop rax
+    mov [rax + O_Y], rdx
+    mov rdx, OBJ_TAG
+    or rdx, rax
+    mov rcx, [r12 + O_X]
+    mov rdi, [rcx + r14*8]
+    push rdx
+    call key_from_value
+    pop rdx
+    mov rsi, rax
+    or rsi, 3
+    mov rdi, r13
+    call scope_define
+    add r14d, 3
+    jmp .l
+.d:
+    mov [rbx + O_SCOPE], r13
+    mov rax, V_UNDEF
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 get_var:                        ; rdi = ambiente, rsi = nome -> rax
     push rsi
     call scope_find
     pop rsi
     test rax, rax
     jz .global
-    mov rax, [rax + 8]
-    ret
+    jmp live_val
 .global:
     mov rdi, [global_obj]
     push rsi
@@ -904,7 +989,7 @@ get_var_soft:                   ; -> rax = valore, edx = 1 se esiste
     pop rsi
     test rax, rax
     jz .global
-    mov rax, [rax + 8]
+    call live_val
     mov edx, 1
     ret
 .global:
@@ -1308,7 +1393,7 @@ scope_find_local:
     test ecx, ecx
     jz .no
     mov rdx, [rax]
-    and rdx, -2
+    and rdx, -4
     cmp rdx, rsi
     je .r
     add rax, 16
@@ -2986,10 +3071,11 @@ ev_ident:                       ; con memoria (nel nodo) di dove si e' trovato: 
     shl rdx, 4
     add rdx, [rdi + SC_VARS]
     mov rax, [rdx]
-    and rax, -2
+    and rax, -4
     cmp rax, [rbx + JN_A]
     jne .slow
-    mov rax, [rdx + 8]
+    mov rax, rdx
+    call live_val
     jmp ev_ret
 .slow:                          ; ricerca completa, contando i salti
     mov qword [rbx + JN_C], 0
@@ -3033,7 +3119,7 @@ ev_ident:                       ; con memoria (nel nodo) di dove si e' trovato: 
     inc r13
     mov [rbx + JN_C], r13
 .nocache:
-    mov rax, [rax + 8]
+    call live_val
     pop r13
     jmp ev_ret
 .glob:

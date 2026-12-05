@@ -1,0 +1,21 @@
+<!doctype html><html><body><div id=x></div>
+<script type="module">
+// moduli ES: binding vivi degli import, cicli, export * e rinominati, default
+import { contatore, incrementa, a, alias } from './mod/a.js';
+import { dimmiA, rinominato, cambia, valore } from './mod/b.js';
+import def, * as c from './mod/c.js';
+console.log("dom: vivo", contatore, alias); incrementa(); incrementa(); console.log("dom: vivo dopo", contatore, alias);
+console.log("dom: ciclo", a(), dimmiA());
+cambia(); console.log("dom: export * e rinominato", valore, rinominato, c.valore, def);
+try { contatore = 5; } catch (e) { console.log("dom: assegnare un import", e.constructor.name); }
+// frammenti, <template>, commenti nei frammenti, before senza genitore, #x in o
+var d = document.getElementById("x"); d.innerHTML = "a<!--k-->b";
+console.log("dom: commenti", d.childNodes.length, d.childNodes[1].nodeType, d.childNodes[1].nodeValue);
+var t = document.createElement("template"); t.innerHTML = "<i>1</i><b>2</b>";
+var f = t.content; console.log("dom: template", f.nodeType, f.childNodes.length);
+d.appendChild(f.cloneNode(true)); console.log("dom: frammento inserito", d.childNodes.length, f.childNodes.length);
+var orfano = document.createTextNode(""); orfano.before(document.createElement("p")); console.log("dom: before senza genitore ok");
+class P { #k = 1; static ha(o) { return #k in o; } leggi() { return (this.#k); } }
+console.log("dom: privati", P.ha(new P()), P.ha({}), new P().leggi());
+console.log("dom: descrittore", typeof Object.getOwnPropertyDescriptor(Node.prototype, "firstChild").get);
+</script></body></html>
