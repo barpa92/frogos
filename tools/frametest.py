@@ -8,7 +8,8 @@ g, url, ref, w, h, secs, out = sys.argv[1:8]
 clicks = [tuple(map(int, c.split(','))) for c in sys.argv[8:]]
 w, h, secs = int(w), int(h), float(secs)
 TOOL_H, BUF = 32, 1920 * 1232 * 4
-SIZE = 64 + 2 * BUF
+HDR = 196608                          # intestazione (FR_HDR in frame.inc)
+SIZE = HDR + 2 * BUF
 fd = os.memfd_create('frame'); os.ftruncate(fd, SIZE)
 mem = mmap.mmap(fd, SIZE)
 a, b = socket.socketpair()
@@ -36,7 +37,7 @@ print("figlio", os.waitpid(pid, os.WNOHANG))
 fw, fh, seq, front = struct.unpack_from('<4i', mem, 0)
 print('fotogrammi', n, 'misure', fw, fh, 'contatore', seq)
 if fw:
-    o = 64 + (front & 1) * BUF        # il fotogramma pubblicato
+    o = HDR + (front & 1) * BUF        # il fotogramma pubblicato
     px = mem[o:o + fw * fh * 4]
     im = Image.frombuffer('RGBA', (fw, fh), px, 'raw', 'BGRA', 0, 1).convert('RGB')
     im.crop((0, TOOL_H, fw, fh)).save(out)

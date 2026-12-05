@@ -3,7 +3,7 @@
 ;
 ;  Il padre, impaginando un <iframe src="http...">, avvia "girino --frame URL REFERENTE L A" con:
 ;    fd 3 = socket (messaggi di 16 byte: tipo, a, b, c)
-;    fd 4 = memoria condivisa: intestazione di 64 byte (larghezza, altezza, contatore, fotogramma
+;    fd 4 = memoria condivisa: intestazione di FR_HDR byte (larghezza, altezza, contatore, fotogramma
 ;           pubblicato) e due fotogrammi
 ;  Il figlio e' un girino completo (documento, JavaScript, rete e video suoi) che disegna nella
 ;  memoria condivisa invece che su Wayland; il padre ne copia i pixel nel riquadro dell'iframe come
@@ -24,16 +24,42 @@ FR_SEENW    equ 40              ; ultime dimensioni viste nell'intestazione
 FR_SEENH    equ 44
 FR_SIZE     equ 48
 FR_BUF      equ 1920 * 1232 * 4         ; un fotogramma (al massimo 1920x1200 + barra)
-FR_BYTES    equ 64 + 2 * FR_BUF         ; intestazione + due fotogrammi: il figlio disegna in quello
+FR_HDR      equ 196608                  ; intestazione (vedi H_*)
+FR_BYTES    equ FR_HDR + 2 * FR_BUF     ; intestazione + due fotogrammi: il figlio disegna in quello
                                         ; nascosto e poi lo pubblica (intestazione +12), niente strappi
+; intestazione: 0 larghezza, 4 altezza, 8 contatore, 12 fotogramma pubblicato, poi (solo schede):
+H_FLAGS     equ 16              ; HF_*: stato della scheda, scritto dal figlio
+H_HISTN     equ 20              ; voci della cronologia indietro / avanti (la scheda le ritrova se rinasce)
+H_FWDN      equ 24
+H_ZOOM      equ 28              ; ingrandimento in %
+H_TITLE     equ 64              ; titolo (256)
+H_URL       equ 320             ; indirizzo attuale o in caricamento (2048)
+H_REQ       equ 2368            ; indirizzo per una scheda nuova (2048)
+H_TEXT      equ 8192            ; testo copiato dal figlio
+H_PASTE     equ 36864           ; testo incollato dal padre
+TEXT_MAX    equ 28000
+H_HIST      equ 65536           ; cronologia indietro: HIST_MAX x URL_MAX
+H_FWD       equ 131072          ; e avanti
+HF_LOADING  equ 1
+HF_SECURE   equ 2
+HF_BACK     equ 4
+HF_FWD      equ 8
+HF_STAR     equ 16
 FR_MAXW     equ 1920
 FR_MAXH     equ 1200
 FM_MOVE     equ 1               ; padre -> figlio: x, y
 FM_BUTTON   equ 2               ; 1 premuto / 0 rilasciato
 FM_KEY      equ 3               ; codice, 1 premuto / 0 rilasciato, modificatori
 FM_SIZE     equ 4               ; larghezza, altezza
+FM_WHEEL    equ 5               ; scatti della rotella (positivo = in basso)
+FM_PASTE    equ 6               ; testo in H_PASTE, lunghezza
+FM_LEAVE    equ 8               ; il puntatore e' uscito dalla pagina
 FM_DUMP     equ 9               ; prove: stampa la lista di disegno
 FM_FRAME    equ 1               ; figlio -> padre: fotogramma pronto (larghezza, altezza)
+FM_STATE    equ 2               ; titolo, indirizzo o HF_* cambiati
+FM_NEWTAB   equ 3               ; apri H_REQ in una scheda nuova (1 = in primo piano)
+FM_COPY     equ 4               ; testo da copiare negli appunti: H_TEXT, lunghezza
+FM_CLOSE    equ 5               ; la scheda chiede di chiudersi
 
 section .bss
 frames:     resb FR_MAX * FR_SIZE
@@ -41,7 +67,8 @@ fr_urls:    resb FR_MAX * URL_MAX
 fr_msg:     resd 4
 fr_in:      resb 256
 fr_num:     resb 32 * 2
-frame_mode: resb 1              ; 1 = questo processo e' un iframe
+frame_mode: resb 1              ; 1 = questo processo e' un iframe (o una scheda)
+tab_mode:   resb 1              ; 1 = questo processo e' una scheda
 gui_on:     resb 1              ; 1 = finestra attiva (solo allora si avviano i figli)
 fr_nfds:    resd 1
 fr_back:    resd 1              ; figlio: fotogramma in cui si disegna (0/1)
@@ -55,7 +82,7 @@ s_oframe:   db "--frame", 0
 a_src:      db "src", 0
 
 section .text
-global frame_get, frame_main, frame_mode, gui_on
+global frame_get, frame_main, tab_main, frame_mode, gui_on
 
 ; frame_get: rdi = nodo <iframe>, esi = larghezza, edx = altezza del riquadro
 ; -> rax = pixel da mostrare (0 = niente, ancora), edx = loro larghezza, ecx = altezza
@@ -191,7 +218,7 @@ fr_front:
     mov eax, [rsi + 12]
     and eax, 1
     imul rax, rax, FR_BUF
-    lea rax, [rsi + rax + 64]
+    lea rax, [rsi + rax + FR_HDR]
     ret
 
 ; fr_streq: rdi, rsi stringhe C -> eax = 1 se uguali
@@ -697,7 +724,7 @@ frame_main:
     SYS 60
 .m:
     mov [fr_shm], rax
-    add rax, 64 + FR_BUF        ; si comincia a disegnare nel secondo (il primo e' "pubblicato")
+    add rax, FR_HDR + FR_BUF        ; si comincia a disegnare nel secondo (il primo e' "pubblicato")
     mov [pix], rax
     mov dword [fr_back], 1
     call load_keymap
@@ -706,13 +733,14 @@ frame_main:
     mov rdi, [rbx]
     mov esi, 2                  ; tiene il referente appena impostato
     call navigate
-.loop:
+fr_loop:
     call redraw
     call wl_flush
     sub rsp, 16
     mov dword [rsp], 3
     mov dword [rsp + 4], 1
     call timers_delay
+    call anim_delay
     mov edx, eax
     mov rdi, rsp
     mov esi, 1
@@ -731,13 +759,186 @@ frame_main:
     jne .chk
     call fr_child_msg
 .chk:
+    call scroll_step            ; scorrimento morbido
     call timers_run
     call after_js
     cmp byte [running], 0
-    jne .loop
+    jne fr_loop
 .exit:
     xor edi, edi
     SYS 231
+
+; tab_main: rdi = argv (dopo --tab: URL LARGHEZZA ALTEZZA MODO), rsi = ambiente.
+; Una scheda: come un iframe, ma la sua barra si vede (il padre mostra tutto il fotogramma sotto le
+; linguette) e lo stato (titolo, indirizzo, caricamento) va nell'intestazione. MODO: 0 normale,
+; 1 caricamento interrotto, 2 la scheda di prima si e' chiusa da sola. La cronologia sta nella memoria
+; condivisa: una scheda che rinasce (1, 2) ritrova le pagine di prima.
+tab_main:
+    mov [envp], rsi
+    mov rbx, rdi
+    mov byte [frame_mode], 1
+    mov byte [tab_mode], 1
+    mov byte [gui_on], 1
+    mov byte [running], 1
+    mov byte [configured], 1
+    mov dword [rep_rate], 25
+    mov dword [rep_delay], 600
+    mov rsi, [rbx + 8]
+    call fr_atoi
+    mov r12d, eax
+    mov rsi, [rbx + 16]
+    call fr_atoi
+    mov r13d, eax
+    call fr_setsize_raw
+    xor edi, edi
+    mov esi, FR_BYTES
+    mov edx, 3
+    mov r10d, 1
+    mov r8d, 4
+    xor r9d, r9d
+    SYS 9
+    cmp rax, -4096
+    jbe .m
+    mov edi, 2
+    SYS 60
+.m:
+    mov [fr_shm], rax
+    lea rcx, [rax + H_HIST]
+    mov [hist_p], rcx
+    lea rcx, [rax + H_FWD]
+    mov [fwd_p], rcx
+    mov ecx, [rax + H_HISTN]
+    mov [hist_n], ecx
+    mov ecx, [rax + H_FWDN]
+    mov [fwd_n], ecx
+    mov ecx, [rax + H_ZOOM]
+    cmp ecx, 30                 ; 0 = scheda nuova: 100%
+    jb .z
+    mov [zoom], ecx
+.z:
+    add rax, FR_HDR + FR_BUF
+    mov [pix], rax
+    mov dword [fr_back], 1
+    call load_keymap
+    call prof_init
+    mov rdi, [rbx]
+    mov rsi, [rbx + 24]
+    movzx esi, byte [rsi]
+    sub esi, '0'
+    jz .normal
+    call tab_special
+    jmp fr_loop
+.normal:
+    xor esi, esi
+    call navigate
+    jmp fr_loop
+
+; tab_publish: scheda: titolo, indirizzo e stato nell'intestazione, poi avviso al padre
+tab_publish:
+    cmp byte [tab_mode], 0
+    je .r
+    push rbx
+    mov rbx, [fr_shm]
+    lea rdi, [rbx + H_TITLE]    ; il titolo senza " - Girino"
+    lea rsi, [title_buf]
+    mov ecx, 255
+.t:
+    mov al, [rsi]
+    test al, al
+    jz .te
+    cmp byte [rsi + 9], 0       ; restano solo i 9 byte del suffisso
+    jne .tc
+    cmp dword [rsi], ' - G'
+    je .te
+.tc:
+    mov [rdi], al
+    inc rsi
+    inc rdi
+    dec ecx
+    jnz .t
+.te:
+    mov byte [rdi], 0
+    lea rdi, [rbx + H_URL]
+    lea rsi, [cur_url]
+    call copy_cstr
+    call tab_flags
+    pop rbx
+    jmp tab_notify
+.r:
+    ret
+
+; tab_flags: HF_* nell'intestazione (secondo cur_url, cronologia, segnalibri)
+tab_flags:
+    mov rdi, [fr_shm]
+    mov eax, [rdi + H_FLAGS]
+    and eax, HF_LOADING
+    cmp dword [cur_url], 'http'
+    jne .ns
+    cmp byte [cur_url + 4], 's'
+    jne .ns
+    or eax, HF_SECURE
+.ns:
+    cmp dword [hist_n], 0
+    je .nb
+    or eax, HF_BACK
+.nb:
+    cmp dword [fwd_n], 0
+    je .nf
+    or eax, HF_FWD
+.nf:
+    cmp byte [starred], 0
+    je .nst
+    or eax, HF_STAR
+.nst:
+    mov [rdi + H_FLAGS], eax
+    mov ecx, [hist_n]
+    mov [rdi + H_HISTN], ecx
+    mov ecx, [fwd_n]
+    mov [rdi + H_FWDN], ecx
+    mov ecx, [zoom]
+    mov [rdi + H_ZOOM], ecx
+    ret
+
+; tab_notify: esi = tipo, edx = dato -> messaggio al padre (solo per le schede)
+tab_notify:
+    mov esi, FM_STATE
+    xor edx, edx
+tab_msg:
+    cmp byte [tab_mode], 0
+    je .r
+    mov [fr_msg], esi
+    mov [fr_msg + 4], edx
+    mov qword [fr_msg + 8], 0
+    mov edi, 3
+    lea rsi, [fr_msg]
+    mov edx, 16
+    mov r10d, 0x4000            ; MSG_NOSIGNAL
+    xor r8d, r8d
+    xor r9d, r9d
+    SYS 44
+.r:
+    ret
+
+; tab_loading: edi = 1 inizia / 0 finisce il caricamento di cur_url (la scheda e' bloccata finche' dura)
+tab_loading:
+    cmp byte [tab_mode], 0
+    je .r
+    mov rax, [fr_shm]
+    and dword [rax + H_FLAGS], ~HF_LOADING
+    test edi, edi
+    jz .r
+    or dword [rax + H_FLAGS], HF_LOADING
+    lea rdi, [rax + H_URL]
+    lea rsi, [cur_url]
+    call copy_cstr
+    call addr_from_cur          ; la barra mostra gia' il nuovo indirizzo e il pulsante di stop
+    mov byte [loading], 1
+    mov byte [dirty], 1
+    call redraw
+    mov byte [loading], 0
+    jmp tab_notify
+.r:
+    ret
 
 ; fr_child_msg: fr_in = messaggio dal padre
 fr_child_msg:
@@ -752,6 +953,12 @@ fr_child_msg:
     je .size
     cmp eax, FM_DUMP
     je .dump
+    cmp eax, FM_WHEEL
+    je .wheel
+    cmp eax, FM_PASTE
+    je .paste
+    cmp eax, FM_LEAVE
+    je .leave
     ret
 .dump:                          ; prove: la lista di disegno sull'uscita (come --run)
     push rbx
@@ -767,10 +974,20 @@ fr_child_msg:
     mov [ptr_y], eax
     jmp pointer_moved
 .button:
+    mov eax, [fr_in + 8]        ; 0 sinistro, 1 centrale, 2 destro
+    mov [btn], eax
     cmp dword [fr_in + 4], 0
     jne pointer_down
-    mov byte [drag], 0
-    ret
+    jmp pointer_up
+.wheel:
+    mov edi, [fr_in + 4]
+    jmp wheel
+.paste:
+    mov edi, [fr_in + 4]
+    jmp paste_text
+.leave:
+    mov dword [ptr_y], -1
+    jmp pointer_moved
 .key:
     mov eax, [fr_in + 12]
     mov [mods], eax
@@ -848,7 +1065,7 @@ fr_present:
     xor eax, 1
     mov [fr_back], eax
     imul rax, rax, FR_BUF
-    lea rax, [rdi + rax + 64]
+    lea rax, [rdi + rax + FR_HDR]
     mov [pix], rax
     mov dword [fr_msg], FM_FRAME
     mov eax, [win_w]
