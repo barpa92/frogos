@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prove HTTP di Girino contro un server locale con i casi limite visti su Internet.
 uso: python3 girino/tests/http.py [percorso-di-girino]"""
-import os, socket, subprocess, sys, threading, time, zlib, gzip
+import re, os, socket, subprocess, sys, threading, time, zlib, gzip
 
 G = sys.argv[1] if len(sys.argv) > 1 else "build/girino/girino"
 BODY = ("<html><body><p>rana " + "verde " * 3000 + "fine</p></body></html>").encode()
@@ -64,6 +64,29 @@ def risposta(path, req=b""):
         return h + ["Content-Encoding: gzip", "Content-Length: %d" % len(z)], z, True
     if path == "/rotto":
         return h + ["Content-Encoding: gzip"], b"\x1f\x8b\x08\x00" + b"spazzatura" * 5, True
+    if path.startswith("/modulo"):        # moduli inviati dagli script: GET, POST urlencoded, multipart, 303
+        enc, act, meth = {"/modulo": ("", "/eco-post?x=1", "post"), "/modulo-mp": ("multipart/form-data", "/eco-post", "post"),
+                          "/modulo-get": ("", "/eco-post?via=1#f", "get"), "/modulo-303": ("", "/dopo-post", "post")}[path]
+        b = ('<html><body><form method="%s" action="%s" enctype="%s"><input name="nome" value="rana verde &amp; co">'
+             '<input type="checkbox" name="c1" checked><input type="checkbox" name="c2" value="no">'
+             '<select name="s"><option>a<option selected>b</select><textarea name="t">riga1\nriga2</textarea>'
+             '<input type="submit" name="invia" value="Vai"><input name="vuoto" disabled value="x"></form>'
+             '<script>document.querySelector("form").requestSubmit(document.querySelector("[type=submit]"))</script>'
+             '</body></html>' % (meth, act, enc)).encode()
+        return h + ["Content-Length: %d" % len(b)], b, True
+    if path == "/fd":                      # fetch con FormData (multipart, con un file)
+        b = (b"<html><body><script>var f = new FormData(); f.append('a', '1'); f.append('file', new Blob(['ciao'], {type: 'text/plain'}), 'x.txt');"
+             b"fetch('/eco-post', {method: 'POST', body: f}).then(function (r) { return r.text(); }).then(function (t) { console.log(t.replace(/----girino\\w+/g, 'B').replace(/\\r?\\n/g, '|')); });"
+             b"</script></body></html>")
+        return h + ["Content-Length: %d" % len(b)], b, True
+    if path.startswith("/eco-post"):
+        hd, body = req.split(b"\r\n\r\n", 1)
+        l = hd.decode().split("\r\n")
+        k = [x for x in l[1:] if x.lower().split(":")[0] in ("content-type", "origin", "content-length")]
+        b = ("%s\n%s\n" % (l[0], "\n".join(k))).encode() + body
+        return h + ["Content-Length: %d" % len(b)], b, True
+    if path == "/dopo-post":
+        return ["HTTP/1.1 303 See Other", "Location: /eco-post?dopo", "Content-Length: 0"], b"", True
     if path == "/ka":
         b = (b"<html><body><script>var n = 0; for (var i = 0; i < 5; i++) n += __fetch('/x' + i).length;"
              b"console.log('letti ' + n); __fetch('/chiudi'); console.log('dopo ' + __fetch('/y').length);</script></body></html>")
@@ -97,6 +120,12 @@ def servi(c):
             req = b""
             while b"\r\n\r\n" not in req:
                 d = c.recv(4096)
+                if not d: return
+                req += d
+            hd = req.split(b"\r\n\r\n")[0].decode(errors="replace").lower()
+            n = [int(l[15:]) for l in hd.split("\r\n") if l.startswith("content-length:")]
+            while n and len(req.split(b"\r\n\r\n", 1)[1]) < n[0]:   # il corpo (POST)
+                d = c.recv(65536)
                 if not d: return
                 req += d
             path = req.split(b" ")[1].decode()
@@ -157,6 +186,33 @@ righe = [l for l in r.stdout.decode(errors="replace").splitlines() if l.startswi
 ok = righe == ["letti 40", "dopo 7"] and conn[0] == 2
 male += not ok
 print("%s %-16s %s, %d connessioni (attese 2)" % ("ok  " if ok else "MALE", "keep-alive", righe, conn[0]))
+# moduli e FormData
+def corri(u):
+    r = subprocess.run([G, "--run", "http://127.0.0.1:%d%s" % (port, u), "800"], capture_output=True, env=env, timeout=60)
+    return r.stdout.decode(errors="replace")
+U = "http://127.0.0.1:%d" % port
+attesi = [
+    ("/modulo", "navigazione %s/eco-post?x=1\nPOST /eco-post?x=1 HTTP/1.1\nOrigin: %s\nContent-Type: application/x-www-form-urlencoded\nContent-Length: 61\n"
+                "nome=rana+verde+%%26+co&c1=on&s=b&t=riga1%%0D%%0Ariga2&invia=Vai" % (U, U)),
+    ("/modulo-get", "navigazione %s/eco-post?nome=rana+verde+%%26+co&c1=on&s=b&t=riga1%%0D%%0Ariga2&invia=Vai\n" % U),
+    ("/modulo-303", "navigazione %s/dopo-post\nGET /eco-post?dopo HTTP/1.1\n" % U),
+]
+for u, att in attesi:
+    out = corri(u)
+    ok = out.startswith(att)
+    male += not ok
+    print("%s %-16s %s" % ("ok  " if ok else "MALE", u, "" if ok else repr(out[:400])))
+out = corri("/modulo-mp")
+ok = ('Content-Type: multipart/form-data; boundary=----girino' in out and 'Content-Disposition: form-data; name="nome"\r\n\r\nrana verde & co\r\n' in out
+      and 'name="t"\r\n\r\nriga1\r\nriga2\r\n' in out and "--\r\n" in out)
+male += not ok
+print("%s %-16s %s" % ("ok  " if ok else "MALE", "/modulo-mp", "" if ok else repr(out[:600])))
+out = [l for l in corri("/fd").splitlines() if l.startswith("POST")]
+att = ('POST /eco-post HTTP/1.1|Origin: %s|Content-Type: multipart/form-data; boundary=B|Content-Length: 191|--B|Content-Disposition: form-data; name="a"||1|--B|'
+       'Content-Disposition: form-data; name="file"; filename="x.txt"|Content-Type: text/plain||ciao|--B--|' % U)
+ok = len(out) == 1 and re.sub(r"Content-Length: \d+", "Content-Length: 191", out[0].replace("content-type:", "Content-Type:")) == att
+male += not ok
+print("%s %-16s %s" % ("ok  " if ok else "MALE", "fetch FormData", "" if ok else repr(out)))
 muto[0] = True
 for url in ("http://127.0.0.1:%d/muto" % port, "https://127.0.0.1:%d/muto" % port):
     t = time.time()

@@ -734,7 +734,11 @@ Costruire stringhe con `s += ...` copia ogni volta (costo quadratico): 3000 aggi
   radio, select e pulsanti, con contorno blu e cursore; scrittura, Backspace/Canc, frecce,
   Home/Fine, maxlength/readonly/disabled, placeholder, password mascherate; eventi
   `keydown/keypress/keyup/input/change/focus/blur/submit`; Invio o clic su submit inviano il
-  modulo (solo GET: l'invio POST ricade su GET). Nessuna selezione di testo ne' copia/incolla.
+  modulo: GET con la query, oppure POST `application/x-www-form-urlencoded`, `multipart/form-data` (RFC 7578)
+  o `text/plain`, con `formaction`/`formmethod`/`formenctype` del pulsante, `form.submit()` e `requestSubmit()`;
+  le richieste non GET mandano `Origin`; dopo un 301/302/303 si prosegue con GET senza corpo. `FormData` (anche
+  da un modulo, con file e Blob) va in `fetch`/XHR come multipart. `girino --run` stampa la navigazione chiesta
+  dagli script (`navigazione URL`) e, se e' un POST, la risposta. Nessuna selezione di testo ne' copia/incolla.
 
 - **Immagini**: `<img>` mostra PNG (tutti i tipi di colore, 1-16 bit, palette con trasparenza,
   interlacciato) e JPEG (baseline/sequenziale, Huffman, 8 bit, grigio e YCbCr, restart); inflate scritto

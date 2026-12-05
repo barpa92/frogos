@@ -88,6 +88,8 @@ h_te:       db "transfer-encoding:", 0
 h_clen:     db "content-length:", 0
 h_cenc:     db "content-encoding:", 0
 h_conn:     db "connection:", 0
+r_origin:   db "Origin: ", 0
+r_onull:    db "Origin: null", 13, 10, 0
 m_enc:      db "Risposta compressa non valida o in una codifica non supportata.", 0
 k_chunked:  db "chunked", 0
 
@@ -1145,6 +1147,7 @@ http_fetch:
     mov rsi, r_tail
     call copy_cstr
     call .referer
+    call .origin
     call .cookies
     mov rsi, [req_headers]      ; intestazioni della pagina (fetch/XHR), se ci stanno
     test rsi, rsi
@@ -1322,8 +1325,10 @@ http_fetch:
     jz .loop
     cmp ebp, 307
     jae .keep
-    mov qword [req_method], 0   ; 301/302/303: si continua con GET, senza corpo
+    mov qword [req_method], 0   ; 301/302/303: si continua con GET, senza corpo (ne' il suo Content-Type)
     mov qword [req_body], 0
+    mov qword [req_blen], 0
+    mov qword [req_headers], 0
 .keep:
     mov rdx, rax
     mov rcx, rcx
@@ -1632,6 +1637,73 @@ http_fetch:
     pop rbx
     ret
 
+; .origin: richieste non GET (moduli POST, fetch): "Origin: schema://host[:porta]" della pagina che le fa
+; (molti siti la controllano contro il CSRF); senza pagina "null"
+.origin:
+    cmp qword [req_method], 0
+    je .orr
+    lea rsi, [ref_url]
+    mov eax, [rsi]
+    or eax, 0x20202020
+    cmp eax, 'http'
+    jne .onull
+    mov rcx, rsi
+.ors:
+    cmp byte [rcx], ':'
+    je .ors2
+    cmp byte [rcx], 0
+    je .onull
+    inc rcx
+    jmp .ors
+.ors2:
+    add rcx, 3
+.oro:
+    mov al, [rcx]
+    test al, al
+    jz .oroe
+    cmp al, '/'
+    je .oroe
+    cmp al, '?'
+    je .oroe
+    cmp al, '#'
+    je .oroe
+    cmp al, '@'
+    je .onull
+    inc rcx
+    jmp .oro
+.oroe:
+    sub rcx, rsi
+    cmp rcx, 300
+    ja .onull
+    push rsi
+    push rcx
+    mov rsi, r_origin
+    call copy_cstr
+    pop rcx
+    pop rsi
+.orc:
+    mov al, [rsi]               ; schema e host in minuscolo
+    cmp al, 'A'
+    jb .orc2
+    cmp al, 'Z'
+    ja .orc2
+    or al, 0x20
+.orc2:
+    mov [rdi], al
+    inc rdi
+    inc rsi
+    dec rcx
+    jnz .orc
+    mov byte [rdi], 13
+    mov byte [rdi + 1], 10
+    add rdi, 2
+    mov byte [rdi], 0
+    ret
+.onull:
+    mov rsi, r_onull
+    call copy_cstr
+.orr:
+    ret
 
 .send:
     cmp dword [use_tls], 0

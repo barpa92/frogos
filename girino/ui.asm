@@ -12,7 +12,8 @@ extern set_referrer, page_referrer, dump_items, out_flush
 extern rt_init, palloc, page_reset, cstr_len, str_eq_c, utf8_next, memcpy_
 extern html_parse, get_attr, css_reset, css_collect, page_layout, page_h, page_bg, items_head
 extern js_page_init, js_lib_init, js_dom_init, dom_run_scripts, dom_fire_load, dom_click, dom_key, focus_node, focus_col, focus_line
-extern timers_run, timers_delay, nav_pending, pending_nav, dom_root, dom_dirty
+extern timers_run, timers_delay, nav_pending, pending_nav, dom_root, dom_dirty, nav_post_arm
+extern req_method, req_headers, req_body, req_blen
 extern img_reset, view_w, media_h, pf_page, media_reset, media_redraw
 extern fetch, url_resolve, copy_cstr, err_page, err_tail, err_mid, net_msg, final_url
 
@@ -1656,8 +1657,14 @@ navigate:
     call page_reset
     call css_reset
     call img_reset
+    call nav_post_arm           ; modulo inviato con POST: metodo e corpo per questa richiesta
     lea rdi, [cur_url]
     call fetch
+    xor ecx, ecx
+    mov [req_method], rcx
+    mov [req_headers], rcx
+    mov [req_body], rcx
+    mov [req_blen], rcx
     test rax, rax
     jnz .parse
     lea rdi, [cur_url]
