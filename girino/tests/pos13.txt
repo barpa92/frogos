@@ -1,0 +1,16 @@
+pagina altezza=120 sfondo=#ffffff
+RETT 8 8 784 24 #224466
+TESTO 12 12 33 16 #ffffff 256 "Home"
+TESTO 53 12 50 16 #ffffff 256 "Notizie"
+TESTO 111 12 40 16 #ffffff 256 "Sport"
+TESTO 159 12 41 16 #ffffff 256 "Meteo"
+RETT 8 32 100 32 #ffdddd
+TESTO 8 32 93 16 #000000 256 "Colonna A con"
+TESTO 8 48 40 16 #000000 256 "testo"
+RETT 108 32 626 32 #ddffdd
+TESTO 108 32 626 16 #000000 256 "Colonna B piu' lunga, che deve andare a capo se serve davvero tanto spazio in questa riga"
+RETT 8 64 784 16 #ddddff
+TESTO 8 64 24 16 #000000 256 "uno"
+RETT 8 80 784 16 #ffffdd
+TESTO 8 80 24 16 #000000 256 "due"
+TESTO 8 96 158 16 #000000 256 "Link con testo diretto"

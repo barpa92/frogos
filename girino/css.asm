@@ -106,7 +106,8 @@ props:
     db "width", 0, "height", 0, "max-width", 0, "display", 0, "white-space", 0
     db "list-style", 0, "list-style-type", 0, "visibility", 0
     db "position", 0, "top", 0, "right", 0, "bottom", 0, "left", 0, "inset", 0, "clip", 0, "clip-path", 0, "opacity", 0
-    db "fill", 0, "stroke", 0, "stroke-width", 0, 0
+    db "fill", 0, "stroke", 0, "stroke-width", 0
+    db "flex-direction", 0, "flex-wrap", 0, "flex-flow", 0, 0
 align 8
 handlers:
     dq p_color, p_bgcolor, p_bg, p_fontsize, p_weight
@@ -120,6 +121,7 @@ handlers:
     dq p_list, p_list, p_visib
     dq p_position, p_top, p_right, p_bottom, p_left, p_inset, p_clip, p_clippath, p_opacity
     dq p_fill, p_stroke, p_swidth
+    dq p_fdir, p_fwrap, p_fflow
 colors:
 %macro COL 2
     db %1, 0
@@ -184,6 +186,11 @@ k_iblock:   db "inline-block", 0
 k_listitem: db "list-item", 0
 k_flex:     db "flex", 0
 k_grid:     db "grid", 0
+k_iflex:    db "inline-flex", 0
+k_column:   db "column", 0
+k_colrev:   db "column-reverse", 0
+k_wrap:     db "wrap", 0
+k_wraprev:  db "wrap-reverse", 0
 k_table:    db "table", 0
 k_trow:     db "table-row", 0
 k_tcell:    db "table-cell", 0
@@ -3561,6 +3568,15 @@ p_display:
     jmp .set
 %%n:
 %endmacro
+    and dword [rbx + S_FLAGS], ~SF_FLEX
+    mov rdi, k_flex
+    call kw_eq
+    test eax, eax
+    jnz .flex
+    mov rdi, k_iflex
+    call kw_eq
+    test eax, eax
+    jnz .flex
     DISP k_none, D_NONE
     DISP k_inline, D_INLINE
     DISP k_iblock, D_INLINE
@@ -3568,10 +3584,90 @@ p_display:
     DISP k_table, D_TABLE
     DISP k_trow, D_ROW
     DISP k_tcell, D_CELL
-.set:                           ; block, flex, grid e il resto: a blocco
+.set:                           ; block, grid e il resto: a blocco
     mov [rbx + S_DISPLAY], r8b
     pop rbx
     ret
+.flex:
+    or dword [rbx + S_FLAGS], SF_FLEX
+    mov rdi, rbx
+    pop rbx
+    jmp flex_disp
+
+; flex_disp: rdi = stile: flex in riga senza a capo = tabella (riga anonima), altrimenti blocco
+flex_disp:
+    test dword [rdi + S_FLAGS], SF_FLEX
+    jz .r
+    mov byte [rdi + S_DISPLAY], D_TABLE
+    test dword [rdi + S_FLAGS], SF_FCOL | SF_FWRAP
+    jz .r
+    mov byte [rdi + S_DISPLAY], D_BLOCK
+.r:
+    ret
+
+p_fdir:
+    and dword [rdi + S_FLAGS], ~SF_FCOL
+    push rdi
+    call token
+    mov rdi, k_column
+    call kw_eq
+    mov r8d, eax
+    mov rdi, k_colrev
+    call kw_eq
+    or r8d, eax
+    pop rdi
+    test r8d, r8d
+    jz flex_disp
+    or dword [rdi + S_FLAGS], SF_FCOL
+    jmp flex_disp
+p_fwrap:
+    and dword [rdi + S_FLAGS], ~SF_FWRAP
+    push rdi
+    call token
+    mov rdi, k_wrap
+    call kw_eq
+    mov r8d, eax
+    mov rdi, k_wraprev
+    call kw_eq
+    or r8d, eax
+    pop rdi
+    test r8d, r8d
+    jz flex_disp
+    or dword [rdi + S_FLAGS], SF_FWRAP
+    jmp flex_disp
+p_fflow:                        ; flex-flow: direzione e/o a capo, in qualunque ordine
+    and dword [rdi + S_FLAGS], ~(SF_FCOL | SF_FWRAP)
+.l:
+    push rdi
+    call token
+    cmp rsi, rcx
+    jae .d
+    mov rdi, k_column
+    call kw_eq
+    mov r8d, eax
+    mov rdi, k_colrev
+    call kw_eq
+    or r8d, eax
+    mov rdi, k_wrap
+    call kw_eq
+    mov r9d, eax
+    mov rdi, k_wraprev
+    call kw_eq
+    or r9d, eax
+    pop rdi
+    test r8d, r8d
+    jz .w
+    or dword [rdi + S_FLAGS], SF_FCOL
+.w:
+    test r9d, r9d
+    jz .n
+    or dword [rdi + S_FLAGS], SF_FWRAP
+.n:
+    mov rsi, rcx
+    jmp .l
+.d:
+    pop rdi
+    jmp flex_disp
 
 ; visibility: hidden nasconde come display: none (lo spazio non resta
 ; riservato: menu a tendina). opacity: 0 no: spesso un'animazione la riporta a 1.
