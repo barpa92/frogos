@@ -1152,25 +1152,27 @@ document.implementation = {
   },
   hasFeature: function () { return true; }
 };
-// ---- <audio> e <video> (HTMLMediaElement): file WAV (PCM), suonati da un processo figlio su /dev/dsp,
+// ---- <audio> e <video> (HTMLMediaElement): file WAV (PCM), MP3, Ogg (Opus), suonati da un processo figlio su /dev/dsp,
 //      e video WebM/VP8 (senza audio per ora), decodificati in media.asm e disegnati nel riquadro ----
 (function () {
+  var __vorbisOk = false;      // vorbis.asm: decodificatore Vorbis presente
   function isMedia(el) { var t = el.tagName; return t === 'AUDIO' || t === 'VIDEO'; }
   function st(el) {
     if (!el.__m) el.__m = { id: -1, off: 0, t0: 0, playing: false, ended: false, dur: NaN, timer: 0, vol: 1, muted: false, rate: 1, err: null, ready: 0, video: false, vw: 0, vh: 0, lastTu: 0 };
     return el.__m;
   }
   function fire(el, type) { el.dispatchEvent(new Event(type)); }   // (dispatchEvent chiama anche on<tipo>)
-  function source(el) {
-    var s = el.getAttribute('src'), c, i, kids;
-    if (s) return s;
+  function sources(el) {        // candidati in ordine: src, poi i <source> con un tipo che si sa suonare
+    var s = el.getAttribute('src'), c, i, kids, l = [];
+    if (s) return [s];
     kids = el.children || [];
     for (i = 0; i < kids.length; i++) {
       c = kids[i];
-      if (c.tagName === 'SOURCE' && c.getAttribute('src') && (!c.getAttribute('type') || el.canPlayType(c.getAttribute('type')))) return c.getAttribute('src');
+      if (c.tagName === 'SOURCE' && c.getAttribute('src') && (!c.getAttribute('type') || el.canPlayType(c.getAttribute('type')))) l.push(c.getAttribute('src'));
     }
-    return null;
+    return l;
   }
+  function source(el) { var m = el.__m; if (m && m.src) return m.src; return sources(el)[0] || null; }
   function now(m) {
     var d = m.ms ? m.ms.duration : m.dur;
     if (!m.playing) return m.off;
@@ -1211,7 +1213,8 @@ document.implementation = {
   var P = __EP;
   P.load = function () {
     if (!isMedia(this)) return;
-    var m = st(this), src = source(this);
+    var m = st(this), cand = sources(this), src = cand[0] || null, k;
+    m.src = null;
     if (m.playing) __mediaStop(m.id);
     m.playing = false; m.ended = false; m.off = 0; m.err = null; m.ready = 0; m.dur = NaN; m.ms = null;
     if (!src) return;
@@ -1223,9 +1226,12 @@ document.implementation = {
       setTimeout(function () { mso.readyState = 'open'; fire(mso, 'sourceopen'); }, 0);
       return;
     }
-    m.id = __mediaOpen(src, this);
+    for (k = 0; k < cand.length; k++) {    // se una sorgente non si apre si prova la seguente
+      m.id = __mediaOpen(cand[k], this);
+      if (m.id >= 0) { m.src = cand[k]; break; }
+    }
     if (m.id < 0) {
-      m.err = { code: 4, message: 'Formato non supportato: Girino legge file WAV (PCM) e WebM (video VP8/VP9, audio Opus)' };
+      m.err = { code: 4, message: 'Formato non supportato: Girino legge WAV (PCM), MP3, Ogg (Opus' + (__vorbisOk ? ', Vorbis' : '') + ') e WebM (video VP8/VP9, audio Opus)' };
       fire(this, 'error'); return;
     }
     m.dur = __mediaInfo(m.id, 3); m.ready = 4;
@@ -1292,6 +1298,15 @@ document.implementation = {
   P.canPlayType = function (t) {
     t = String(t);
     if (/^audio\/(x-)?(wav|wave)\b/i.test(t)) return 'probably';
+    var cm = /codecs\s*=\s*"?([^";]*)"?/i.exec(t), cl = cm ? cm[1].toLowerCase().split(',').map(function (x) { return x.trim(); }) : null;
+    function only(ok) { for (var i = 0; i < cl.length; i++) if (!ok.test(cl[i])) return ''; return 'probably'; }
+    // MP3 (MPEG-1/2/2.5 Layer III)
+    if (/^audio\/(mpeg|mp3|x-mp3|x-mpeg|mpeg3|x-mpeg-3|mpa|mpa-robust)\s*(;|$)/i.test(t)) return cl ? only(/^(mp3|mp4a\.(69|6b|40\.34))$/) : 'maybe';
+    // Ogg: Opus e Vorbis
+    if (/^(audio\/ogg|application\/ogg|audio\/opus)\s*(;|$)/i.test(t)) {
+      if (/^audio\/opus/i.test(t) && !cl) return 'probably';
+      return cl ? only(__vorbisOk ? /^(opus|vorbis)$/ : /^opus$/) : 'maybe';
+    }
     if (/^(video|audio)\/webm\b/i.test(t)) {        // WebM: video VP8/VP9 (profilo 0), audio Opus
       var c = /codecs\s*=\s*"?([^";]*)"?/i.exec(t), l, i, v;
       if (!c) return 'maybe';
