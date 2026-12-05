@@ -97,7 +97,16 @@ S_BGAX      equ 109             ; byte: background-position x: 0 = px (S_BGPX), 
 S_BGAY      equ 110             ; byte: lo stesso per y
 S_BGPX      equ 112             ; dword: posizione in px (anche negativa: sprite)
 S_BGPY      equ 116
-S_SIZEOF    equ 120
+S_FILL      equ 120             ; dword: fill dell'SVG (colore CSS, NOCOLOR = none), ereditato
+S_STROKE    equ 124             ; dword: stroke (NOCOLOR = none), ereditato
+S_SWP       equ 128             ; qword: testo di stroke-width (0 = 1), ereditato
+S_SWL       equ 136             ; dword: sua lunghezza
+S_FILLSET   equ 140             ; byte: fill scritto nel CSS di questo elemento
+S_FILLCUR   equ 141             ; byte: fill = currentColor (ereditato)
+S_STROKESET equ 142
+S_STROKECUR equ 143
+S_SWSET     equ 144
+S_SIZEOF    equ 152
 POS_STATIC  equ 0
 POS_RELATIVE equ 1
 POS_ABSOLUTE equ 2

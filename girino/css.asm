@@ -105,7 +105,8 @@ props:
     db "border", 0, "border-width", 0, "border-color", 0, "border-style", 0
     db "width", 0, "height", 0, "max-width", 0, "display", 0, "white-space", 0
     db "list-style", 0, "list-style-type", 0, "visibility", 0
-    db "position", 0, "top", 0, "right", 0, "bottom", 0, "left", 0, "inset", 0, "clip", 0, "clip-path", 0, "opacity", 0, 0
+    db "position", 0, "top", 0, "right", 0, "bottom", 0, "left", 0, "inset", 0, "clip", 0, "clip-path", 0, "opacity", 0
+    db "fill", 0, "stroke", 0, "stroke-width", 0, 0
 align 8
 handlers:
     dq p_color, p_bgcolor, p_bg, p_fontsize, p_weight
@@ -118,6 +119,7 @@ handlers:
     dq p_width, p_height, p_maxw, p_display, p_ws
     dq p_list, p_list, p_visib
     dq p_position, p_top, p_right, p_bottom, p_left, p_inset, p_clip, p_clippath, p_opacity
+    dq p_fill, p_stroke, p_swidth
 colors:
 %macro COL 2
     db %1, 0
@@ -3287,6 +3289,72 @@ p_border:                       ; "1px solid #ccc", in qualunque ordine
     pop rbx
     ret
 
+; fill / stroke dell'SVG: colore, none, currentColor (url(#...) e altro: si lascia l'ereditato)
+p_fill:
+    push rdi
+    call paint
+    pop rdi
+    jc .ret
+    mov [rdi + S_FILL], eax
+    mov [rdi + S_FILLCUR], dl
+    mov byte [rdi + S_FILLSET], 1
+.ret:
+    ret
+p_stroke:
+    push rdi
+    call paint
+    pop rdi
+    jc .ret
+    mov [rdi + S_STROKE], eax
+    mov [rdi + S_STROKECUR], dl
+    mov byte [rdi + S_STROKESET], 1
+.ret:
+    ret
+; paint: rsi..rdx = valore -> eax = colore, dl = 1 se currentColor (CF = da ignorare)
+paint:
+    call token
+    mov rdi, k_curcol
+    call kw_eq
+    test eax, eax
+    jnz .cur
+    mov rdi, k_none
+    call kw_eq
+    test eax, eax
+    jnz .none
+    call css_color
+    jc .r
+    xor edx, edx
+    ret
+.cur:
+    xor eax, eax
+    mov edx, 1
+    clc
+    ret
+.none:
+    mov eax, NOCOLOR
+    xor edx, edx
+    clc
+.r:
+    ret
+p_swidth:                       ; il testo: lo legge svg.asm (unita' dell'SVG)
+    push rdi
+    call token
+    pop rdi
+.t:
+    cmp rsi, rdx
+    jae .ret
+    cmp byte [rdx - 1], ' '
+    ja .s
+    dec rdx
+    jmp .t
+.s:
+    mov [rdi + S_SWP], rsi
+    sub rdx, rsi
+    mov [rdi + S_SWL], edx
+    mov byte [rdi + S_SWSET], 1
+.ret:
+    ret
+
 p_bwidth:
     push rdi
     call token
@@ -3580,6 +3648,12 @@ style_node:
     mov dword [r13 + S_WIDTH], AUTO
     mov dword [r13 + S_HEIGHT], AUTO
     mov dword [r13 + S_MAXW], AUTO
+    mov dword [r13 + S_FILL], 0     ; SVG: fill nero, niente stroke (ereditati piu' sotto)
+    mov dword [r13 + S_STROKE], NOCOLOR
+    mov qword [r13 + S_SWP], 0
+    mov dword [r13 + S_SWL], 0
+    mov dword [r13 + S_FILLSET], 0  ; FILLSET, FILLCUR, STROKESET, STROKECUR
+    mov byte [r13 + S_SWSET], 0
     mov dword [r13 + S_TOP], AUTO   ; position: static, offset automatici
     mov dword [r13 + S_RIGHT], AUTO
     mov dword [r13 + S_BOTTOM], AUTO
@@ -3594,6 +3668,18 @@ style_node:
     mov eax, [r12 + S_COLOR]
     mov [r13 + S_COLOR], eax
     mov [r13 + S_BCOLOR], eax
+    mov eax, [r12 + S_FILL]         ; SVG: fill, stroke, stroke-width
+    mov [r13 + S_FILL], eax
+    mov eax, [r12 + S_STROKE]
+    mov [r13 + S_STROKE], eax
+    mov rax, [r12 + S_SWP]
+    mov [r13 + S_SWP], rax
+    mov eax, [r12 + S_SWL]
+    mov [r13 + S_SWL], eax
+    mov al, [r12 + S_FILLCUR]
+    mov [r13 + S_FILLCUR], al
+    mov al, [r12 + S_STROKECUR]
+    mov [r13 + S_STROKECUR], al
 .ua:
     mov eax, [r13 + S_COLOR]    ; per color: inherit (prima che il tag, es. <a>, lo cambi)
     mov [css_pcolor], eax

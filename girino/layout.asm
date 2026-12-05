@@ -12,7 +12,7 @@
 bits 64
 %include "g.inc"
 
-extern img_get, img_data, url_resolve, cur_url, adv_char, media_video, frame_get
+extern svg_render, svg_size, img_get, img_data, url_resolve, cur_url, adv_char, media_video, frame_get
 extern salloc, scratch_reset, get_attr, parse_uint, str_eq_c, style_tree, view_w, media_h
 
 TB_N        equ 0               ; colonne
@@ -641,7 +641,7 @@ atomic_info:
     cmp eax, T_IFRAME
     je .iframe
     cmp eax, T_SVG
-    je .frame
+    je .svg
     cmp eax, T_CANVAS
     je .frame
     cmp eax, T_VIDEO
@@ -720,6 +720,22 @@ atomic_info:
     xor edx, edx
     div dword [at_ih]
     mov r12d, eax
+    jmp .ifit
+.svg:                           ; SVG in linea: misure da CSS, attributi e viewBox; poi i pixel
+    mov rdi, rbx
+    mov esi, [lcw]
+    call svg_size
+    mov [at_iw], eax
+    mov [at_ih], edx
+    xor r12d, r12d
+    xor r13d, r13d
+    call css_size
+    test r12d, r12d
+    jnz .iw
+    test r13d, r13d
+    jnz .ih
+    mov r12d, [at_iw]
+    mov r13d, [at_ih]
 .ifit:
     test r13d, r13d
     jnz .if1
@@ -740,6 +756,18 @@ atomic_info:
     jnz .if2
     mov r13d, 1
 .if2:
+    cmp qword [at_img], 0       ; SVG: si disegna alla misura decisa
+    jne .if3
+    mov rdi, rbx
+    mov esi, r12d
+    mov edx, r13d
+    call svg_render
+    test rax, rax
+    jz .if3
+    mov [at_img], rax
+    mov [at_iw], r12d
+    mov [at_ih], r13d
+.if3:
     mov eax, r12d
     mov edx, r13d
     jmp .clamp

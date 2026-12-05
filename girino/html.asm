@@ -80,6 +80,9 @@ s_html:     db "html"
 s_head:     db "head"
 s_body:     db "body"
 
+section .bss
+h_selfc:    resb 1              ; il tag aperto finiva con "/>"
+
 section .text
 global html_parse, node_new, node_append, node_remove, get_attr, set_attr, tag_lookup, entity_decode
 global text_node_new
@@ -771,6 +774,7 @@ html_parse_raw:
     mov rdi, r14
     mov rsi, rax
     call node_append
+    mov byte [h_selfc], 0
     ; attributi
 .attr:
     cmp r12, r13
@@ -786,6 +790,11 @@ html_parse_raw:
     jmp .attr
 .slash:
     inc r12
+    cmp r12, r13
+    jae .attr
+    cmp byte [r12], '>'
+    jne .attr
+    mov byte [h_selfc], 1       ; "/>"
     jmp .attr
 .aname:
     mov r8, r12
@@ -901,6 +910,18 @@ html_parse_raw:
     mov rsi, void_tags
     call in_list
     je .text                    ; senza contenuto: resta aperto il genitore
+    cmp byte [h_selfc], 0       ; "/>" chiude solo nei contenuti stranieri (SVG, MathML) e nei
+    je .nsc                     ; tag che l'HTML non conosce
+    test ebp, ebp
+    jz .text
+    mov rax, rbx
+.sc:
+    cmp dword [rax + N_TAG], T_SVG
+    je .text
+    mov rax, [rax + N_PARENT]
+    test rax, rax
+    jnz .sc
+.nsc:
     cmp ebp, T_SCRIPT
     je .raw
     cmp ebp, T_STYLE
