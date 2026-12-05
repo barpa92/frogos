@@ -46,3 +46,26 @@ var a = (o.m.get(1)); console.log(a);
 var b = /** c */ (o.m.get(1)); console.log(b);
 class C { #m = new Map([[1, 3]]); f() { var k = (this.#m.get(1)); return k; } g() { var k = this.#m.get(1); return k; } }
 console.log(new C().g()); console.log(new C().f());
+// ---- API ES2022-2025 e freeze/enumerable (4/12) ----
+(function () {
+  class E extends Error { constructor(m) { super(m); this.name = "E"; } }
+  var e = new E("q"); console.log(String(e), e instanceof E, Object.prototype.toString.call(e));
+  console.log(new Error("m", { cause: 5 }).cause, "cause" in new Error("x"));
+  console.log([1, 2, 3, 2].findLastIndex(x => x === 2), [1, 2, 3, 4, 5].copyWithin(0, 3).join());
+  console.log(Object.hasOwn({ a: 1 }, "a"), JSON.stringify(Object.groupBy([1, 2, 3], x => x % 2 ? "d" : "p")));
+  console.log([...Map.groupBy([1, 2, 3], x => x > 1)].map(x => x[0] + ":" + x[1]).join(";"));
+  var w = Promise.withResolvers(); w.promise.then(v => console.log("withResolvers", v)); w.resolve(7);
+  Promise.any([Promise.reject(1), Promise.reject(2)]).catch(e => console.log(e.constructor.name, e.errors.join()));
+  console.log(Symbol("q").description, String(Symbol("z")), Symbol().description);
+  console.log(Number("0b101"), Number("0o17"), Number("0x1f"), Number("0b2"));
+  console.log("ab\uD800".isWellFormed(), "ab".isWellFormed());
+  var s = new Set([1, 2, 3]), t = new Set([2, 3, 4]);
+  console.log([...s.union(t)].join(), [...s.intersection(t)].join(), [...s.difference(t)].join(), [...s.symmetricDifference(t)].join(), s.isSubsetOf(t));
+  console.log([1, 2, 3, 4].values().map(x => x * 2).filter(x => x > 2).take(2).toArray().join());
+  console.log(new WeakMap([[{}, 1]]) instanceof WeakMap, new WeakRef(s).deref() === s);
+  var o = Object.freeze({ a: 1 }); o.a = 2; o.b = 3; delete o.a; console.log(JSON.stringify(o), Object.isFrozen(o), Object.isFrozen({}));
+  var a = Object.freeze([1, 2]); try { a.push(3); } catch (x) { console.log(x.constructor.name); } a[0] = 9; console.log(a[0]);
+  var p = {}; Object.defineProperty(p, "x", { value: 7 }); Object.defineProperty(p, "y", { value: 8, enumerable: true });
+  console.log(Object.keys(p).join(), JSON.stringify(p), p.x, Object.getOwnPropertyDescriptor(p, "x").enumerable, JSON.stringify({ ...p }));
+  var sl = Object.seal({ q: 1 }); sl.q = 5; sl.z = 1; delete sl.q; console.log(sl.q, sl.z, Object.isSealed(sl), Object.isExtensible(sl));
+})();

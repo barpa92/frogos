@@ -22,7 +22,12 @@ JS_DATA     equ 8
 O_CLASS     equ 0               ; dword
 O_FLAGS     equ 4               ; dword
 OF_METHOD   equ 16              ; funzione: metodo di classe (non enumerabile dove la classe lo mette)
-OF_CLASSHOME equ 64             ; prototype o costruttore di una classe: i suoi metodi non si elencano
+OF_CLASSHOME equ 64
+OF_FROZEN   equ 256             ; Object.freeze: le proprieta' proprie non si scrivono
+OF_NOEXT    equ 512             ; preventExtensions (anche seal/freeze): niente proprieta' nuove
+OF_SEALED   equ 1024            ; seal/freeze: niente delete
+OF_NONENUM  equ 2048            ; ha chiavi non enumerabili, elencate nell'oggetto nascosto "\x01ne"
+OF_USER     equ OF_FROZEN | OF_NOEXT | OF_SEALED | OF_NONENUM             ; prototype o costruttore di una classe: i suoi metodi non si elencano
 O_PROTO     equ 8
 O_PROPS     equ 16              ; coppie (chiave interna, valore), 16 byte ciascuna
 O_COUNT     equ 24              ; dword

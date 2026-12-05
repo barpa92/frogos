@@ -1,6 +1,6 @@
 // ---- Symbol (un simbolo e' una stringa unica che comincia col byte 2) -------------------------
 var __symn = 0;
-function Symbol(d) { return "\x02" + (d === undefined ? "" : String(d)) + "\x03" + (++__symn); }
+function Symbol(d) { return "\x02" + (d === undefined ? "" : String(d)) + (d === undefined ? "\x04" : "\x03") + (++__symn); }
 Symbol.iterator = "\x02Symbol.iterator\x03w";
 Symbol.asyncIterator = "\x02Symbol.asyncIterator\x03w";
 Symbol.hasInstance = "\x02Symbol.hasInstance\x03w";
@@ -10,7 +10,7 @@ Symbol.species = "\x02Symbol.species\x03w";
 var __symreg = {};
 Symbol.for = function (k) { return __symreg[k] || (__symreg[k] = Symbol(k)); };
 Symbol.keyFor = function (s) { var k = __keys(__symreg), i; for (i = 0; i < k.length; i++) if (__symreg[k[i]] === s) return k[i]; return undefined; };
-function __symDesc(s) { var i = s.lastIndexOf("\x03"); return s.slice(1, i); }
+function __symDesc(s) { var i = __indexOf(s, "\x03", 0); if (i < 0) i = __indexOf(s, "\x04", 0); return i < 0 ? "" : __slice(s, 1, i); }
 
 // Girino - prelude.js: la libreria standard in JavaScript, sopra le poche funzioni native.
 // Strutture dati a byte (UTF-8): length di una stringa conta i byte.
@@ -2663,8 +2663,12 @@ Object.isExtensible = function (o) { return (typeof o === "object" && o !== null
   }
   function prim(t) { return function () { return (typeof this === "object" || typeof this === "function") && this !== null && PV in this ? this[PV] : this; }; }
   var N0 = Number, S0 = String, B0 = Boolean, nts = __NP.toString;
-  globalThis.Number = wrap(N0, function (a) { return a.length ? N0(a[0]) : 0; }, __NP);
-  globalThis.String = wrap(S0, function (a) { return a.length ? S0(a[0]) : ""; }, __SP);
+  function n0(x) {                       // anche "0b101" e "0o17"
+    if (typeof x === "string") { var t = x.trim(), c = t.charAt(1); if (t.charAt(0) === "0" && (c === "b" || c === "B" || c === "o" || c === "O")) return /^0[bB][01]+$/.test(t) ? parseInt(t.slice(2), 2) : /^0[oO][0-7]+$/.test(t) ? parseInt(t.slice(2), 8) : NaN; }
+    return N0(x);
+  }
+  globalThis.Number = wrap(N0, function (a) { return a.length ? (typeof a[0] === "bigint" ? N0(a[0]) : n0(a[0])) : 0; }, __NP);
+  globalThis.String = wrap(S0, function (a) { return a.length ? (typeof a[0] === "symbol" ? "Symbol(" + __symDesc(a[0]) + ")" : S0(a[0])) : ""; }, __SP);
   globalThis.Boolean = wrap(B0, function (a) { return B0(a[0]); }, Boolean.prototype);
   __NP.valueOf = prim();
   __NP.toString = function (r) { return nts.call(__NP.valueOf.call(this), r); };
@@ -2859,4 +2863,171 @@ Object.isExtensible = function (o) { return (typeof o === "object" && o !== null
     "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "SharedArrayBuffer"], i, C;
   for (i = 0; i < l.length; i++) { C = globalThis[l[i]]; if (typeof C === "function" && C.prototype) Object.defineProperty(C.prototype, T, { value: l[i], configurable: true }); }
   Math[T] = "Math"; JSON[T] = "JSON";
+})();
+
+// ---- ES2022-2025: metodi mancanti (indagine del 4/12) -------------------------------------------------------
+(function () {
+  var AP = Array.prototype, def = function (o, k, f) { if (!o[k]) Object.defineProperty(o, k, { value: f, writable: true, configurable: true }); };
+  def(AP, "findLastIndex", function (f, t) { for (var i = this.length - 1; i >= 0; i--) if (f.call(t, this[i], i, this)) return i; return -1; });
+  def(AP, "copyWithin", function (t, b, e) {
+    var n = this.length, i, c;
+    t = __clampIdx(t, n, 0); b = __clampIdx(b, n, 0); e = __clampIdx(e, n, n); c = Math.min(e - b, n - t);
+    if (b < t && t < b + c) for (i = c - 1; i >= 0; i--) this[t + i] = this[b + i]; else for (i = 0; i < c; i++) this[t + i] = this[b + i];
+    return this;
+  });
+  def(Array, "fromAsync", async function (it, f, th) {
+    var r = [], i = 0;
+    if (it != null && it[Symbol.asyncIterator]) { for await (var v of it) r.push(f ? await f.call(th, v, i++) : v); }
+    else for (var w of Array.from(it)) { w = await w; r.push(f ? await f.call(th, w, i++) : w); }
+    return r;
+  });
+  def(Object, "hasOwn", function (o, k) { if (o == null) throw new TypeError("Cannot convert undefined or null to object"); return Object.prototype.hasOwnProperty.call(o, k); });
+  def(Object, "groupBy", function (it, f) { var r = Object.create(null), i = 0; for (var v of it) { var k = f(v, i++); k = typeof k === "symbol" ? k : String(k); (r[k] || (r[k] = [])).push(v); } return r; });
+  def(Map, "groupBy", function (it, f) { var r = new Map(), i = 0; for (var v of it) { var k = f(v, i++); if (!r.has(k)) r.set(k, []); r.get(k).push(v); } return r; });
+  def(Promise, "withResolvers", function () { var a, b, p = new this(function (x, y) { a = x; b = y; }); return { promise: p, resolve: a, reject: b }; });
+  def(Promise, "try", function (f) { var a = AP.slice.call(arguments, 1); return new Promise(function (r) { r(f.apply(undefined, a)); }); });
+  // AggregateError, e Promise.any che la usa
+  function AggregateError(errs, msg, opt) {
+    var e = new Error(msg === undefined ? "" : msg, opt); Object.setPrototypeOf(e, new.target ? new.target.prototype : AggregateError.prototype);
+    e.errors = Array.from(errs); return e;
+  }
+  AggregateError.prototype = Object.create(Error.prototype);
+  AggregateError.prototype.constructor = AggregateError; AggregateError.prototype.name = "AggregateError"; AggregateError.prototype.message = "";
+  globalThis.AggregateError = AggregateError;
+  Promise.any = function (it) {
+    var items = Array.from(it), P = this;
+    return new P(function (resolve, reject) {
+      var left = items.length, errs = [];
+      if (left === 0) { reject(new AggregateError([], "All promises were rejected")); return; }
+      items.forEach(function (p, i) { P.resolve(p).then(resolve, function (e) { errs[i] = e; if (--left === 0) reject(new AggregateError(errs, "All promises were rejected")); }); });
+    });
+  };
+  // stringhe
+  var SP = String.prototype;
+  def(SP, "isWellFormed", function () { var s = String(this), i, c; for (i = 0; i < s.length; i++) { c = s.charCodeAt(i); if (c >= 0xD800 && c <= 0xDBFF) { var d = s.charCodeAt(i + 1); if (d >= 0xDC00 && d <= 0xDFFF) { i++; continue; } return false; } if (c >= 0xDC00 && c <= 0xDFFF) return false; } return true; });
+  def(SP, "toWellFormed", function () { var s = String(this), r = "", i, c; for (i = 0; i < s.length; i++) { c = s.charCodeAt(i); if (c >= 0xD800 && c <= 0xDBFF) { var d = s.charCodeAt(i + 1); if (d >= 0xDC00 && d <= 0xDFFF) { r += s[i] + s[i + 1]; i++; continue; } r += "�"; } else if (c >= 0xDC00 && c <= 0xDFFF) r += "�"; else r += s[i]; } return r; });
+  // Symbol.prototype.description e toString (i simboli sono stringhe che cominciano col byte 2)
+  Object.defineProperty(SP, "description", { configurable: true, get: function () { var s = this; if (typeof s !== "symbol") return undefined; var i = __indexOf(s, "\x03", 0); return i < 0 ? undefined : __slice(s, 1, i); } });
+  // confronto secondo la lingua (come ICU per l'alfabeto latino): lettere di base, poi accenti, poi minuscole prima
+  var ACC = "àáâãäåāăąçćčďèéêëēėęěìíîïīįñńňòóôõöøōőùúûüūůűųýÿžźżśšşłđ", BAS = "aaaaaaaaacccdeeeeeeeeiiiiiinnnoooooooouuuuuuuuyyzzzsssld";
+  function base(s) { var r = "", i, c, k; s = s.toLowerCase(); for (i = 0; i < s.length; i++) { c = s[i]; k = ACC.indexOf(c); r += k >= 0 ? BAS[k] : c === "ß" ? "ss" : c; } return r; }
+  function cmp3(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
+  SP.localeCompare = function (o, loc, opt) {
+    var a = String(this), b = String(o), r, sens = opt && opt.sensitivity;
+    if (opt && opt.numeric) { var x = /^\d+/.exec(a), y = /^\d+/.exec(b); if (x && y && +x[0] !== +y[0]) return +x[0] < +y[0] ? -1 : 1; }
+    var ba = base(a), bb = base(b);
+    var pa = ba.replace(/[^0-9a-z]/g, ""), pb = bb.replace(/[^0-9a-z]/g, "");    // la punteggiatura conta per ultima
+    r = cmp3(pa, pb); if (r || sens === "base") return r;
+    r = cmp3(ba, bb); if (r) return r;
+    r = cmp3(a.toLowerCase(), b.toLowerCase()); if (r || sens === "accent") return r;
+    for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] === a[i].toLowerCase() ? -1 : 1;
+    return cmp3(a, b);
+  };
+  // WeakMap/WeakSet con valori iniziali; WeakRef, FinalizationRegistry (la raccolta non avvisa mai)
+  var WM = WeakMap, WS = WeakSet;
+  globalThis.WeakMap = class WeakMap extends WM { constructor(it) { super(); if (it != null) for (var e of it) this.set(e[0], e[1]); } };
+  globalThis.WeakSet = class WeakSet extends WS { constructor(it) { super(); if (it != null) for (var e of it) this.add(e); } };
+  globalThis.WeakRef = class WeakRef { constructor(o) { this._o = o; } deref() { return this._o; } };
+  globalThis.FinalizationRegistry = class FinalizationRegistry { constructor(f) { this._f = f; } register() { } unregister() { return false; } };
+  // metodi nuovi di Set (ES2025)
+  var S = Set.prototype;
+  def(S, "union", function (o) { var r = new Set(this); for (var v of o.keys()) r.add(v); return r; });
+  def(S, "intersection", function (o) { var r = new Set(); for (var v of this) if (o.has(v)) r.add(v); return r; });
+  def(S, "difference", function (o) { var r = new Set(); for (var v of this) if (!o.has(v)) r.add(v); return r; });
+  def(S, "symmetricDifference", function (o) { var r = new Set(this); for (var v of o.keys()) { if (this.has(v)) r.delete(v); else r.add(v); } return r; });
+  def(S, "isSubsetOf", function (o) { for (var v of this) if (!o.has(v)) return false; return true; });
+  def(S, "isSupersetOf", function (o) { for (var v of o.keys()) if (!this.has(v)) return false; return true; });
+  def(S, "isDisjointFrom", function (o) { for (var v of this) if (o.has(v)) return false; return true; });
+  // helper degli iteratori (ES2025): Iterator.prototype eredita da tutti gli iteratori che il prelude crea
+  function Iterator() { }
+  var IP = Iterator.prototype;
+  IP[Symbol.iterator] = function () { return this; };
+  function mk(next) { var it = Object.create(IP); it.next = next; return it; }
+  def(IP, "map", function (f) { var s = this, i = 0; return mk(function () { var r = s.next(); return r.done ? r : { value: f(r.value, i++), done: false }; }); });
+  def(IP, "filter", function (f) { var s = this, i = 0; return mk(function () { for (;;) { var r = s.next(); if (r.done || f(r.value, i++)) return r; } }); });
+  def(IP, "take", function (n) { var s = this; return mk(function () { if (n-- <= 0) { if (s.return) s.return(); return { value: undefined, done: true }; } return s.next(); }); });
+  def(IP, "drop", function (n) { var s = this; return mk(function () { while (n > 0) { n--; var q = s.next(); if (q.done) return q; } return s.next(); }); });
+  def(IP, "flatMap", function (f) { var s = this, inner = null, i = 0; return mk(function () { for (;;) { if (inner) { var q = inner.next(); if (!q.done) return q; inner = null; } var r = s.next(); if (r.done) return r; inner = f(r.value, i++)[Symbol.iterator](); } }); });
+  def(IP, "toArray", function () { var a = [], r; while (!(r = this.next()).done) a.push(r.value); return a; });
+  def(IP, "forEach", function (f) { var r, i = 0; while (!(r = this.next()).done) f(r.value, i++); });
+  def(IP, "reduce", function (f, acc) { var r, i = 0; if (arguments.length < 2) { r = this.next(); if (r.done) throw new TypeError("Reduce of empty iterator with no initial value"); acc = r.value; i = 1; } while (!(r = this.next()).done) acc = f(acc, r.value, i++); return acc; });
+  def(IP, "some", function (f) { var r, i = 0; while (!(r = this.next()).done) if (f(r.value, i++)) { if (this.return) this.return(); return true; } return false; });
+  def(IP, "every", function (f) { var r, i = 0; while (!(r = this.next()).done) if (!f(r.value, i++)) { if (this.return) this.return(); return false; } return true; });
+  def(IP, "find", function (f) { var r, i = 0; while (!(r = this.next()).done) if (f(r.value, i++)) { if (this.return) this.return(); return r.value; } return undefined; });
+  Iterator.from = function (o) { var it = o[Symbol.iterator] ? o[Symbol.iterator]() : o; if (IP.isPrototypeOf(it)) return it; return mk(function () { return it.next(); }); };
+  globalThis.Iterator = Iterator;
+  [__arrIter, __listIter].forEach(function (mkit) { var o = mkit === __arrIter ? __arrIter([], 0) : null; });
+  var AI0 = __arrIter, LI0 = __listIter;
+  __arrIter = function (a, k) { var it = AI0(a, k); Object.setPrototypeOf(it, IP); return it; };
+  __listIter = function (m, k) { var it = LI0(m, k); Object.setPrototypeOf(it, IP); return it; };
+  // gli array: values e [Symbol.iterator] sono la stessa funzione
+  AP.values = function () { return __arrIter(this, 0); }; AP[Symbol.iterator] = AP.values;
+  Object.setPrototypeOf(Object.getPrototypeOf(function* () { }()), IP);
+  // Error.captureStackTrace e stack (testo: nome, messaggio, una riga "at")
+  Error.captureStackTrace = function (o) { if (o && typeof o === "object") o.stack = String(o.name === undefined ? "Error" : o.name) + (o.message ? ": " + o.message : "") + "\n    at <anonymous>"; };
+  Error.stackTraceLimit = 10;
+  Object.defineProperty(Error.prototype, "stack", { configurable: true,
+    get: function () { return this.__stack !== undefined ? this.__stack : String(this) + "\n    at <anonymous>"; },
+    set: function (v) { Object.defineProperty(this, "__stack", { value: v, writable: true, configurable: true }); } });
+  // SharedArrayBuffer e Atomics (un solo thread: operazioni dirette)
+  if (typeof SharedArrayBuffer === "undefined") globalThis.SharedArrayBuffer = class SharedArrayBuffer extends ArrayBuffer { get growable() { return false; } };
+  if (typeof Atomics === "undefined") globalThis.Atomics = {
+    load: function (a, i) { return a[i]; }, store: function (a, i, v) { a[i] = v; return a[i]; },
+    add: function (a, i, v) { var o = a[i]; a[i] = o + v; return o; }, sub: function (a, i, v) { var o = a[i]; a[i] = o - v; return o; },
+    and: function (a, i, v) { var o = a[i]; a[i] = o & v; return o; }, or: function (a, i, v) { var o = a[i]; a[i] = o | v; return o; },
+    xor: function (a, i, v) { var o = a[i]; a[i] = o ^ v; return o; }, exchange: function (a, i, v) { var o = a[i]; a[i] = v; return o; },
+    compareExchange: function (a, i, e, v) { var o = a[i]; if (o === e) a[i] = v; return o; },
+    isLockFree: function (n) { return n === 1 || n === 2 || n === 4; }, wait: function () { return "timed-out"; }, notify: function () { return 0; },
+    pause: function () { }
+  };
+  // JSON.rawJSON / isRawJSON (ES2025)
+  if (!JSON.rawJSON) {
+    var RJ = Symbol("rawJSON"), ST = JSON.stringify;
+    JSON.rawJSON = function (t) { var o = Object.create(null); o.rawJSON = String(t); o[RJ] = true; return Object.freeze(o); };
+    JSON.isRawJSON = function (o) { return !!(o && o[RJ]); };
+  }
+})();
+// ---- freeze/seal/preventExtensions e chiavi non enumerabili (bit in O_FLAGS, vedi js.inc) ----------------
+(function () {
+  var FR = 256, NX = 512, SE = 1024, NE = 2048, HK = "\x01ne";
+  function isObj(o) { return (typeof o === "object" && o !== null) || typeof o === "function"; }
+  Object.freeze = function (o) { if (isObj(o) && __pxTarget(o) === undefined) __objFlags(o, FR | NX | SE); return o; };
+  Object.seal = function (o) { if (isObj(o) && __pxTarget(o) === undefined) __objFlags(o, NX | SE); return o; };
+  Object.preventExtensions = function (o) { if (isObj(o) && __pxTarget(o) === undefined) __objFlags(o, NX); return o; };
+  function empty(o) { return Object.getOwnPropertyNames(o).length === 0 && Object.getOwnPropertySymbols(o).length === 0; }
+  Object.isFrozen = function (o) { if (!isObj(o)) return true; var f = __objFlags(o); return (f & FR) !== 0 || ((f & NX) !== 0 && empty(o)); };
+  Object.isSealed = function (o) { if (!isObj(o)) return true; var f = __objFlags(o); return (f & SE) !== 0 || ((f & NX) !== 0 && empty(o)); };
+  Object.isExtensible = function (o) { return isObj(o) && (__objFlags(o) & NX) === 0; };
+  Reflect.isExtensible = function (o) { if (!isObj(o)) throw new TypeError("Reflect.isExtensible called on non-object"); var t = __pxTarget(o); return t === undefined ? Object.isExtensible(o) : Reflect.isExtensible(t); };
+  Reflect.preventExtensions = function (o) { if (!isObj(o)) throw new TypeError("Reflect.preventExtensions called on non-object"); var t = __pxTarget(o); if (t !== undefined) return Reflect.preventExtensions(t); Object.preventExtensions(o); return true; };
+  var DP = Object.defineProperty, GOPD = Object.getOwnPropertyDescriptor;
+  function ne(o) { return (__objFlags(o) & NE) && __hasOwn(o, HK) ? o[HK] : undefined; }
+  Object.defineProperty = function (o, k, d) {
+    if (isObj(o) && isObj(d) && __pxTarget(o) === undefined) {
+      var had = __hasOwn(o, k);
+      if (!had && (__objFlags(o) & NX)) throw new TypeError("Cannot define property " + String(k) + ", object is not extensible");
+      if ((__objFlags(o) & FR) && had) throw new TypeError("Cannot redefine property: " + String(k));
+      DP(o, k, d);
+      if (typeof k !== "symbol" && !Array.isArray(o)) {
+        var h = ne(o);
+        if (d.enumerable === false || (!had && d.enumerable === undefined)) {
+          if (!h) { h = Object.create(null); __objFlags(o, NE); o[HK] = h; } h[k] = 1;
+        } else if (h && d.enumerable && h[k]) delete h[k];
+      }
+      return o;
+    }
+    return DP(o, k, d);
+  };
+  Object.getOwnPropertyDescriptor = function (o, k) {
+    var d = GOPD(o, k), h;
+    if (d && isObj(o)) {
+      if ((h = ne(o)) && h[k]) d.enumerable = false;
+      var f = __objFlags(o);
+      if (f & SE) d.configurable = false;
+      if ((f & FR) && "value" in d) d.writable = false;
+    }
+    return d;
+  };
+  Object.propertyIsEnumerable = undefined;
+  Object.prototype.propertyIsEnumerable = function (k) { var h; return __hasOwn(this, k) && !((h = ne(this)) && h[k]) && Object.keys(this).indexOf(String(k)) >= 0; };
 })();

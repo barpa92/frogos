@@ -19,7 +19,7 @@ extern str_empty, str_undefined, num_to_str, call_function, collect_keys, parse_
 extern keys_all, global_scope, scope_find
 extern ta_elsize, ta_rawload, ta_rawstore
 extern pow_d, fmod_d, fn_prototype, js_run_script, throw_type, make_error, js_throw
-extern live_scope, get_index, script_url_c, script_id, script_register
+extern has_property, live_scope, get_index, script_url_c, script_id, script_register
 extern num_is_int, str_to_num, js_typeof, get_member, arr_bad_len, arr_too_big
 
 %macro ARG 2                    ; ARG registro, indice -> il valore, o undefined
@@ -61,6 +61,7 @@ c_RangeError: db "RangeError", 0
 c_ReferenceError: db "ReferenceError", 0
 c_SyntaxError: db "SyntaxError", 0
 c_EvalError: db "EvalError", 0
+c_cause:    db "cause", 0
 c_Math:     db "Math", 0
 c_PI:       db "PI", 0
 c_E:        db "E", 0
@@ -538,10 +539,33 @@ nat_Error:
     push r12
     mov rbx, rsi
     mov r12, rdx
+    push rdi
     mov rdi, rcx
     call fn_prototype
+    pop rdi                     ; this gia' figlio di F.prototype (new, o super() di una sottoclasse): si usa lui
+    mov r8, rdi
+    shr r8, 48
+    cmp r8d, 0xFFFB
+    jne .mk
+    mov r8, PTR_MASK
+    and r8, rdi
+    mov r9, [r8 + O_PROTO]
+.pc:
+    test r9, r9
+    jz .mk
+    cmp r9, rax
+    je .usethis
+    mov r9, [r9 + O_PROTO]
+    jmp .pc
+.usethis:
+    cmp dword [r8 + O_CLASS], C_OBJECT
+    jne .mk
+    mov rax, r8
+    jmp .have
+.mk:
     mov rdi, rax
     call obj_new
+.have:
     mov dword [rax + O_CLASS], C_ERROR
     push rax
     test r12, r12
@@ -550,12 +574,42 @@ nat_Error:
     mov rax, rdi
     shr rax, 48
     cmp eax, 0xFFF9
-    je .done
+    je .opts
     call to_string
     mov rdx, STR_TAG
     or rdx, rax
     mov rdi, [rsp]
     mov rsi, [k_message]
+    call obj_put
+.opts:                          ; new Error(m, { cause })
+    cmp r12, 2
+    jb .done
+    mov rdi, [rbx + 8]
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .done
+    lea rdi, [c_cause]
+    call intern_c
+    push rax
+    push rax
+    mov rdi, [rbx + 8]
+    mov rcx, PTR_MASK
+    and rdi, rcx
+    mov rsi, rax
+    call has_property
+    pop rsi
+    pop rsi
+    test eax, eax
+    jz .done
+    push rsi
+    push rsi
+    mov rdi, [rbx + 8]
+    call get_member
+    pop rsi
+    pop rsi
+    mov rdx, rax
+    mov rdi, [rsp]
     call obj_put
 .done:
     pop rax
@@ -691,6 +745,8 @@ nat_push:
     mov rbx, rdi
     mov rcx, PTR_MASK
     and rbx, rcx
+    test dword [rbx + O_FLAGS], OF_NOEXT
+    jnz .frz
     mov r12, rsi
     mov r13, rdx
     xor ecx, ecx
@@ -712,6 +768,10 @@ nat_push:
     pop r12
     pop rbx
     ret
+.frz:
+    lea rdi, [c_noext]
+    call throw_type
+c_noext: db "Cannot add property, object is not extensible", 0
 nat_pop:
     call is_real_array
     jnz .arr
@@ -2173,6 +2233,35 @@ nat_tostr:                      ; Object.prototype.toString: il testo di this
     mov rcx, STR_TAG
     or rax, rcx
     ret
+; __objFlags(o, bit): aggiunge i bit (OF_FROZEN...) e restituisce quelli dell'oggetto (0 per i non oggetti)
+nat_objflags:
+    mov rdi, [rsi]
+    push rsi
+    push rdx
+    call aobj
+    pop rdx
+    pop rsi
+    test rax, rax
+    jz .z
+    cmp dword [rax + O_CLASS], C_TYPED      ; i tipizzati usano O_FLAGS per il tipo
+    je .z
+    cmp rdx, 2
+    jb .get
+    push rax
+    mov rdi, [rsi + 8]
+    call anum
+    mov ecx, eax
+    pop rax
+    and ecx, OF_USER
+    or [rax + O_FLAGS], ecx
+.get:
+    mov eax, [rax + O_FLAGS]
+    and eax, OF_USER
+    jmp anumret
+.z:
+    xor eax, eax
+    jmp anumret
+
 nat_objtag:                     ; Object.prototype.toString: "[object Tipo]" (calcolato da __objTag)
     lea rcx, [c_objtag]
     jmp generic_call
@@ -2356,6 +2445,7 @@ js_lib_init:
     DEF [global_obj], "__pxRevoke", nat_pxrevoke
     DEF [global_obj], "__getr", nat_getr
     DEF [global_obj], "__liveScope", live_scope
+    DEF [global_obj], "__objFlags", nat_objflags
     DEF [proto_function], "call", nat_call
     DEF [proto_function], "apply", nat_apply
     DEF [proto_object], "toString", nat_objtag

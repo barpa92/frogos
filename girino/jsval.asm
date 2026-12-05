@@ -849,8 +849,32 @@ get_member:
     movq rax, xmm0
     ret
 .sp:
+    push rdi                    ; il valore primitivo: this per un eventuale getter
     mov rdi, [proto_string]
-    jmp obj_get
+    call obj_get
+    pop rdi
+    cmp byte [accessors_used], 0
+    je .ret
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .ret
+    mov rcx, PTR_MASK
+    and rcx, rax
+    cmp dword [rcx + O_CLASS], C_ACCESSOR
+    jne .ret
+    mov rax, [rcx + O_X]        ; getter su String.prototype: this = la stringa
+    mov rcx, V_UNDEF
+    cmp rax, rcx
+    je .ret
+    mov rsi, rdi
+    mov rdi, rax
+    sub rsp, 8
+    mov rdx, rsp
+    xor ecx, ecx
+    call call_function
+    add rsp, 8
+    ret
 .obj:
     mov rcx, PTR_MASK
     and rdi, rcx
@@ -1034,6 +1058,9 @@ set_member:
     test eax, eax
     jnz .ret
 .plain:
+    test dword [rdi + O_FLAGS], OF_FROZEN | OF_NOEXT
+    jnz .frz
+.plain0:
     cmp rdi, [global_obj]       ; window.x = v con una variabile globale x:
     jne .plain2                 ; si aggiorna la variabile
     push rdi
@@ -1107,6 +1134,42 @@ set_member:
     mov rdi, rsi
     jmp throw_type_set
 .ret:
+    ret
+
+; oggetto congelato o non estensibile (rdi = oggetto, rsi = chiave, rdx = valore): la scrittura si ignora,
+; salvo un setter (anche ereditato) o, se solo non estensibile, una proprieta' propria gia' esistente
+set_member.frz:
+    push rdi
+    push rsi
+    push rdx
+    call obj_find
+    mov rdi, [rsp + 16]
+    test rax, rax
+    jz .new
+    test dword [rdi + O_FLAGS], OF_FROZEN
+    jz .go                      ; c'e' gia' e non e' congelato: si scrive
+    mov rcx, [rax + 8]          ; congelato: solo un accessorio (il setter) lavora
+    jmp .acc
+.new:
+    mov rsi, [rsp + 8]
+    call obj_get
+    mov rcx, rax
+.acc:
+    mov rax, rcx
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .drop
+    mov rax, PTR_MASK
+    and rcx, rax
+    cmp dword [rcx + O_CLASS], C_ACCESSOR
+    jne .drop
+.go:
+    pop rdx
+    pop rsi
+    pop rdi
+    jmp set_member.plain0
+.drop:
+    add rsp, 24
     ret
 
 ; def_accessor: rdi = oggetto (puntatore), rsi = chiave, rdx = funzione (valore), ecx = 1 getter / 2 setter
@@ -1393,6 +1456,13 @@ set_index:
     call num_is_int
     test eax, eax
     jz .gen
+    test dword [rbx + O_FLAGS], OF_FROZEN | OF_NOEXT
+    jz .nofz
+    test dword [rbx + O_FLAGS], OF_FROZEN
+    jnz .out                    ; congelato: nulla
+    cmp edx, [rbx + O_LENGTH]
+    jae .out                    ; non estensibile: niente indici nuovi
+.nofz:
     cmp edx, ARR_LIMIT          ; Girino tiene gli array densi: oltre il limite si rifiuta
     jae arr_too_big
 .fill:

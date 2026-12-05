@@ -32,6 +32,7 @@ ret_val:        resq 1
 call_depth:     resq 1
 with_pair:      resq 2          ; coppia provvisoria (nome, valore) per i nomi trovati in un with
 with_obj:       resq 1
+k_ne:           resq 1          ; la chiave nascosta "\x01ne" (elenco delle non enumerabili)
 global_scope:   resq 1
 cur_scope_hint: resq 1
 keys_all:       resb 1          ; collect_keys: 1 = anche le non enumerabili
@@ -77,7 +78,7 @@ global make_error, scope_new, scope_define, get_var, set_var, call_function, run
 global eval, exec, exec_list, report_exception, report_prefixed, trace_calls
 global to_str_hook_native, make_closure, lookup_this, iterate_to_array, has_property, to_int32
 global scope_find_local, fn_prototype_get, throw_type_set, keys_all
-global live_scope
+global live_scope, has_property
 global collect_keys, parse_index, fmod_d, copy_props, js_run_script, js_call_safe, js_page_init, instance_of, throw_not_function_str, pow_d, fn_prototype, binop_apply, new_flag, scope_find, get_var_soft
 
 ; ============================================================================
@@ -2656,8 +2657,24 @@ copy_props:
     add rax, [r12 + O_PROPS]
     mov rsi, [rax]
     mov rdx, [rax + 8]
+    cmp byte [rsi + JS_DATA], 1     ; campi privati e chiavi nascoste: no
+    je .skip
+    test dword [r12 + O_FLAGS], OF_NONENUM
+    jz .put
+    push rbx
+    push rdx
+    push rsi
+    mov rbx, r12
+    call ne_has
+    pop rsi
+    pop rdx
+    pop rbx
+    test eax, eax
+    jnz .skip
+.put:
     mov rdi, rbx
     call obj_put
+.skip:
     inc r13
     jmp .pl
 .r:
@@ -2868,6 +2885,39 @@ nonenum:
 .r:
     ret
 
+; ne_has: rbx = oggetto, rsi = chiave -> eax = 1 se la chiave e' nell'elenco nascosto delle non enumerabili
+ne_has:
+    push rsi
+    mov rsi, [k_ne]
+    test rsi, rsi
+    jnz .k
+    lea rdi, [c_ne]
+    call intern_c
+    mov [k_ne], rax
+    mov rsi, rax
+.k:
+    mov rdi, rbx
+    call obj_find
+    pop rsi
+    test rax, rax
+    jz .no
+    mov rdi, [rax + 8]
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .no
+    mov rax, PTR_MASK
+    and rdi, rax
+    call obj_find
+    test rax, rax
+    jz .no
+    mov eax, 1
+    ret
+.no:
+    xor eax, eax
+    ret
+c_ne: db 1, "ne", 0
+
 collect_keys:
     push rbx
     push r12
@@ -2941,6 +2991,20 @@ collect_keys:
     cmp dword [rbx + O_CLASS], C_NATIVE
     je .pskip
 .pn:
+    cmp byte [keys_all], 0          ; chiavi segnate non enumerabili (defineProperty)
+    jne .pn2
+    test dword [rbx + O_FLAGS], OF_NONENUM
+    jz .pn2
+    cmp dword [rbx + O_CLASS], C_TYPED
+    je .pn2
+    push rax
+    push rsi
+    call ne_has
+    pop rsi
+    test eax, eax
+    pop rax
+    jnz .pskip
+.pn2:
     mov rdi, [rax + 8]
     call nonenum                    ; prototype, constructor, metodi di classe: nemmeno
     test eax, eax
@@ -3532,11 +3596,16 @@ ev_delete:
     and rdi, rax
     cmp dword [rdi + O_CLASS], C_PROXY
     je .px
+    test dword [rdi + O_FLAGS], OF_SEALED
+    jnz .sealed
     call obj_delete
 .t:
     mov rax, V_TRUE
     jmp ev_ret
 
+.sealed:
+    mov rax, V_FALSE
+    jmp ev_ret
 .px:                            ; Proxy: __pxDel(p, k)
     mov rcx, STR_TAG
     or rcx, rsi
