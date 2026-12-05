@@ -54,6 +54,7 @@ DSP_CAP_TRIGGER equ 0x1000
 PCM_ENABLE_OUTPUT equ 2
 POLLOUT     equ 4
 EAGAIN      equ 11
+EBUSY       equ 16
 
 section .bss
 alignb 4096
@@ -106,6 +107,8 @@ t_picb:     db " picb ", 0
 t_nl:       db 10, 0
 section .text
 global audio_init, dsp_write, dsp_ioctl, dsp_release, dsp_poll, audio_present, dsp_emit
+global nabm_port, nam_port, dsp_bufs, dsp_bdl, dsp_vra, dsp_hwreset, set_rate
+extern alsa_init, alsa_busy
 extern emit_str, emit_dec
 
 pci_read:                       ; edi = bus/dev/fn/registro -> eax
@@ -203,6 +206,7 @@ audio_init:
     mov dword [dsp_chans], 1
     mov edi, 8000
     call set_rate
+    call alsa_init              ; /dev/snd e /proc/asound (alsa.asm)
     pop rbx
     ret
 
@@ -395,6 +399,8 @@ dsp_queued:
 dsp_poll:
     cmp byte [audio_present], 0
     je .yes
+    cmp dword [alsa_busy], 0
+    jne .yes
     call inflight
     cmp eax, NBUF - 2
     ja .no
@@ -570,6 +576,11 @@ dsp_write:
     mov rax, -ENODEV
     ret
 .go:
+    cmp dword [alsa_busy], 0    ; la scheda e' di ALSA
+    je .free
+    mov rax, -EBUSY
+    ret
+.free:
     push rbx
     push rbp
     push r12
@@ -708,6 +719,8 @@ dsp_write:
 dsp_release:
     cmp byte [audio_present], 0
     je .r
+    cmp dword [alsa_busy], 0
+    jne .r
     call flush
 .r:
     ret
@@ -725,6 +738,11 @@ dsp_ioctl:
     mov rax, -ENODEV
     jmp .out
 .go:
+    cmp dword [alsa_busy], 0
+    je .free
+    mov rax, -EBUSY
+    jmp .out
+.free:
     cmp ebx, 0x5000             ; SNDCTL_DSP_RESET
     je .reset
     cmp ebx, 0x5001             ; SNDCTL_DSP_SYNC
