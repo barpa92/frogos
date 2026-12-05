@@ -10,7 +10,7 @@ bits 64
 %include "g.inc"
 %include "js.inc"
 
-extern px_call
+extern px_call, gc_blk_cap, galloc_str, concat_needs_merge
 extern gc_free_last, galloc, palloc, str_new, str_from_c, str_concat, intern_c, intern_str, intern_bytes
 extern def_accessor
 extern obj_new, arr_new, arr_push, obj_find, obj_get, obj_put, get_member, set_member
@@ -30,6 +30,8 @@ handler_top:    resq 1
 exc_val:        resq 1
 ret_val:        resq 1
 call_depth:     resq 1
+sb_val:         resq 1          ; s += x: la stringa che cresce sul posto (nessun altro la conosce)
+sb_slot:        resq 1          ; ...e la coppia (nome, valore) dell'ambiente che la contiene
 with_pair:      resq 2          ; coppia provvisoria (nome, valore) per i nomi trovati in un with
 with_obj:       resq 1
 k_ne:           resq 1
@@ -804,7 +806,24 @@ sc_hfind:
     mov r8, [rdi + SC_HASH]
     jmp .have
 
+; scope_find / scope_find_local: chi trova una variabile puo' tenersene il valore: se e' la stringa
+; dell'accumulo (sb_val), questa smette di crescere sul posto
+%macro SBCLR 0
+    test rax, rax
+    jz %%n
+    push rcx
+    mov rcx, [rax + 8]
+    cmp rcx, [sb_val]
+    pop rcx
+    jne %%n
+    mov qword [sb_val], 0
+%%n:
+%endmacro
 scope_find:
+    call scope_find0
+    SBCLR
+    ret
+scope_find0:
 .l:
     test rdi, rdi
     jz .no
@@ -889,6 +908,10 @@ live_val:
     test byte [rax], 2
     jnz .live
     mov rax, [rax + 8]
+    cmp rax, [sb_val]
+    jne .r
+    mov qword [sb_val], 0
+.r:
     ret
 .live:
     push rdi
@@ -1395,6 +1418,10 @@ call_function:
 
 ; scope_find_local: come scope_find ma solo in questo ambiente
 scope_find_local:
+    call scope_find_local0
+    SBCLR
+    ret
+scope_find_local0:
     mov ecx, [rdi + SC_COUNT]
     cmp ecx, SC_HMIN
     jae sc_hfind
@@ -1633,6 +1660,8 @@ nat_eval:
 
 ; js_page_init: prepara il mondo JavaScript di una pagina (dopo page_reset)
 js_page_init:
+    mov qword [sb_val], 0
+    mov qword [sb_slot], 0
 .gs:
     mov r8, [gen_reg]          ; pile di generatori rimaste dalla pagina precedente
     test r8, r8
@@ -3226,6 +3255,10 @@ copy_scope:
     add rax, [rbx + SC_VARS]
     mov rsi, [rax]
     mov rdx, [rax + 8]
+    cmp rdx, [sb_val]
+    jne .nsb
+    mov qword [sb_val], 0
+.nsb:
     mov rdi, r12
     call scope_define
     inc r13
@@ -5428,8 +5461,24 @@ ex_zero:
     jmp ex_ret
 ex_expr:
     mov rdi, [rbx + JN_A]
+    cmp dword [rdi], E_ASSIGN       ; istruzione "nome += x": accumulo di stringhe sul posto
+    jne .gen
+    cmp dword [rdi + JN_OP], P_ADDEQ
+    jne .gen
+    mov rax, [rdi + JN_A]
+    cmp dword [rax], E_IDENT
+    jne .gen
+    call sb_append
+    test eax, eax
+    jz .gen0
+    mov rax, rdx
+    jmp .cv
+.gen0:
+    mov rdi, [rbx + JN_A]
+.gen:
     mov rsi, r12
     call eval
+.cv:
     cmp r12, [global_scope]     ; valore di completamento (per eval)
     je .c
     cmp r12, [eval_scope]
@@ -5843,6 +5892,151 @@ ex_forin:
     pop r14
     pop r13
     jmp ex_ret
+
+; sb_append: rdi = nodo "nome += x" (r12 = ambiente) -> eax = 1 se fatto (rdx = nuovo valore), 0 se la
+; variabile non e' una stringa semplice (allora non si e' valutato nulla). La stringa risultato ha spazio in
+; piu' (il doppio): finche' nessuno legge la variabile (scope_find, live_val), i += seguenti scrivono in coda.
+sb_append:
+    push rbx
+    push r13
+    push r14
+    push r15
+    push rbp
+    mov rbx, rdi
+    mov rax, [rbx + JN_A]
+    mov r13, [rax + JN_A]           ; il nome
+    mov rdi, r12
+    mov rsi, r13
+    call scope_find0
+    test rax, rax
+    jz .bail
+    lea rcx, [with_pair]
+    cmp rax, rcx
+    je .bail
+    test byte [rax], 3              ; costante o binding vivo: la via normale
+    jnz .bail
+    mov r14, [rax + 8]
+    mov rcx, r14
+    shr rcx, 48
+    cmp ecx, 0xFFFA
+    jne .bail
+    mov rdi, [rbx + JN_B]           ; da qui si deve finire: x
+    mov rsi, r12
+    call eval
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFA
+    je .xs
+    mov rdi, STR_TAG                ; non stringa: "" + x (ToPrimitive come per +)
+    or rdi, [str_empty]
+    mov rsi, rax
+    call js_add
+.xs:
+    mov r15, PTR_MASK
+    and r15, rax
+    mov rdi, r12                    ; di nuovo la coppia (x puo' aver aggiunto variabili)
+    mov rsi, r13
+    call scope_find0
+    test rax, rax
+    jz .setv
+    mov rbp, rax
+    mov rdi, PTR_MASK
+    and rdi, r14
+    mov rsi, r15
+    call concat_needs_merge
+    jnz .merge
+    cmp r14, [sb_val]
+    jne .copy
+    cmp rbp, [sb_slot]
+    jne .copy
+    cmp [rbp + 8], r14
+    jne .copy
+    mov rdi, PTR_MASK
+    and rdi, r14
+    call gc_blk_cap
+    mov ecx, [rdi + JS_LEN]
+    mov edx, [r15 + JS_LEN]
+    lea r8, [rcx + rdx + JS_DATA + 1]
+    cmp rax, r8
+    jb .copy
+    lea rax, [rdi + JS_DATA]        ; c'e' posto: in coda
+    add rax, rcx
+    add [rdi + JS_LEN], edx
+    mov dword [rdi + JS_HASH], 0
+    mov rdi, rax
+    lea rsi, [r15 + JS_DATA]
+    mov ecx, edx
+    rep movsb
+    mov byte [rdi], 0
+    mov rdx, r14
+    jmp .ok
+.copy:
+    mov rax, PTR_MASK
+    and rax, r14
+    mov ecx, [rax + JS_LEN]
+    add ecx, [r15 + JS_LEN]
+    mov r8, rcx
+    lea rdi, [rcx*2 + 64 + JS_DATA + 1]     ; il doppio dello spazio
+    push r8
+    push r8
+    call galloc_str
+    pop r8
+    pop r8
+    mov [rax + JS_LEN], r8d
+    mov dword [rax + JS_HASH], 0
+    push rax
+    lea rdi, [rax + JS_DATA]
+    mov rsi, PTR_MASK
+    and rsi, r14
+    mov ecx, [rsi + JS_LEN]
+    add rsi, JS_DATA
+    rep movsb
+    lea rsi, [r15 + JS_DATA]
+    mov ecx, [r15 + JS_LEN]
+    rep movsb
+    mov byte [rdi], 0
+    pop rdx
+    mov rax, STR_TAG
+    or rdx, rax
+    mov [rbp + 8], rdx
+    mov [sb_val], rdx
+    mov [sb_slot], rbp
+    jmp .ok
+.merge:                             ; surrogati da unire: la via normale, senza accumulo
+    mov rdi, PTR_MASK
+    and rdi, r14
+    mov rsi, r15
+    call str_concat
+    mov rdx, STR_TAG
+    or rdx, rax
+    mov [rbp + 8], rdx
+    jmp .ok
+.setv:                              ; la variabile e' sparita (non dovrebbe): set_var
+    mov rdi, PTR_MASK
+    and rdi, r14
+    mov rsi, r15
+    call str_concat
+    mov rdx, STR_TAG
+    or rdx, rax
+    push rdx
+    push rdx
+    mov rdi, r12
+    mov rsi, r13
+    call set_var
+    pop rdx
+    pop rdx
+.ok:
+    mov eax, 1
+    jmp .out
+.bail:
+    xor eax, eax
+.out:
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    pop rbx
+    ret
 
 ; iter_close: rdi = iteratore: chiama il suo return() se c'e'
 iter_close:

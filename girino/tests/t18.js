@@ -105,3 +105,16 @@ console.log(new C().g()); console.log(new C().f());
   function m() { eval("function inner() { return 9 }"); return inner(); }
   console.log(f(), g(), h(), k(), m(), eval("1+1"));
 })();
+// ---- s += x accumulato sul posto: nessun alias deve vedere la crescita (4/12) ----
+(function () {
+var s = ""; for (var i = 0; i < 10; i++) s += i; console.log(s);
+var a = "x"; var keep = []; for (i = 0; i < 5; i++) { a += i; keep.push(a); } console.log(keep.join("|"));
+var b = "q"; var t; for (i = 0; i < 4; i++) { b += "-"; if (i == 1) t = b; } console.log(b, t);
+function f() { var h = ""; for (var k = 0; k < 3; k++) { h += "<li>" + k + "</li>"; } return h; } console.log(f());
+var c = ""; var fs = []; for (i = 0; i < 3; i++) { c += i; fs.push(() => c); } console.log(fs.map(g => g()).join());
+var d = "ab"; d += { valueOf() { return 7 } }; d += null; d += 1.5; d += [1, 2]; console.log(d);
+var e = "\uD83D"; e += "\uDE00"; console.log(e.length, e === "😀");
+let L = ""; for (let j = 0; j < 3; j++) { L += j; } console.log(L);
+var m = "m"; m += (m += "1", "2"); console.log(m);
+var big = ""; for (i = 0; i < 300; i++) big += "abcdefghij"; var snap = big; big += "Z"; console.log(snap.length, big.length, snap.slice(-3), big.slice(-3));
+})();

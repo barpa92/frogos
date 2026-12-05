@@ -789,3 +789,41 @@ gc_run:
     mov [gc_thresh], rax
     mov qword [gc_since], 0
     ret
+
+; gc_blk_cap: rdi = inizio di un blocco dell'heap -> rax = byte disponibili nel blocco (0 se fuori dall'heap).
+; Lo usa l'accumulo delle stringhe (s += x) per crescere sul posto. Conserva tutto tranne rax
+global gc_blk_cap
+gc_blk_cap:
+    push rcx
+    push rdx
+    mov rax, rdi
+    sub rax, [heap_base]
+    jb .no
+    cmp rax, HEAP_SIZE
+    jae .no
+    test eax, 15
+    jnz .no
+    mov rdx, rax
+    shr rdx, 12                 ; pagina
+    mov rcx, [pg_class]
+    movzx ecx, byte [rcx + rdx]
+    test ecx, ecx
+    jz .no
+    cmp ecx, 15
+    je .large
+    movzx eax, word [csize + rcx*2]
+    jmp .out
+.large:
+    test eax, 4095
+    jnz .no
+    mov rcx, [pg_aux]
+    mov eax, [rcx + rdx*4]
+    and eax, 0x7fffffff
+    shl rax, 12
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    pop rdx
+    pop rcx
+    ret
