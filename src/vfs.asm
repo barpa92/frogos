@@ -15,7 +15,7 @@ bits 64
 %include "smap.inc"
 
 extern kmalloc, kfree, putc, puts, put_dec, put_dec_w, ticks, boot_epoch, pc_purge
-extern sock_release, shm_free, shm_pread, pty_release, dsp_release
+extern sock_release, shm_free, shm_pread, pty_release, dsp_release, pcm_release
 extern inh_create, inh_delete, inh_close, in_release
 extern cpio_entry, skip_root, initrd_phys, pipe_release, proc_init, proc_self_target
 
@@ -577,6 +577,13 @@ file_put:
     pop rdi
     jmp .close
 .notdsp:
+    cmp qword [rax + I_DEV], DEV_SNDPCM
+    jne .notpcm
+    push rdi
+    call pcm_release            ; ALSA: la scheda si ferma e torna a OSS
+    pop rdi
+    jmp .close
+.notpcm:
     cmp qword [rax + I_DEV], DEV_INOTIFY
     jne .notin
     push rdi

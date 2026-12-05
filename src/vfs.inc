@@ -81,6 +81,9 @@ DEV_EPOLL   equ 12          ; epoll (epoll.asm): I_DATA = tabella
 DEV_EVENTFD equ 13          ; eventfd: I_DATA = contatore
 DEV_DSP     equ 14          ; /dev/dsp: scheda audio AC97 (audio.asm)
 DEV_INOTIFY equ 15          ; inotify (inotify.asm): I_DATA = coda e stato
+DEV_SNDCTL  equ 16          ; /dev/snd/controlC0: controllo ALSA (alsa.asm)
+DEV_SNDPCM  equ 17          ; /dev/snd/pcmC0D0p: PCM ALSA (alsa.asm)
+DEV_MIXER   equ 18          ; /dev/mixer: mixer OSS (alsa.asm)
 
 O_ACCMODE   equ 3
 O_RDONLY    equ 0

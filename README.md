@@ -261,8 +261,26 @@ presi dal PC con le loro librerie e **non ricompilati**:
   dimensioni della finestra, terminale di controllo.
 - **audio** (`src/audio.asm`): scheda AC97 (in QEMU `-device AC97`) e `/dev/dsp` con l'interfaccia OSS
   (frequenza 8000-48000 Hz, 8 o 16 bit, mono o stereo, GETOSPACE/GETODELAY/SYNC); 32 buffer da 4 KB in DMA,
-  senza interrupt. Prova: `tono [Hz] [secondi] [u8]`; con `AUDIO=wav ./frog-agente.sh` QEMU registra in
-  `run/audio.wav`, con `AUDIO=pipewire` si sente.
+  senza interrupt. Prova: `tono [Hz] [secondi] [u8]`. Gli script di avvio (`tools/avvio/`, copiati accanto a
+  `frog.bin` nella cartella per l'utente) e `make run*` collegano la scheda agli altoparlanti del PC: `AUDIO`
+  vale `auto` (pipewire, poi pa, alsa, sdl: `tools/audiodev.sh`; dsound in `avvia-frog.bat`), `none` (muta) o
+  `wav` (registra: `run/audio.wav`; `python3 tools/wavinfo.py run/audio.wav` ne misura durata, buchi e
+  frequenze). Senza `-device AC97` FrogOS non ha scheda e non suona nulla.
+- **ALSA nativo** (`src/alsa.asm`): `/dev/snd/controlC0` e `/dev/snd/pcmC0D0p` con gli ioctl del plugin `hw`
+  di alsa-lib (INFO, HW_REFINE/HW_PARAMS con gli intervalli e le regole del kernel Linux, SW_PARAMS,
+  PREPARE/START/DROP/DRAIN/PAUSE, STATUS, DELAY, HWSYNC, SYNC_PTR, CHANNEL_INFO, REWIND/FORWARD,
+  WRITEI_FRAMES) e `mmap` del buffer e delle pagine di stato e di controllo; `/proc/asound` (cards, pcm,
+  devices, version). La scheda suona direttamente dal buffer di ALSA (un periodo per descrittore, riscritti
+  man mano); senza interrupt la posizione si legge a ogni tick e a ogni chiamata. Formato della scheda
+  S16_LE stereo 8000-48000 Hz; il driver si chiama `FrogAC97`, alsa-lib non trova un `cards/*.conf` e
+  `default` diventa `plug:hw` (plug converte il resto): niente `/etc/asound.conf` da scrivere. Mixer:
+  Master e PCM (volume 0-31 e interruttore, `amixer`), anche come OSS su `/dev/mixer`
+  (SOUND_MIXER_READ/WRITE_VOLUME e PCM). QEMU accetta i registri del volume ma non li applica al suono.
+  Un PCM alla volta; mentre ALSA suona `/dev/dsp` risponde EBUSY. Prove: `sndtest` (gli ioctl senza
+  alsa-lib), `python3 tools/test.py audio`; con Alpine e alsa-utils (`sh tools/alsa/mkalsatest.sh
+  build/alsatest.img`, poi `root=/dev/vda`): `aplay -l`, `aplay`, `aplay -M`, `speaker-test`, `amixer`.
+  `tools/alsa/alsagen.c` genera `src/alsa.inc` (numeri degli ioctl e campi delle strutture) da
+  `<sound/asound.h>`.
 - **socket Unix tra processi** (`src/unix.asm`): `SOCK_STREAM` e
   `SOCK_DGRAM`, `socketpair`, nomi sul filesystem e astratti, file che
   viaggiano con `SCM_RIGHTS`, `SO_PEERCRED`.
@@ -567,10 +585,12 @@ in circa 4 secondi e example.com in circa 7, anche al primo avvio dopo il boot;
 poi si naviga con mouse, rotella e tastiera (provati example.com,
 info.cern.ch, home.cern, gnu.org, Google, YouTube con l'audio).
 
-Audio: Firefox suona con ALSA (non c'e' PulseAudio). Il kernel ha `/dev/dsp`
-(OSS) e non `/dev/snd`; il plugin `oss` di `alsa-plugins`, con `plug` davanti
-per convertire il float di Firefox, fa da ponte (`/etc/asound.conf`, che
-`tools/mkfirefox.sh` copia da `alpine-firefox/`). Per ALSA `/dev/dsp` ha
+Audio: Firefox suona con ALSA (non c'e' PulseAudio). Quando e' stato provato il
+kernel aveva solo `/dev/dsp` (OSS): il plugin `oss` di `alsa-plugins`, con `plug`
+davanti per convertire il float di Firefox, fa da ponte (`/etc/asound.conf`, che
+`tools/mkfirefox.sh` copia da `alpine-firefox/`). Ora c'e' anche ALSA nativo
+(`/dev/snd`, vedi sopra): senza quell'`/etc/asound.conf` alsa-lib usa da solo
+`plug:hw` (provato con aplay e speaker-test, non ancora con Firefox). Per ALSA `/dev/dsp` ha
 `SNDCTL_DSP_GETOPTR` (posizione che non torna mai indietro: ALSA prenderebbe
 un passo indietro per un giro intero del suo buffer), `SETTRIGGER`,
 `SETFRAGMENT` (i buffer della scheda seguono quello di ALSA), `write` non
@@ -651,8 +671,18 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   window.x per le variabili globali, matchMedia, performance.mark/measure/timing,
   Intersection/Mutation/ResizeObserver (il primo dice sempre "visibile"). Ogni modifica reimpagina la pagina.
 - **Audio**: `<audio>`/`<video>` con l'API HTMLMediaElement (play/pause con Promise, currentTime anche in
-  scrittura, duration, loop, muted, autoplay, `<source>`, `new Audio()`, eventi). Per ora file WAV (PCM 8/16 bit):
-  `media.asm` scarica e legge l'intestazione, un processo figlio suona su `/dev/dsp` (la finestra resta viva).
+  scrittura, duration, loop, muted, autoplay, `<source>`, `new Audio()`, eventi). File WAV (PCM 8/16 bit),
+  **MP3** (`mp3.asm`: minimp3, CC0, tradotto in assembly funzione per funzione e identico bit per bit al C;
+  MPEG-1/2/2.5 layer III, tag ID3 saltati, ritardo e riempimento del tag LAME tolti come ffmpeg) e **Ogg**
+  (`ogg.asm`: pagine, pacchetti a cavallo di pagine, granule per la durata e i salti) con **Opus** (pre-skip
+  tolto). `media.asm` scarica il file e fa la tabella dei fotogrammi/pacchetti, un processo figlio decodifica
+  da dove serve (anche dopo `currentTime = x`) e suona su `/dev/dsp` con la frequenza e i canali del file
+  (la finestra resta viva). `canPlayType` dice il vero (`audio/mpeg` "maybe", con `codecs=mp3` "probably";
+  `audio/ogg; codecs=opus` "probably"; Vorbis, AAC/MP4 e FLAC ""), e `load()` prova i `<source>` in ordine
+  passando al seguente se uno non si apre. Prove: `girino --pcm FILE > pcm` (s16le, quello che suonerebbe
+  `<audio>`), `python3 tools/mp3test.py` (21 file generati con ffmpeg: identici a minimp3, stessa lunghezza
+  di ffmpeg e differenza massima 1). Mancano Ogg Vorbis (`vorbis.asm` per ora e' vuoto: `vorbis_ok = 0`),
+  AAC/M4A (contenitore MP4 e decodificatore AAC) e FLAC; il volume (`volume`) non si applica.
   `<audio controls>` e' un pulsante (clic: suona/ferma); senza controls non si vede.
 - **Video**: `<video>` con file WebM e codec VP8 (senza audio, per ora). `webm.asm` legge il contenitore
   (EBML, anche con dimensioni sconosciute) e fa la tabella dei fotogrammi; `vp8.asm` e' un decodificatore

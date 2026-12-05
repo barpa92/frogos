@@ -33,7 +33,7 @@ def tap_up():
 
 
 class VM:
-    def __init__(self, mem=None, append="frogsh", disks=None, net=False):
+    def __init__(self, mem=None, append="frogsh", disks=None, net=False, audio=None):
         if os.path.exists(MON):
             os.remove(MON)
         if disks is None:                       # di solito: il disco dei dati
@@ -45,7 +45,8 @@ class VM:
             [QEMU, "-kernel", KERNEL, "-initrd", INITRD, "-m", mem or MEM] + (["-append", append] if append else []) +
             (["-cpu", os.environ["QEMU_CPU"]] if os.environ.get("QEMU_CPU") else []) +
             drives + (["-netdev", f"tap,id=n0,ifname={TAP},script=no,downscript=no",
-                       "-device", "virtio-net-pci,netdev=n0"] if net else []) + [ "-display", "none",
+                       "-device", "virtio-net-pci,netdev=n0"] if net else []) +
+            (["-audiodev", f"wav,id=snd0,path={audio}", "-device", "AC97,audiodev=snd0"] if audio else []) + [ "-display", "none",
              "-serial", "stdio", "-monitor", f"unix:{MON},server,nowait",
              "-no-reboot"],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -551,6 +552,35 @@ def gui_tests():
             finally:
                 vm.kill()
                 os.remove("build/test-alpine.img")
+
+
+def audio_tests():
+    """ALSA nativo (/dev/snd) e OSS (/dev/dsp, /dev/mixer), registrando la scheda in un WAV."""
+    if not os.path.exists("build/rootfs/bin/sndtest"):
+        return
+    print("\n--- audio: ALSA e OSS ---")
+    wav = "build/test-audio.wav"
+    vm = VM(append="", audio=wav)
+    try:
+        vm.read_until("~ # ", 60)
+        vm.send("sndtest; echo FAT''TO")
+        out, _ = vm.read_until("FATTO", 60)
+        check("ALSA senza alsa-lib (ioctl, mmap, mixer)", "sndtest: tutto ok" in out,
+              "-> " + ("; ".join(l for l in out.splitlines() if l.startswith("ERRORE")) or "tutti i passi ok"))
+        vm.send("ls /proc/asound; cat /proc/asound/cards; echo FAT''TO")
+        out, _ = vm.read_until("FATTO", 10)
+        check("/proc/asound", "FrogAC97 - Frog AC97" in out and "pcm" in out, "-> cards, pcm, devices, version")
+        vm.send("tono; echo FAT''TO")
+        out, _ = vm.read_until("FATTO", 30)
+    finally:
+        vm.kill()
+    time.sleep(0.5)
+    import struct
+    d = open(wav, "rb").read()[44:] if os.path.exists(wav) else b""
+    n = len(d) // 4
+    smp = struct.unpack("<%dh" % (n * 2), d[:n * 4])[0::2]
+    loud = sum(1 for x in smp if abs(x) > 1000)
+    check("la scheda ha suonato (ALSA poi OSS)", loud > 44100 * 0.5, f"-> {n / 44100:.2f} s registrati, {loud} campioni forti")
 
 
 def sys_tests():
@@ -1528,6 +1558,7 @@ def main():
 
     gui_tests()
     sys_tests()
+    audio_tests()
     desktop_tests()
     girino_tests()
 
@@ -1548,8 +1579,8 @@ def main():
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] and sys.argv[1] in ("gui", "sys", "desktop", "girino"):   # una sola parte: python3 tools/test.py gui
-        {"girino": girino_tests, "gui": gui_tests, "sys": sys_tests, "desktop": desktop_tests}[sys.argv[1]]()
+    if sys.argv[1:] and sys.argv[1] in ("gui", "sys", "desktop", "girino", "audio"):   # una sola parte: python3 tools/test.py gui
+        {"girino": girino_tests, "gui": gui_tests, "sys": sys_tests, "desktop": desktop_tests, "audio": audio_tests}[sys.argv[1]]()
         print(f"\nRISULTATO: {sum(results)}/{len(results)} test passati")
         sys.exit(0 if all(results) else 1)
     sys.exit(main())

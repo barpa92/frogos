@@ -7,7 +7,7 @@ bits 64
 
 extern putc, puts, put_hex, put_dec, set_color, proc_fault
 extern wakeup, preempt, check_kill, timer_chan, poll_chan, signal_deliver, timer_deadlines, net_tick, fine_deadlines
-extern gui_tick
+extern gui_tick, alsa_tick
 extern cur_task, in_idle, cpu_user, cpu_sys, cpu_idle, cow_fault, lazy_fault
 
 KERNEL_CS   equ 0x08
@@ -480,6 +480,7 @@ timer_irq:                      ; rdi = frame interrotto
 .idle:
     inc qword [cpu_idle]
 .counted:
+    call alsa_tick              ; ALSA: posizione e descrittori della scheda
     mov rdi, timer_chan         ; nanosleep e poll ricontrollano le scadenze
     call wakeup
     mov rdi, poll_chan

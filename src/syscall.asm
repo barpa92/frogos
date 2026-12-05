@@ -22,7 +22,7 @@ extern fs_gc, fs_put
 extern pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap
 extern cur_kstack_top, uaccess_fixup, ticks, cur_task, timer_chan, tty_fg_pgrp, mticks
 extern do_exit, getc, kbd_avail, sleep_on, wakeup, signal_pending, signal_deliver, isr_return
-extern sys_alarm, sys_setitimer, sys_getitimer, sys_memfd_create, shm_frame, shm_convert, pmm_share, pc_mmap
+extern sys_alarm, sys_setitimer, sys_getitimer, sys_memfd_create, shm_frame, shm_convert, pmm_share, pc_mmap, alsa_frame
 extern sys_epoll_create, sys_epoll_create1, sys_epoll_ctl, sys_epoll_wait, sys_epoll_pwait, sys_eventfd, sys_eventfd2
 extern ux_socketpair, sys_mknod, sys_mknodat, kbd_set_layout, sys_fallocate
 extern sys_exit_thread, sys_futex, sys_set_tid_address, sys_gettid, sys_sched_yield
@@ -1306,6 +1306,8 @@ sys_mmap:
     mov rax, rbx
     jmp .out
 .file:
+    cmp qword [r14 + I_DEV], DEV_SNDPCM
+    je .alsa
     test qword [mmap_flags], MAP_SHARED
     jnz .shared_file
     cmp qword [r14 + I_EINO], 0 ; file ext2 privato: pagine condivise della
@@ -1358,6 +1360,27 @@ sys_mmap:
 .shared_hole:                   ; oltre la fine del file: resta non mappato
     add r12, PAGE_SIZE
     jmp .shared
+.alsa:                          ; ALSA: le pagine del kernel (buffer, stato, controllo)
+    cmp r12, r13
+    jae .done
+    lea rdi, [r15 + r12]
+    call alsa_frame
+    test rax, rax
+    jz .undo
+    push rax
+    mov rdi, rax
+    call pmm_share
+    pop rsi
+    jc .undo
+    lea rdi, [rbx + r12]
+    mov edx, PTE_W | PTE_U | PTE_SHARED
+    push rsi
+    call vmm_map
+    pop rdi
+    test rax, rax
+    jnz .undo_free
+    add r12, PAGE_SIZE
+    jmp .alsa
 .page:
     cmp r12, r13
     jae .ok

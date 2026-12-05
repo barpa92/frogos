@@ -19,6 +19,7 @@ o_get:      db "--get", 0
 o_img:      db "--img", 0
 o_vp8:      db "--vp8", 0
 o_opus:     db "--opus", 0
+o_pcm:      db "--pcm", 0
 o_shot:     db "--shot", 0
 s_fontenv:  db "GIRINO_FONT="
 s_traceenv: db "GIRINO_TRACE="
@@ -39,6 +40,7 @@ o_tree:     db "--tree", 0
 s_text:     db "#text ", 0
 
 section .text
+extern media_pcm
 extern vp8_ivf, vp8_webm, opus_webm, img_decode, ui_shot, font_load, x509_set_ca, tls_insecure
 extern js_trace, env_ptr
 extern net_msg, fetch, cur_url, copy_cstr, has_scheme, final_url, page_referrer
@@ -151,6 +153,14 @@ _start:
     call cstr_len
     mov rdx, rax
     mov rdi, [r13 + 8]
+    mov rsi, o_pcm
+    call str_eq_c
+    test eax, eax
+    jnz .pcm
+    mov rdi, [r13 + 8]
+    call cstr_len
+    mov rdx, rax
+    mov rdi, [r13 + 8]
     mov rsi, o_tree
     call str_eq_c
     mov r14d, eax               ; 1 = --tree
@@ -240,6 +250,16 @@ _start:
     mov rdi, rax
     mov rsi, rdx
     call opus_webm
+    mov edi, eax
+    SYS 60
+.pcm:                           ; --pcm FILE: l'audio MP3/Ogg in PCM s16le come lo suonerebbe <audio>
+    mov rdi, [r13 + 16]
+    call read_file
+    test rax, rax
+    jz .noopen
+    mov rdi, rax
+    mov rsi, rdx
+    call media_pcm
     mov edi, eax
     SYS 60
 .get:                           ; --get URL: scarica la pagina e ne scrive il contenuto
