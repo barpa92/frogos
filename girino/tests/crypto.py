@@ -158,6 +158,18 @@ else:
                     check("AES-256-GCM + SHA-384: 300 KB in molti record, identici", body == big)
             finally:
                 sv.kill()
+        # server senza X25519 (come poste.it): basta il secondo key_share, P-256, senza HelloRetryRequest
+        s2 = socket.socket(); s2.bind(("127.0.0.1", 0)); p2 = s2.getsockname()[1]; s2.close()
+        sv = subprocess.Popen(["openssl", "s_server", "-accept", str(p2), "-cert", f"{T}/c.pem", "-key", f"{T}/k.pem",
+                               "-groups", "P-256", "-tls1_3", "-WWW", "-quiet"], cwd=www,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1)
+        try:
+            o = subprocess.run([f"{T}/tlstest", str(p2), "/grande.bin", "localhost", f"{T}/ca.pem"], capture_output=True)
+            body = o.stdout.split(b"\r\n\r\n", 1)[-1] if b"\r\n\r\n" in o.stdout else o.stdout.split(b"\n\n", 1)[-1]
+            check("TLS 1.3 con solo P-256 (ECDHE secp256r1 nel key_share): 300 KB identici", o.returncode == 0 and body == big)
+        finally:
+            sv.kill()
     finally:
         srv.kill()
 

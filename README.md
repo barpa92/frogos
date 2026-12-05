@@ -701,7 +701,7 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   niente salvataggio su disco; prove con un server locale: `python3 girino/tests/http.py`;
   fogli, script e immagini di una pagina si scaricano in parallelo (`prefetch.asm`: fino a 6 processi
   figli, ognuno col suo TLS, risultati su pipe); **HTTPS** con TLS 1.3 e TLS 1.2 scritti in assembly
-  (TLS 1.3: X25519; cifrari ChaCha20-Poly1305, AES-128-GCM/SHA-256 e AES-256-GCM/SHA-384; HMAC/HKDF con SHA-256 o SHA-384.
+  (TLS 1.3: key_share X25519 e P-256, come Firefox, cosi' i server senza X25519 come poste.it non chiedono un HelloRetryRequest; cifrari ChaCha20-Poly1305, AES-128-GCM/SHA-256 e AES-256-GCM/SHA-384; HMAC/HKDF con SHA-256 o SHA-384.
   TLS 1.2, per i server che non hanno il 1.3: solo ECDHE (X25519 o P-256) con AES-128/256-GCM o ChaCha20-Poly1305,
   firma del ServerKeyExchange RSA PKCS#1, RSA-PSS o ECDSA, PRF con SHA-256/384, extended master secret,
   renegotiation_info (la rinegoziazione non si accetta mai), sentinella anti-declassamento del 1.3, richiesta

@@ -733,14 +733,19 @@ build_hello:
     PUT16 2
     PUT8 1
     PUT8 1
-    ; key_share
+    ; key_share: X25519 e P-256 (come Firefox: i server senza X25519 non chiedono un HelloRetryRequest)
     PUT16 51
-    PUT16 38
-    PUT16 36
+    PUT16 107
+    PUT16 105
     PUT16 0x001d
     PUT16 32
     lea rsi, [pubkey]
     mov ecx, 32
+    rep movsb
+    PUT16 0x0017
+    PUT16 65
+    lea rsi, [cli_pub]
+    mov ecx, 65
     rep movsb
     ; lunghezze
     lea rax, [rbx + 2]
@@ -870,12 +875,33 @@ parse_sh:
 .e3:
     cmp ax, 0x33
     jne .nxt
+    cmp word [rdi + 4], 0x1700  ; P-256: 04 || x || y
+    jne .ks25519
+    cmp edx, 69
+    jne .bad
+    cmp word [rdi + 6], 0x4100
+    jne .bad
+    cmp byte [rdi + 8], 4
+    jne .bad
+    push rdi
+    push rcx
+    lea rsi, [rdi + 9]
+    lea rdi, [srvpt]
+    mov ecx, 64
+    rep movsb
+    pop rcx
+    pop rdi
+    mov dword [t_group], 0x17
+    mov dword [got_ks], 1
+    jmp .nxt
+.ks25519:
     cmp edx, 36
     jne .bad
     cmp word [rdi + 4], 0x1d00
     jne .unsup
     cmp word [rdi + 6], 0x2000
     jne .bad
+    mov dword [t_group], 0x1d
     push rdi
     push rcx
     lea rsi, [rdi + 8]
@@ -1165,6 +1191,13 @@ tls_connect:
     lea rdi, [pubkey]
     lea rsi, [rnd]
     call x25519_base
+    mov byte [cli_pub], 4       ; chiave pubblica P-256 (key_share del 1.3, ClientKeyExchange del 1.2)
+    lea rdi, [rnd + 96]
+    xor esi, esi
+    lea rdx, [cli_pub + 1]
+    call p256_ecdh
+    test eax, eax
+    jz .proto
     mov rsi, r12
     call build_hello
     mov r13, rax
@@ -1189,10 +1222,25 @@ tls_connect:
     call tls12_hs
     jmp .ret
 .v13:
+    cmp dword [t_group], 0x17
+    jne .x13
+    lea rdi, [rnd + 96]         ; P-256: il segreto e' la x del punto comune
+    lea rsi, [srvpt]
+    lea rdx, [sigmsg]
+    call p256_ecdh
+    test eax, eax
+    jz .proto
+    lea rsi, [sigmsg]
+    lea rdi, [shared]
+    mov ecx, 32
+    rep movsb
+    jmp .k13
+.x13:
     lea rdi, [shared]
     lea rsi, [rnd]
     lea rdx, [srvkey]
     call x25519
+.k13:
     mov rax, [shared]           ; segreto nullo = punto debole: si rifiuta
     or rax, [shared + 8]
     or rax, [shared + 16]
@@ -1765,12 +1813,6 @@ tls12_hs:
     rep movsb
     jmp .cke
 .p256:
-    lea rdi, [rnd + 96]
-    xor esi, esi
-    lea rdx, [cli_pub + 1]
-    call p256_ecdh
-    test eax, eax
-    jz .proto
     lea rdi, [rnd + 96]
     lea rsi, [srvpt]
     lea rdx, [sigmsg]           ; (x || y del segreto: serve solo x)
