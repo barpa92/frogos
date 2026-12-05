@@ -1,5 +1,6 @@
 ; =============================================================================
-;  Girino - jpeg.asm: decodificatore JPEG (baseline e sequenziale esteso, Huffman, 8 bit; 1 o 3 componenti)
+;  Girino - jpeg.asm: decodificatore JPEG (baseline, sequenziale esteso e progressivo, Huffman, 8 bit;
+;  1 o 3 componenti)
 ;    jpeg_decode(rdi=dati, rsi=lunghezza) -> rax = pixel ARGB (mmap), edx = larghezza, ecx = altezza; rax = 0 se non supportato
 ;    (la tabella dell'IDCT e' generata: round(4096 * c(u)/2 * cos((2x+1) u pi / 16)))
 ; =============================================================================
@@ -49,6 +50,16 @@ ht:         resb HT_SIZE * 4
 jcoef:      resd 64
 jtmp:       resd 64
 j_out:      resq 1
+j_prog:     resd 1              ; 1 = progressivo (SOF2)
+j_setup:    resd 1              ; piani e coefficienti gia' preparati
+c_coef:     resq 4              ; progressivo: coefficienti (word, zig-zag, 64 per blocco)
+p_ns:       resd 1              ; scansione progressiva: componenti
+p_comp:     resd 4
+p_ss:       resd 1
+p_se:       resd 1
+p_ah:       resd 1
+p_al:       resd 1
+p_eob:      resd 1
 
 section .text
 
@@ -369,6 +380,16 @@ jfree:
     SYS 11
     mov qword [c_plane + rbx * 8], 0
 .n:
+    mov rdi, [c_coef + rbx * 8]
+    test rdi, rdi
+    jz .n2
+    mov eax, [c_stride + rbx * 4]
+    imul eax, [c_rows + rbx * 4]
+    lea rsi, [rax * 2 + 4095]       ; 64 word per 64 pixel
+    and rsi, -4096
+    SYS 11
+    mov qword [c_coef + rbx * 8], 0
+.n2:
     inc ebx
     jmp .l
 .d:
@@ -391,7 +412,12 @@ jpeg_decode:
     mov [j_sof], eax
     mov [j_ri], eax
     mov [j_nc], eax
+    mov [j_prog], eax
+    mov [j_setup], eax
     lea rdi, [c_plane]
+    mov ecx, 4
+    rep stosq
+    lea rdi, [c_coef]
     mov ecx, 4
     rep stosq
     lea rdi, [ht]
@@ -405,7 +431,7 @@ jpeg_decode:
 .mk:
     lea rax, [rsi + 4]
     cmp rax, [j_end]
-    ja .fail
+    ja .eod
     cmp byte [rsi], 0xFF
     jne .fail
     movzx eax, byte [rsi + 1]
@@ -428,8 +454,8 @@ jpeg_decode:
     je .sof
     cmp eax, 0xC1
     je .sof
-    cmp eax, 0xC2               ; progressivo, lossless, aritmetico: non supportati
-    je .fail
+    cmp eax, 0xC2               ; progressivo
+    je .sofp
     cmp eax, 0xC3
     je .fail
     cmp eax, 0xC5
@@ -442,7 +468,7 @@ jpeg_decode:
     cmp eax, 0xDA
     je .sos
     cmp eax, 0xD9
-    je .fail
+    je .eod
 .skip:
     mov rsi, r13
     jmp .mk
@@ -529,6 +555,15 @@ jpeg_decode:
     rep movsb
     mov rdi, rsi
     jmp .dh1
+.eod:                           ; fine dei dati: il progressivo ha quel che ha
+    cmp dword [j_prog], 0
+    je .fail
+    cmp dword [j_setup], 0
+    je .fail
+    call jprog_finish
+    jmp .scandone
+.sofp:
+    mov dword [j_prog], 1
 .sof:
     cmp byte [r12 + 2], 8
     jne .fail
@@ -606,6 +641,8 @@ jpeg_decode:
 .sos:
     cmp dword [j_sof], 0
     je .fail
+    cmp dword [j_prog], 0
+    jne .psos
     movzx eax, byte [r12 + 2]
     cmp eax, [j_nc]
     jne .fail
@@ -626,77 +663,91 @@ jpeg_decode:
     inc ecx
     jmp .ss
 .ssd:
-    mov eax, [j_hmax]
-    shl eax, 3
-    mov ecx, [j_w]
-    add ecx, eax
-    dec ecx
-    xor edx, edx
-    xchg eax, ecx
-    div ecx
-    mov [j_mcux], eax
-    mov eax, [j_vmax]
-    shl eax, 3
-    mov ecx, [j_h]
-    add ecx, eax
-    dec ecx
-    xor edx, edx
-    xchg eax, ecx
-    div ecx
-    mov [j_mcuy], eax
-    xor ebx, ebx
-.pl:
-    cmp ebx, [j_nc]
-    jae .pld
-    mov eax, [j_hmax]
-    xor edx, edx
-    div dword [c_h + rbx * 4]
-    test edx, edx
-    jnz .fail
-    bsf ecx, eax
-    mov edx, 1
-    shl edx, cl
-    cmp edx, eax
-    jne .fail
-    mov [c_shx + rbx * 4], ecx
-    mov eax, [j_vmax]
-    xor edx, edx
-    div dword [c_v + rbx * 4]
-    test edx, edx
-    jnz .fail
-    bsf ecx, eax
-    mov edx, 1
-    shl edx, cl
-    cmp edx, eax
-    jne .fail
-    mov [c_shy + rbx * 4], ecx
-    mov eax, [j_mcux]
-    imul eax, [c_h + rbx * 4]
-    shl eax, 3
-    mov [c_stride + rbx * 4], eax
-    mov ecx, [j_mcuy]
-    imul ecx, [c_v + rbx * 4]
-    shl ecx, 3
-    mov [c_rows + rbx * 4], ecx
-    imul eax, ecx
-    mov edi, eax
-    call img_alloc
-    test rax, rax
+    call jsetup
+    jc .fail
+    jmp .scan
+.psos:
+    cmp dword [j_setup], 0
+    jne .ps0
+    call jsetup
+    jc .fail
+.ps0:
+    movzx ecx, byte [r12 + 2]   ; componenti della scansione
+    test ecx, ecx
     jz .fail
-    mov [c_plane + rbx * 8], rax
-    inc ebx
-    jmp .pl
-.pld:
-    mov dword [j_rgb], 0        ; componenti 'R','G','B': nessuna trasformazione
-    cmp dword [j_nc], 3
-    jne .scan
-    cmp dword [c_id], 'R'
-    jne .scan
-    cmp dword [c_id + 4], 'G'
-    jne .scan
-    cmp dword [c_id + 8], 'B'
-    jne .scan
-    mov dword [j_rgb], 1
+    cmp ecx, [j_nc]
+    ja .fail
+    mov [p_ns], ecx
+    lea rdi, [r12 + 3]
+    xor r8d, r8d
+.ps1:
+    cmp r8d, ecx
+    jae .ps3
+    movzx eax, byte [rdi]
+    xor edx, edx                ; quale componente
+.ps2:
+    cmp edx, [j_nc]
+    jae .fail
+    cmp [c_id + rdx * 4], eax
+    je .ps2f
+    inc edx
+    jmp .ps2
+.ps2f:
+    mov [p_comp + r8 * 4], edx
+    movzx eax, byte [rdi + 1]
+    mov r9d, eax
+    shr eax, 4
+    and eax, 3
+    and r9d, 3
+    mov [c_td + rdx * 4], eax
+    mov [c_ta + rdx * 4], r9d
+    add rdi, 2
+    inc r8d
+    jmp .ps1
+.ps3:
+    movzx eax, byte [rdi]
+    mov [p_ss], eax
+    movzx edx, byte [rdi + 1]
+    mov [p_se], edx
+    movzx ecx, byte [rdi + 2]
+    mov r8d, ecx
+    shr ecx, 4
+    and r8d, 15
+    mov [p_ah], ecx
+    mov [p_al], r8d
+    cmp edx, 63
+    ja .fail
+    cmp eax, edx
+    ja .fail
+    test eax, eax
+    jnz .ps4
+    test edx, edx               ; DC: solo il coefficiente 0
+    jnz .fail
+    jmp .ps5
+.ps4:
+    cmp dword [p_ns], 1         ; AC: un componente solo
+    jne .fail
+.ps5:
+    mov [j_p], r13
+    call jscan_prog
+    mov rsi, [j_p]              ; il prossimo marcatore (non RSTn, non riempitivo)
+.ps6:
+    lea rax, [rsi + 1]
+    cmp rax, [j_end]
+    jae .eod
+    cmp byte [rsi], 0xFF
+    jne .ps7
+    movzx eax, byte [rsi + 1]
+    test eax, eax
+    jz .ps7
+    cmp eax, 0xFF
+    je .ps7
+    sub eax, 0xD0
+    cmp eax, 7
+    ja .mk
+.ps7:
+    inc rsi
+    jmp .ps6
 .scan:
     mov [j_p], r13
     mov qword [jbuf], 0
@@ -889,6 +940,106 @@ jpeg_decode:
     pop rbx
     ret
 
+; jsetup: MCU, piani (e coefficienti se progressivo) -> CF se non va
+jsetup:
+    push rbx
+    mov eax, [j_hmax]
+    shl eax, 3
+    mov ecx, [j_w]
+    add ecx, eax
+    dec ecx
+    xor edx, edx
+    xchg eax, ecx
+    div ecx
+    mov [j_mcux], eax
+    mov eax, [j_vmax]
+    shl eax, 3
+    mov ecx, [j_h]
+    add ecx, eax
+    dec ecx
+    xor edx, edx
+    xchg eax, ecx
+    div ecx
+    mov [j_mcuy], eax
+    xor ebx, ebx
+.pl:
+    cmp ebx, [j_nc]
+    jae .pld
+    mov eax, [j_hmax]
+    xor edx, edx
+    div dword [c_h + rbx * 4]
+    test edx, edx
+    jnz .bad
+    bsf ecx, eax
+    mov edx, 1
+    shl edx, cl
+    cmp edx, eax
+    jne .bad
+    mov [c_shx + rbx * 4], ecx
+    mov eax, [j_vmax]
+    xor edx, edx
+    div dword [c_v + rbx * 4]
+    test edx, edx
+    jnz .bad
+    bsf ecx, eax
+    mov edx, 1
+    shl edx, cl
+    cmp edx, eax
+    jne .bad
+    mov [c_shy + rbx * 4], ecx
+    mov eax, [j_mcux]
+    imul eax, [c_h + rbx * 4]
+    shl eax, 3
+    mov [c_stride + rbx * 4], eax
+    mov ecx, [j_mcuy]
+    imul ecx, [c_v + rbx * 4]
+    shl ecx, 3
+    mov [c_rows + rbx * 4], ecx
+    imul eax, ecx
+    mov edi, eax
+    call img_alloc
+    test rax, rax
+    jz .bad
+    mov [c_plane + rbx * 8], rax
+    inc ebx
+    jmp .pl
+.pld:
+    mov dword [j_rgb], 0        ; componenti 'R','G','B': nessuna trasformazione
+    cmp dword [j_nc], 3
+    jne .ok
+    cmp dword [c_id], 'R'
+    jne .ok
+    cmp dword [c_id + 4], 'G'
+    jne .ok
+    cmp dword [c_id + 8], 'B'
+    jne .ok
+    mov dword [j_rgb], 1
+.ok:
+    cmp dword [j_prog], 0
+    je .ok2
+    xor ebx, ebx                ; coefficienti: 2 byte per pixel del piano
+.cf:
+    cmp ebx, [j_nc]
+    jae .ok2
+    mov edi, [c_stride + rbx * 4]
+    imul edi, [c_rows + rbx * 4]
+    shl rdi, 1
+    call img_alloc
+    test rax, rax
+    jz .bad
+    mov [c_coef + rbx * 8], rax
+    inc ebx
+    jmp .cf
+.ok2:
+    mov dword [j_setup], 1
+    pop rbx
+    clc
+    ret
+.bad:
+    pop rbx
+    stc
+    ret
+
 ; jclamp: eax -> 0..255
 jclamp:
     test eax, eax
@@ -918,4 +1069,438 @@ jsample:
     movzx eax, byte [rdx + rax]
     pop rdx
     pop rcx
+    ret
+
+; ---------------------------------------------------------------------------
+;  JPEG progressivo
+; ---------------------------------------------------------------------------
+; jrestart: al marcatore RSTn successivo, predittori e EOBRUN a zero
+jrestart:
+    push rsi
+    mov qword [jbuf], 0
+    mov dword [jcnt], 0
+    mov rsi, [j_p]
+.rs:
+    lea rax, [rsi + 1]
+    cmp rax, [j_end]
+    jae .rsd
+    cmp byte [rsi], 0xFF
+    jne .rs1
+    movzx eax, byte [rsi + 1]
+    sub eax, 0xD0
+    cmp eax, 7
+    jbe .rsf
+.rs1:
+    inc rsi
+    jmp .rs
+.rsf:
+    add rsi, 2
+.rsd:
+    mov [j_p], rsi
+    xor eax, eax
+    mov [c_pred], eax
+    mov [c_pred + 4], eax
+    mov [c_pred + 8], eax
+    mov [c_pred + 12], eax
+    mov [p_eob], eax
+    pop rsi
+    ret
+
+; jscan_prog: una scansione (parametri in p_*), dai dati in j_p
+jscan_prog:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 24
+    mov qword [jbuf], 0
+    mov dword [jcnt], 0
+    xor eax, eax
+    mov [c_pred], eax
+    mov [c_pred + 4], eax
+    mov [c_pred + 8], eax
+    mov [c_pred + 12], eax
+    mov [p_eob], eax
+    xor r14d, r14d              ; unita' decodificate (per i restart)
+    cmp dword [p_ns], 1
+    jne .inter
+    ; un componente: i suoi blocchi, senza il riempimento degli MCU
+    mov ebx, [p_comp]
+    mov eax, [j_w]
+    imul eax, [c_h + rbx * 4]
+    add eax, [j_hmax]
+    dec eax
+    xor edx, edx
+    div dword [j_hmax]
+    add eax, 7
+    shr eax, 3
+    mov [rsp], eax              ; blocchi per riga
+    mov eax, [j_h]
+    imul eax, [c_v + rbx * 4]
+    add eax, [j_vmax]
+    dec eax
+    xor edx, edx
+    div dword [j_vmax]
+    add eax, 7
+    shr eax, 3
+    mov [rsp + 4], eax          ; righe di blocchi
+    xor r12d, r12d
+.y1:
+    cmp r12d, [rsp + 4]
+    jae .done
+    xor r13d, r13d
+.x1:
+    cmp r13d, [rsp]
+    jae .y1n
+    call .rst
+    mov eax, [c_stride + rbx * 4]
+    shr eax, 3                  ; blocchi per riga del piano
+    imul eax, r12d
+    add eax, r13d
+    shl rax, 7
+    mov rsi, [c_coef + rbx * 8]
+    add rsi, rax
+    mov edi, ebx
+    call jpblock
+    inc r14d
+    inc r13d
+    jmp .x1
+.y1n:
+    inc r12d
+    jmp .y1
+.inter:                         ; piu' componenti (solo DC): per MCU
+    xor r12d, r12d
+.my:
+    cmp r12d, [j_mcuy]
+    jae .done
+    xor r13d, r13d
+.mx:
+    cmp r13d, [j_mcux]
+    jae .myn
+    call .rst
+    xor r15d, r15d              ; componente della scansione
+.cc:
+    cmp r15d, [p_ns]
+    jae .mxn
+    mov ebx, [p_comp + r15 * 4]
+    xor ebp, ebp                ; v
+.cv:
+    cmp ebp, [c_v + rbx * 4]
+    jae .ccn
+    mov dword [rsp + 8], 0      ; h
+.ch:
+    mov eax, [rsp + 8]
+    cmp eax, [c_h + rbx * 4]
+    jae .cvn
+    mov eax, r12d
+    imul eax, [c_v + rbx * 4]
+    add eax, ebp                ; riga di blocchi
+    mov ecx, [c_stride + rbx * 4]
+    shr ecx, 3
+    imul eax, ecx
+    mov ecx, r13d
+    imul ecx, [c_h + rbx * 4]
+    add ecx, [rsp + 8]
+    add eax, ecx
+    shl rax, 7
+    mov rsi, [c_coef + rbx * 8]
+    add rsi, rax
+    mov edi, ebx
+    call jpblock
+    inc dword [rsp + 8]
+    jmp .ch
+.cvn:
+    inc ebp
+    jmp .cv
+.ccn:
+    inc r15d
+    jmp .cc
+.mxn:
+    inc r14d
+    inc r13d
+    jmp .mx
+.myn:
+    inc r12d
+    jmp .my
+.done:
+    add rsp, 24
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+.rst:                           ; restart prima dell'unita' r14d?
+    mov eax, [j_ri]
+    test eax, eax
+    jz .rr
+    test r14d, r14d
+    jz .rr
+    mov eax, r14d
+    xor edx, edx
+    div dword [j_ri]
+    test edx, edx
+    jnz .rr
+    call jrestart
+.rr:
+    ret
+
+; jpblock: edi = componente, rsi = blocco (64 word, zig-zag)
+jpblock:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8
+    mov r12, rsi
+    mov ebx, edi
+    mov ecx, [p_al]
+    mov r14d, 1
+    shl r14d, cl                ; p1
+    mov r15d, -1
+    shl r15d, cl                ; m1
+    cmp dword [p_ss], 0
+    jne .ac
+    cmp dword [p_ah], 0
+    jne .dcref
+    mov eax, [c_td + rbx * 4]   ; DC, prima volta
+    imul eax, HT_SIZE
+    lea rdi, [ht + rax]
+    call huffdec
+    xor edx, edx
+    test eax, eax
+    jz .dc1
+    cmp eax, 16
+    ja .r
+    mov ecx, eax
+    call jext
+    mov edx, eax
+.dc1:
+    add edx, [c_pred + rbx * 4]
+    mov [c_pred + rbx * 4], edx
+    mov ecx, [p_al]
+    shl edx, cl
+    mov [r12], dx
+    jmp .r
+.dcref:
+    mov ecx, 1
+    call jget
+    test eax, eax
+    jz .r
+    or [r12], r14w
+    jmp .r
+.ac:
+    mov eax, [c_ta + rbx * 4]
+    add eax, 2
+    imul eax, HT_SIZE
+    lea r13, [ht + rax]
+    mov ebx, [p_ss]             ; k
+    cmp dword [p_ah], 0
+    jne .acref
+    cmp dword [p_eob], 0        ; AC, prima volta
+    je .af
+    dec dword [p_eob]
+    jmp .r
+.af:
+    cmp ebx, [p_se]
+    ja .r
+    mov rdi, r13
+    call huffdec
+    mov ebp, eax
+    shr ebp, 4                  ; r
+    and eax, 15                 ; s
+    jnz .afc
+    cmp ebp, 15
+    je .afz
+    mov eax, 1                  ; EOBRUN
+    mov ecx, ebp
+    shl eax, cl
+    dec eax
+    mov [p_eob], eax
+    test ebp, ebp
+    jz .r
+    call jget
+    add [p_eob], eax
+    jmp .r
+.afz:
+    add ebx, 16
+    jmp .af
+.afc:
+    add ebx, ebp
+    cmp ebx, 63
+    ja .r
+    mov ecx, eax
+    call jext
+    mov ecx, [p_al]
+    shl eax, cl
+    mov [r12 + rbx * 2], ax
+    inc ebx
+    jmp .af
+.acref:
+    cmp dword [p_eob], 0
+    jne .eobp
+.lp:
+    cmp ebx, [p_se]
+    ja .r
+    mov rdi, r13
+    call huffdec
+    mov ebp, eax
+    shr ebp, 4                  ; r
+    and eax, 15                 ; s
+    jz .s0
+    mov ecx, 1
+    call jget
+    test eax, eax
+    mov eax, r14d
+    jnz .s1
+    mov eax, r15d
+.s1:
+    mov [rsp], eax
+    jmp .dw
+.s0:
+    mov dword [rsp], 0
+    cmp ebp, 15
+    je .dw
+    mov eax, 1                  ; EOBRUN
+    mov ecx, ebp
+    shl eax, cl
+    mov [p_eob], eax
+    test ebp, ebp
+    jz .eobp
+    call jget
+    add [p_eob], eax
+    jmp .eobp
+.dw:                            ; si saltano r coefficienti nulli, raffinando quelli non nulli
+    movsx eax, word [r12 + rbx * 2]
+    test eax, eax
+    jz .zc
+    call .refine
+    jmp .nx
+.zc:
+    dec ebp
+    js .brk
+.nx:
+    inc ebx
+    cmp ebx, [p_se]
+    jbe .dw
+.brk:
+    mov eax, [rsp]
+    test eax, eax
+    jz .nxs
+    cmp ebx, 63
+    ja .nxs
+    mov [r12 + rbx * 2], ax
+.nxs:
+    inc ebx
+    jmp .lp
+.eobp:
+    cmp ebx, [p_se]
+    ja .eobd
+    movsx eax, word [r12 + rbx * 2]
+    test eax, eax
+    jz .en
+    call .refine
+.en:
+    inc ebx
+    jmp .eobp
+.eobd:
+    dec dword [p_eob]
+.r:
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+.refine:                        ; eax = coefficiente non nullo in k = ebx: un bit di correzione
+    push rax
+    mov ecx, 1
+    call jget
+    test eax, eax
+    pop rax
+    jz .rf
+    test eax, r14d
+    jnz .rf
+    test eax, eax
+    js .rneg
+    add eax, r14d
+    jmp .rs
+.rneg:
+    add eax, r15d
+.rs:
+    mov [r12 + rbx * 2], ax
+.rf:
+    ret
+
+; jprog_finish: dequantizza e trasforma tutti i blocchi nei piani
+jprog_finish:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    xor ebx, ebx
+.c:
+    cmp ebx, [j_nc]
+    jae .d
+    mov eax, [c_tq + rbx * 4]
+    shl eax, 8
+    lea r14, [qt + rax]
+    xor r12d, r12d              ; riga di blocchi
+.y:
+    mov eax, [c_rows + rbx * 4]
+    shr eax, 3
+    cmp r12d, eax
+    jae .cn
+    xor r13d, r13d
+.x:
+    mov eax, [c_stride + rbx * 4]
+    shr eax, 3
+    cmp r13d, eax
+    jae .yn
+    imul eax, r12d
+    add eax, r13d
+    shl rax, 7
+    mov rsi, [c_coef + rbx * 8]
+    add rsi, rax
+    xor ecx, ecx
+.k:
+    movsx eax, word [rsi + rcx * 2]
+    imul eax, [r14 + rcx * 4]
+    movzx edx, byte [zz + rcx]
+    mov [jcoef + rdx * 4], eax
+    inc ecx
+    cmp ecx, 64
+    jb .k
+    mov eax, r12d
+    shl eax, 3
+    imul eax, [c_stride + rbx * 4]
+    mov ecx, r13d
+    shl ecx, 3
+    add eax, ecx
+    mov rdi, [c_plane + rbx * 8]
+    add rdi, rax
+    mov esi, [c_stride + rbx * 4]
+    call jidct
+    inc r13d
+    jmp .x
+.yn:
+    inc r12d
+    jmp .y
+.cn:
+    inc ebx
+    jmp .c
+.d:
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
     ret
