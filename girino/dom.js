@@ -440,7 +440,7 @@ function __fireLoad() {
 
 // ---- finestra e dintorni -------------------------------------------------------------------------------------
 document.readyState = 'loading';
-document.cookie = '';
+try { Object.defineProperty(document, 'cookie', { configurable: true, get: function () { return __cookie(); }, set: function (v) { __cookie(String(v)); } }); } catch (e) { document.cookie = ''; }
 document.createDocumentFragment = function () { return document.createElement('div'); };
 document.createElementNS = function (ns, t) { return document.createElement(t); };
 document.write = function (s) { var b = document.body; if (b) b.insertAdjacentHTML('beforeend', s); };
@@ -487,7 +487,7 @@ var performance = {
   clearResourceTimings: function () {}, setResourceTimingBufferSize: function () {},
   toJSON: function () { return { timeOrigin: this.timeOrigin }; }
 };
-var navigator = { userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0 Girino/0.1', language: 'it', languages: ['it'], platform: 'Frog', onLine: true, cookieEnabled: false };
+var navigator = { userAgent: 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0 Girino/0.2', language: 'it-IT', languages: ['it-IT', 'it', 'en-US', 'en'], platform: 'Frog', onLine: true, cookieEnabled: true };
 var screen = { width: innerWidth, height: innerHeight, availWidth: innerWidth, availHeight: innerHeight, colorDepth: 24 };
 var history = { length: 1, back: function () { __back(); }, forward: function () {}, go: function () {}, pushState: function () {}, replaceState: function () {} };
 function __makeStorage() {
@@ -579,7 +579,8 @@ function __bodyOf(b, h) {
   if (b instanceof ArrayBuffer) return b;
   if (ArrayBuffer.isView(b)) return b.buffer.slice(b.byteOffset, b.byteOffset + b.byteLength);
   if (typeof URLSearchParams !== 'undefined' && b instanceof URLSearchParams) { if (!h.has('content-type')) h.set('content-type', 'application/x-www-form-urlencoded;charset=UTF-8'); return b.toString(); }
-  if (b && b.__parts) return b.__bytes();               // Blob
+  if (b && b.__parts) { if (b.type && !h.has('content-type')) h.set('content-type', b.type); return b.__bytes(); }   // Blob
+  if (typeof FormData !== 'undefined' && b instanceof FormData) { var mp = __multipart(b._e); h.set('content-type', 'multipart/form-data; boundary=' + mp[1]); return mp[0]; }
   return String(b);
 }
 function __absUrl(u) { u = String(u); try { return new URL(u, location.href).href; } catch (e) { return u; } }
@@ -876,7 +877,8 @@ function __selSet(sel, k) {
   if (k < 0 || k >= o.length) return;
   for (i = 0; i < o.length; i++) { if (i === k) o[i].setAttribute('selected', ''); else o[i].removeAttribute('selected'); }
 }
-function __formQuery(form, submitter) {
+// voci di un modulo come le invia il browser: [nome, valore] (valore stringa, o File per <input type=file>)
+function __formEntries(form, submitter) {
   var els = form.querySelectorAll('input, select, textarea, button'), q = [], i, e, t, n, v, ty, o;
   for (i = 0; i < els.length; i++) {
     e = els[i]; n = e.getAttribute('name');
@@ -885,26 +887,60 @@ function __formQuery(form, submitter) {
     if (t === 'INPUT') {
       ty = __ftype(e);
       if (ty === 'checkbox' || ty === 'radio') { if (e.hasAttribute('checked')) v = e.getAttribute('value') || 'on'; }
-      else if (ty === 'submit' || ty === 'button' || ty === 'reset' || ty === 'image' || ty === 'file') { if (e === submitter) v = e.getAttribute('value') || ''; }
+      else if (ty === 'file') v = (e.files && e.files.length) ? e.files[0] : new File([], '', { type: 'application/octet-stream' });
+      else if (ty === 'submit' || ty === 'button' || ty === 'reset' || ty === 'image') { if (e === submitter) v = e.getAttribute('value') || ''; }
       else v = e.value;
     } else if (t === 'BUTTON') { if (e === submitter) v = e.getAttribute('value') || ''; }
-    else if (t === 'SELECT') { o = __options(e); i = i; v = o.length ? e.value : null; }
+    else if (t === 'SELECT') { o = __options(e); v = o.length ? e.value : null; }
     else v = e.value;
-    if (v !== null) q.push(encodeURIComponent(n).split('%20').join('+') + '=' + encodeURIComponent(v).split('%20').join('+'));
+    if (v !== null) q.push([n, v]);
   }
-  return q.join('&');
+  return q;
 }
-function __submitForm(form, submitter) {
-  var ev = new Event('submit', { bubbles: true }), act, k, q, method;
-  ev.target = form;
-  if (!__dispatch(form, ev)) return;
-  act = form.getAttribute('action') || location.href;
+function __crlf(s) { return String(s).replace(/\r\n|\r|\n/g, '\r\n'); }
+function __urlenc(s) { return encodeURIComponent(s).split('%20').join('+').replace(/[!'()~]/g, function (c) { return '%' + c.charCodeAt(0).toString(16).toUpperCase(); }); }
+function __formQuery(form, submitter) {
+  return __formEntries(form, submitter).map(function (p) { return __urlenc(__crlf(p[0])) + '=' + __urlenc(typeof p[1] === 'string' ? __crlf(p[1]) : p[1].name); }).join('&');
+}
+// multipart/form-data (RFC 7578): -> [ArrayBuffer, confine]
+function __multipart(entries) {
+  var b = '----girino' + Math.random().toString(36).slice(2) + Date.now().toString(36), parts = [], i, k, v;
+  function q(s) { return String(s).replace(/\r\n|\r|\n/g, '\r\n').replace(/"/g, '%22').replace(/\r\n/g, '%0D%0A'); }
+  for (i = 0; i < entries.length; i++) {
+    k = entries[i][0]; v = entries[i][1];
+    if (v && v.__parts) {
+      parts.push('--' + b + '\r\nContent-Disposition: form-data; name="' + q(k) + '"; filename="' + q(v.name !== undefined ? v.name : 'blob') + '"\r\nContent-Type: ' + (v.type || 'application/octet-stream') + '\r\n\r\n', v, '\r\n');
+    } else parts.push('--' + b + '\r\nContent-Disposition: form-data; name="' + q(k) + '"\r\n\r\n' + String(v).replace(/\r\n|\r|\n/g, '\r\n') + '\r\n');
+  }
+  parts.push('--' + b + '--\r\n');
+  return [new Blob(parts).__bytes(), b];
+}
+// invio di un modulo: GET con la query, POST urlencoded, multipart o text/plain (formaction & c. del pulsante vincono)
+function __submitForm(form, submitter, noEvent) {
+  var ev, act, k, q, method, enc, sa = function (n) { return submitter && submitter.hasAttribute && submitter.hasAttribute('form' + n) ? submitter.getAttribute('form' + n) : form.getAttribute(n); };
+  if (!noEvent) {
+    ev = new Event('submit', { bubbles: true, cancelable: true }); ev.target = form; ev.submitter = submitter || null;
+    if (!__dispatch(form, ev)) return;
+  }
+  act = sa('action') || location.href;
   k = act.indexOf('#'); if (k >= 0) act = act.slice(0, k);
-  k = act.indexOf('?'); if (k >= 0) act = act.slice(0, k);
-  q = __formQuery(form, submitter);
-  method = (form.getAttribute('method') || 'get').toLowerCase();
-  __navigate(act + (q ? '?' + q : ''));
+  method = (sa('method') || 'get').toLowerCase();
+  enc = (sa('enctype') || '').toLowerCase();
+  if (method === 'dialog') return;
+  if (method !== 'post') {
+    k = act.indexOf('?'); if (k >= 0) act = act.slice(0, k);
+    q = __formQuery(form, submitter);
+    __navigate(act + (q ? '?' + q : ''));
+    return;
+  }
+  var en = __formEntries(form, submitter), body, ct;
+  if (enc === 'multipart/form-data') { q = __multipart(en); body = q[0]; ct = 'multipart/form-data; boundary=' + q[1]; }
+  else if (enc === 'text/plain') { body = en.map(function (p) { return p[0] + '=' + (typeof p[1] === 'string' ? p[1] : p[1].name); }).join('\r\n') + '\r\n'; ct = 'text/plain'; }
+  else { body = __formQuery(form, submitter); ct = 'application/x-www-form-urlencoded'; }
+  __navigate(act, 'POST', 'Content-Type: ' + ct + '\r\n', body);
 }
+__EP.submit = function () { if (this.tagName === 'FORM') __submitForm(this, null, true); };
+__EP.requestSubmit = function (s) { if (this.tagName === 'FORM') __submitForm(this, s || null); };
 function __clickDefault(t) {
   var el = t, tag, ty, form, r, i, name, all;
   for (r = t; r && r.nodeType === 1; r = r.parentNode) {      // <audio controls>, <video>: un clic avvia o mette in pausa
@@ -1757,12 +1793,14 @@ if (__traceOn()) window.addEventListener('load', function () {
   W.PerformanceObserver.supportedEntryTypes = [];
   // FormData (in memoria)
   W.FormData = function (form) {
-    this._e = [];
-    if (form && form.querySelectorAll) { var l = form.querySelectorAll('input,select,textarea'); for (var i = 0; i < l.length; i++) if (l[i].name) this._e.push([l[i].name, String(l[i].value || '')]); }
+    this._e = form && form.querySelectorAll ? __formEntries(form, null) : [];
   };
   var FP = W.FormData.prototype;
-  FP.append = function (k, v) { this._e.push([String(k), v]); };
-  FP.set = function (k, v) { this['delete'](k); this._e.push([String(k), v]); };
+  function fv(v, n) { return v && v.__parts ? (n !== undefined ? new File([v], String(n), { type: v.type }) : (v.name !== undefined ? v : new File([v], 'blob', { type: v.type }))) : String(v); }
+  FP.append = function (k, v, n) { this._e.push([String(k), fv(v, n)]); };
+  FP.set = function (k, v, n) { this['delete'](k); this._e.push([String(k), fv(v, n)]); };
+  FP.keys = function () { return this._e.map(function (e) { return e[0]; })[Symbol.iterator](); };
+  FP.values = function () { return this._e.map(function (e) { return e[1]; })[Symbol.iterator](); };
   FP.get = function (k) { for (var i = 0; i < this._e.length; i++) if (this._e[i][0] === k) return this._e[i][1]; return null; };
   FP.getAll = function (k) { return this._e.filter(function (e) { return e[0] === k; }).map(function (e) { return e[1]; }); };
   FP.has = function (k) { return this.get(k) !== null; };

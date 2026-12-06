@@ -5,6 +5,8 @@
 ;    x509_check(rdi = corpo del messaggio Certificate, esi = lunghezza, rdx = nome del server) -> eax:
 ;        0 ok | -8 catena non valida (firma, date, nessuna radice fidata) | -9 nome non corrispondente | -11 radici mancanti
 ;    x509_cv(edi = algoritmo di firma TLS, rsi = firma, edx = lunghezza, rcx = hash della trascrizione (32 byte)) -> eax = 1 valida
+;    x509_sig(edi = algoritmo di firma TLS, rsi = firma, edx = lunghezza, rcx = messaggio, r8 = sua lunghezza)
+;        -> eax = 1 valida (firma della foglia su un messaggio qualunque: ServerKeyExchange del TLS 1.2)
 ;    x509_set_ca(rdi = percorso del file PEM con le radici)
 ; =============================================================================
 bits 64
@@ -79,7 +81,7 @@ cvmsg:      resb 160
 dnow:       resq 1
 
 section .text
-global x509_check, x509_cv, x509_set_ca
+global x509_check, x509_cv, x509_set_ca, x509_sig
 
 x509_set_ca:
     mov [ca_path], rdi
@@ -1342,4 +1344,64 @@ x509_cv:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; x509_sig: edi = algoritmo TLS, rsi = firma, edx = lunghezza, rcx = messaggio, r8 = lunghezza -> eax = 1
+; Algoritmi: rsa_pkcs1_sha256/384/512 (0401/0501/0601), ecdsa_sha256/384/512 (0403/0503/0603, curva
+; della chiave qualunque, come vuole il TLS 1.2), rsa_pss_rsae_sha256/384/512 (0804/0805/0806).
+x509_sig:
+    mov rax, [leaf_kt]
+    mov r9d, edi
+    and r9d, 0xFF               ; firma: 01 PKCS1, 03 ECDSA
+    mov r10d, edi
+    shr r10d, 8                 ; hash: 4, 5, 6 (o 8 = PSS)
+    cmp r10d, 8
+    je .pss
+    sub r10d, 4
+    cmp r10d, 2
+    ja .no
+    cmp r9d, 1
+    je .pkcs1
+    cmp r9d, 3
+    jne .no
+    cmp rax, 2                  ; ECDSA: chiave P-256 o P-384
+    jb .no
+    cmp rax, 3
+    ja .no
+    mov r9d, 3
+    jmp .req
+.pkcs1:
+    cmp rax, 1
+    jne .no
+    mov r9d, 1
+    jmp .req
+.pss:
+    cmp rax, 1
+    jne .no
+    mov r10d, r9d
+    sub r10d, 4
+    cmp r10d, 2
+    ja .no
+    mov r9d, 2
+.req:
+    mov [req + 0], rax
+    lea rax, [leaf_k1]
+    mov [req + 8], rax
+    mov rax, [leaf_k1l]
+    mov [req + 16], rax
+    lea rax, [leaf_k2]
+    mov [req + 24], rax
+    mov rax, [leaf_k2l]
+    mov [req + 32], rax
+    mov [req + 40], r9
+    mov [req + 48], r10
+    mov [req + 56], rsi
+    mov eax, edx
+    mov [req + 64], rax
+    mov [req + 72], rcx
+    mov [req + 80], r8
+    lea rdi, [req]
+    jmp pk_verify
+.no:
+    xor eax, eax
     ret

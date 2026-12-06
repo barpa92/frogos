@@ -50,6 +50,16 @@ def ec_ok(curve, kt, h):
     return good and bad
 check("ECDSA P-256 (SHA-256/384/512)", all(ec_ok(ec.SECP256R1(), 2, h) for h in (0, 1, 2) for _ in range(6)))
 check("ECDSA P-384 (SHA-256/384/512)", all(ec_ok(ec.SECP384R1(), 3, h) for h in (0, 1, 2) for _ in range(6)))
+def ecdh_ok():
+    a = ec.generate_private_key(ec.SECP256R1()); b = ec.generate_private_key(ec.SECP256R1())
+    k = a.private_numbers().private_value.to_bytes(32, "big")
+    pt = lambda key: (lambda n: n.x.to_bytes(32, "big") + n.y.to_bytes(32, "big"))(key.public_key().public_numbers())
+    ok = run("e", k).stdout == pt(a)                                    # chiave pubblica k*G
+    ok &= run("e", k + pt(b)).stdout[:32] == a.exchange(ec.ECDH(), b.public_key())
+    bad = bytearray(pt(b)); bad[63] ^= 1
+    ok &= run("e", k + bytes(bad)).stdout == b""                       # punto fuori dalla curva
+    return ok
+check("ECDH P-256 (chiave pubblica e segreto contro la libreria, punto non valido)", all(ecdh_ok() for _ in range(10)))
 def mexp(L, rnd):
     n = rnd.getrandbits(L * 8) | 1 | (1 << (L * 8 - 1))
     b = rnd.randrange(n); e = rnd.getrandbits(L * 8)

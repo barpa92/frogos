@@ -21,7 +21,7 @@ extern js_run_script, global_obj, proto_object, str_empty, hook_get, hook_set, t
 extern node_new, node_append, node_remove, get_attr, set_attr, tag_lookup, text_node_new, html_parse
 extern lower_buf, str_eq_c, mem_eq, cstr_len, def_native, global_def, console_write
 extern js_parse_program, eval, global_scope, scope_find
-extern media_ok
+extern media_ok, nat_cookie
 extern nat_media_open, nat_media_info, nat_media_play, nat_media_stop, nat_media_done, nat_video_frame, nat_sb_new, nat_sb_append, nat_sb_info, nat_ms_attach, nat_media_pump
 extern req_method, req_headers, req_body, req_blen, resp_status, resp_hdr, resp_hlen, final_url
 extern doc_ref, report_prefixed, trace_calls, css_collect
@@ -94,9 +94,14 @@ ts_buf:         resq 2
 timers:         resb 64 * 48
 timer_seq:      resq 1
 nav_back:       resb 8
+np_on:          resb 8          ; navigazione in attesa con POST (modulo inviato)
+np_body:        resq 1          ; corpo (mmap, np_cap byte), np_len byte
+np_len:         resq 1
+np_cap:         resq 1
+np_hdr:         resb 1024       ; "Content-Type: ...\r\n"
 
 section .text
-global dom_key, focus_node, focus_col, focus_line, js_dom_init, dom_run_scripts, dom_click, timers_run, timers_delay, nav_pending, nav_is_back
+global dom_key, focus_node, focus_col, focus_line, js_dom_init, dom_run_scripts, dom_click, timers_run, timers_delay, nav_pending, nav_is_back, nav_post_arm
 
 ; find_global: rdi = nome (C) -> rax = valore, edx = 1 se esiste (ambiente globale, poi window)
 find_global:
@@ -2494,8 +2499,13 @@ fb_proto:                       ; rdi = valore -> rax = oggetto (o Object.protot
     mov rax, [proto_object]
     ret
 
-nat_navigate:
-    mov rdi, [rsi]
+nat_navigate:                   ; __navigate(url [, 'POST', intestazioni, corpo])
+    push rbx
+    push r12
+    mov rbx, rsi
+    mov r12, rdx
+    mov byte [np_on], 0
+    mov rdi, [rbx]
     call cs_of
     mov rcx, rdx
     mov rdx, rax
@@ -2503,9 +2513,95 @@ nat_navigate:
     lea rsi, [cur_url]
     call url_resolve
     mov byte [nav_flag], 1
+    cmp r12, 4
+    jb .r
+    mov rdi, [rbx + 16]         ; intestazioni (stringa)
+    call cs_of
+    cmp rdx, 1000
+    jae .r
+    lea rdi, [np_hdr]
+    mov rsi, rax
+    mov rcx, rdx
+    rep movsb
+    mov byte [rdi], 0
+    mov rdi, [rbx + 24]         ; corpo: stringa o ArrayBuffer
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFA
+    jne .ab
+    call cs_of
+    jmp .copy
+.ab:
+    cmp eax, 0xFFFB
+    jne .r
+    mov rax, PTR_MASK
+    and rax, rdi
+    cmp dword [rax + O_CLASS], C_ABUF
+    jne .r
+    mov edx, [rax + O_LENGTH]
+    mov rax, [rax + O_X]
+.copy:                          ; rax = byte, rdx = quanti: in una mappa propria (l'arena si azzera con la pagina)
+    push rax
+    push rdx
+    lea rsi, [rdx + 4096]
+    cmp rsi, [np_cap]
+    jbe .have
+    mov rdi, [np_body]
+    test rdi, rdi
+    jz .map
+    push rsi
+    mov rsi, [np_cap]
+    SYS 11
+    pop rsi
+.map:
+    and rsi, -4096
+    mov [np_cap], rsi
+    xor edi, edi
+    mov edx, 3                  ; PROT_READ | PROT_WRITE
+    mov r10d, 0x22              ; MAP_PRIVATE | MAP_ANONYMOUS
+    mov r8, -1
+    xor r9d, r9d
+    SYS 9
+    cmp rax, -4096
+    jb .mok
+    xor eax, eax
+    mov [np_cap], rax
+.mok:
+    mov [np_body], rax
+.have:
+    pop rcx
+    pop rsi
+    mov rdi, [np_body]
+    test rdi, rdi
+    jz .r
+    mov [np_len], rcx
+    rep movsb
+    mov byte [np_on], 1
+.r:
+    pop r12
+    pop rbx
     mov rax, V_UNDEF
     ret
+; nav_post_arm: prima di caricare pending_nav: se la navigazione e' un invio POST, prepara metodo, intestazioni
+; e corpo della richiesta (req_*, azzerati dal chiamante dopo fetch)
+section .rodata
+s_post: db "POST", 0
+section .text
+nav_post_arm:
+    cmp byte [np_on], 0
+    je .r
+    mov byte [np_on], 0
+    lea rax, [s_post]
+    mov [req_method], rax
+    lea rax, [np_hdr]
+    mov [req_headers], rax
+    mov rax, [np_body]
+    mov [req_body], rax
+    mov rax, [np_len]
+    mov [req_blen], rax
+.r: ret
 nat_reload:
+    mov byte [np_on], 0
     lea rdi, [pending_nav]
     lea rsi, [cur_url]
     call copy_cstr
@@ -2528,6 +2624,7 @@ nat_media:                      ; __media(query) -> la media query vale? (css.as
     mov rax, V_FALSE
     ret
 nat_back:
+    mov byte [np_on], 0
     mov byte [nav_back], 1
     mov rax, V_UNDEF
     ret
@@ -3168,6 +3265,7 @@ js_dom_init:
     DEFN [global_obj], "__fetchBin", nat_fetchbin
     DEFN [global_obj], "__fetchX", nat_fetchx
     DEFN [global_obj], "__fetchMeta", nat_fetchmeta
+    DEFN [global_obj], "__cookie", nat_cookie
     DEFN [global_obj], "__utf8dec", nat_utf8dec
     DEFN [global_obj], "__traceOn", nat_traceon
     DEFN [global_obj], "__traceHere", nat_tracehere

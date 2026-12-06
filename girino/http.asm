@@ -3,14 +3,16 @@
 ;  Nessuna libreria: socket, poll, read e write di Linux. Il nome si risolve
 ;  chiedendo al server di /etc/resolv.conf; la pagina si scarica con
 ;  "Connection: close", si decodificano le risposte "chunked" e si seguono
-;  i reindirizzamenti (fino a 6). HTTPS non c'e' ancora: lo dice la pagina.
+;  i reindirizzamenti (fino a 6). HTTPS con tls.asm (TLS 1.3 e 1.2).
 ; =============================================================================
 bits 64
 %include "g.inc"
 
 extern page_ptr
-extern inflate
+extern inflate, brotli_decode
 extern palloc, read_file, url_resolve, copy_cstr, cstr_len, mem_eq
+extern cookie_init, cookie_set, cookie_get, cookie_cross
+extern cache_init, cache_get, cache_copy, cache_cond, cache_put, cache_touch
 
 RMAX        equ 24 << 20        ; massimo di una risposta (spazio di indirizzi: le pagine arrivano all'uso)
 TIMEOUT     equ 10000           ; ms senza dati
@@ -25,7 +27,8 @@ use_tls:    resd 1
 tmp_url2:   resb 2048
 host_buf:   resb 256
 path_buf:   resb 2048
-req_buf:    resb 4096
+req_buf:    resb 24576          ; richiesta (intestazioni, cookie compresi)
+num_buf:    resb 32
 ref_url:    resb 2048           ; documento che fa la richiesta (per Referer) o ""
 doc_ref:    resb 2048
 sent_ref:   resb 2048           ; Referer mandato nell'ultima richiesta ("" = nessuno)           ; document.referrer della pagina attuale
@@ -42,12 +45,20 @@ dns_ip:     resd 1
 recv_buf:   resq 1              ; buffer della risposta in corso (0 = nessuno)
 tls_msgbuf: resb 96
 port:       resd 1
+kc_fd1:     resd 1              ; connessione tenuta aperta (keep-alive): descrittore + 1, 0 = nessuna
+kc_port:    resd 1
+kc_tls:     resd 1
+kc_reused:  resd 1              ; la richiesta in corso usa una connessione riusata
+c_try:      resd 1              ; esito di cache_get per la richiesta in corso (0, 1 fresca, 2 da riconvalidare)
+kc_done:    resd 1              ; la risposta e' finita da sola (lunghezza nota): la connessione si puo' tenere
+sig_done:   resd 1
+kc_host:    resb 256
 
 section .rodata
 m_tls:      db "Connessione sicura (TLS) non riuscita (errore -", 0
 m_tlsal:    db ", allarme ", 0
-m_tls12:    db "Il server accetta solo TLS 1.2, che Girino non supporta ancora (allarme 70).", 0
-m_tls40:    db "Il server ha rifiutato la connessione sicura (allarme 40): probabilmente accetta solo TLS 1.2, che Girino non supporta ancora.", 0
+m_tls12:    db "Il server accetta solo versioni vecchie e insicure di TLS (1.0/1.1), che Girino non supporta (allarme 70).", 0
+m_tls40:    db "Il server ha rifiutato la connessione sicura (allarme 40): nessun cifrario in comune (Girino offre solo ECDHE con AES-GCM o ChaCha20).", 0
 m_cert:     db "Il certificato del server non e' valido o non e' fidato: connessione rifiutata.", 0
 m_name:     db "Il certificato non appartiene a questo sito: connessione rifiutata.", 0
 m_nocert:   db "Nessuna autorita' di certificazione installata: impossibile verificare il sito.", 0
@@ -62,12 +73,15 @@ s_http:     db "http://", 0
 s_https:    db "https://", 0
 r_get:      db "GET ", 0
 r_mid:      db " HTTP/1.1", 13, 10, "Host: ", 0
-r_tail:     db 13, 10, "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:128.0) Gecko/20100101 Firefox/128.0 Girino/0.1", 13, 10
-            db "Accept: text/html,text/plain;q=0.9,*/*;q=0.5", 13, 10
-            db "Accept-Encoding: gzip, deflate", 13, 10
-            db "Connection: close", 13, 10, 0
+r_tail:     db 13, 10, "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0 Girino/0.2", 13, 10
+            db "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", 13, 10
+            db "Accept-Language: it-IT,it;q=0.9,en-US;q=0.6,en;q=0.4", 13, 10
+            db "Accept-Encoding: gzip, deflate, br", 13, 10
+            db "Connection: keep-alive", 13, 10, 0
 r_clen:     db "Content-Length: ", 0
 r_ref:      db "Referer: ", 0
+r_cookie:   db "Cookie: ", 0
+h_setck:    db "set-cookie:", 0
 r_crlf:     db 13, 10, 0
 s_resolv:   db "/etc/resolv.conf", 0
 k_nameserver: db "nameserver", 0
@@ -75,11 +89,14 @@ h_location: db "location:", 0
 h_te:       db "transfer-encoding:", 0
 h_clen:     db "content-length:", 0
 h_cenc:     db "content-encoding:", 0
+h_conn:     db "connection:", 0
+r_origin:   db "Origin: ", 0
+r_onull:    db "Origin: null", 13, 10, 0
 m_enc:      db "Risposta compressa non valida o in una codifica non supportata.", 0
 k_chunked:  db "chunked", 0
 
 section .text
-global http_fetch
+global http_fetch, kc_drop, hdr_find
 extern tls_connect, tls_send, tls_recv, tls_alert
 
 ; --- piccoli attrezzi -------------------------------------------------------------------
@@ -490,6 +507,12 @@ decode_body:
     cmp edx, 'iden'             ; identity
     je .same
 .ng:
+    cmp rcx, 2
+    jne .ng2
+    and edx, 0xFFFF
+    cmp edx, 'br'
+    je .br
+.ng2:
     cmp rcx, 4
     jb .bad
     cmp edx, 'gzip'
@@ -582,6 +605,40 @@ decode_body:
     test rax, rax
     js .bad
     lea rcx, [rbx + rax + 16]   ; dell'arena si tiene solo cio' che e' scritto
+    and rcx, -16
+    mov [page_ptr], rcx
+    mov rdx, rax
+    mov rax, rbx
+    clc
+    jmp .out
+.br:                            ; Brotli: capienza 40 volte (tra 64 KiB e 64 MiB), poi 64 MiB
+    mov r14, r13
+    imul r14, r14, 40
+    cmp r14, 64 << 10
+    jae .b1
+    mov r14d, 64 << 10
+.b1:
+    cmp r14, 64 << 20
+    jbe .b2
+    mov r14d, 64 << 20
+.b2:
+    lea rdi, [r14 + 16]
+    call palloc
+    mov rbx, rax
+    mov rdi, rbx
+    mov rsi, r12
+    mov rdx, r13
+    mov rcx, r14
+    call brotli_decode
+    test rax, rax
+    jns .bok
+    mov [page_ptr], rbx         ; non bastava? si riprova una volta con il massimo
+    cmp r14, 64 << 20
+    jae .bad
+    mov r14d, 64 << 20
+    jmp .b2
+.bok:
+    lea rcx, [rbx + rax + 16]
     and rcx, -16
     mov [page_ptr], rcx
     mov rdx, rax
@@ -885,6 +942,9 @@ http_fetch:
     mov dword [resp_status], 0
     mov qword [resp_hdr], 0
     mov qword [resp_hlen], 0
+    call cookie_init            ; nel processo principale, prima dei figli del precaricamento
+    call ignore_sigpipe
+    call cache_init
     mov rsi, rdi
     lea rdi, [http_url]
     call copy_cstr
@@ -979,6 +1039,32 @@ http_fetch:
     jmp .pcopy
 .pend2:
     mov byte [rdi], 0
+    mov dword [c_try], 0        ; GET semplice gia' in memoria e ancora fresca: niente rete
+    cmp qword [req_method], 0
+    jne .nocache
+    cmp qword [req_headers], 0
+    jne .nocache
+    lea rdi, [http_url]
+    call cache_get
+    mov [c_try], eax
+    cmp eax, 1
+    jne .nocache
+    call cache_copy
+    test rax, rax
+    jz .nocache0
+    mov r12, rax
+    mov r13, rdx
+    jmp .resp
+.nocache0:
+    mov dword [c_try], 0
+.nocache:
+    call kc_take                ; connessione gia' aperta con lo stesso server?
+    jc .newconn
+    mov ebx, eax
+    mov dword [kc_reused], 1
+    jmp .req
+.newconn:
+    mov dword [kc_reused], 0
     ; indirizzo del server
     lea rdi, [host_buf]
     call resolve_host
@@ -1083,6 +1169,12 @@ http_fetch:
     mov rsi, r_tail
     call copy_cstr
     call .referer
+    call .origin
+    call .cookies
+    cmp dword [c_try], 2        ; copia scaduta: If-None-Match / If-Modified-Since
+    jne .nocond
+    call cache_cond
+.nocond:
     mov rsi, [req_headers]      ; intestazioni della pagina (fetch/XHR), se ci stanno
     test rsi, rsi
     jz .xh
@@ -1090,7 +1182,7 @@ http_fetch:
     mov rdi, rsi
     call cstr_len
     pop rdi
-    lea rcx, [req_buf + 3900]
+    lea rcx, [req_buf + 24000]
     sub rcx, rdi
     cmp rax, rcx
     jae .xh
@@ -1122,6 +1214,7 @@ http_fetch:
     call .send
     jc .closefail
 .sent:
+    mov dword [kc_done], 0
     mov edi, RMAX
     call palloc
     mov [recv_buf], rax
@@ -1151,6 +1244,7 @@ http_fetch:
     mov rdi, r12
     mov rsi, r13
     call resp_complete
+    mov [kc_done], eax
     test eax, eax
     jnz .done
     jmp .trecv
@@ -1175,6 +1269,7 @@ http_fetch:
     mov rdi, r12
     mov rsi, r13
     call resp_complete
+    mov [kc_done], eax
     test eax, eax
     jnz .done
     jmp .recv
@@ -1184,12 +1279,43 @@ http_fetch:
     mov qword [net_msg], m_time
     jmp .closefail
 .done:
-    mov edi, ebx
-    SYS 3
+    test r13, r13               ; connessione riusata ma chiusa dal server: si rifa' da capo
+    jnz .dkeep
+    cmp dword [kc_reused], 0
+    jne .retry
+.dkeep:
+    call .keep_or_close
     lea rax, [r12 + r13 + 16]   ; dell'arena si tiene solo cio' che e' arrivato
     and rax, -16                ; (piu' lo zero finale): il resto torna libero
     mov [page_ptr], rax
     mov qword [recv_buf], 0
+    cmp r13, 12
+    jb .resp
+    cmp dword [c_try], 2        ; 304: vale la copia in memoria
+    jne .cput
+    cmp dword [r12 + 8], ' 304'
+    jne .cput
+    mov rsi, r12
+    mov rdx, r13
+    call cache_touch
+    call cache_copy
+    test rax, rax
+    jz .resp
+    mov r12, rax
+    mov r13, rdx
+    jmp .resp
+.cput:
+    cmp dword [kc_done], 0      ; solo risposte complete (lunghezza nota) di GET semplici
+    je .resp
+    cmp qword [req_method], 0
+    jne .resp
+    cmp qword [req_headers], 0
+    jne .resp
+    lea rdi, [http_url]
+    mov rsi, r12
+    mov rdx, r13
+    call cache_put
+.resp:
     ; risposta: "HTTP/1.x NNN"
     cmp r13, 12
     jb .badresp
@@ -1220,6 +1346,9 @@ http_fetch:
     jmp .hdr
 .hdrend:
     lea r14, [rsi + 4]          ; corpo
+    push rsi                    ; Set-Cookie (anche nei reindirizzamenti)
+    call .setcookies
+    pop rsi
     mov [resp_hdr], r12
     lea rax, [rsi + 2]
     sub rax, r12
@@ -1249,8 +1378,10 @@ http_fetch:
     jz .loop
     cmp ebp, 307
     jae .keep
-    mov qword [req_method], 0   ; 301/302/303: si continua con GET, senza corpo
+    mov qword [req_method], 0   ; 301/302/303: si continua con GET, senza corpo (ne' il suo Content-Type)
     mov qword [req_body], 0
+    mov qword [req_blen], 0
+    mov qword [req_headers], 0
 .keep:
     mov rdx, rax
     mov rcx, rcx
@@ -1311,6 +1442,8 @@ http_fetch:
     mov qword [net_msg], m_bad
     jmp .fail
 .closefail:
+    cmp dword [kc_reused], 0
+    jne .retry
     mov edi, ebx
     SYS 3
     mov rax, [recv_buf]         ; errore prima di ricevere: il buffer
@@ -1327,6 +1460,113 @@ http_fetch:
     pop r13
     pop r12
     pop rbp
+    pop rbx
+    ret
+; .retry: la connessione riusata non va piu': la si chiude e si ricomincia con una nuova
+.retry:
+    mov dword [kc_reused], 0
+    mov qword [net_msg], 0
+    mov edi, ebx
+    SYS 3
+    mov rax, [recv_buf]
+    test rax, rax
+    jz .again
+    mov [page_ptr], rax
+    mov qword [recv_buf], 0
+    jmp .again
+; .keep_or_close: risposta finita (r12, r13 byte; ebx = socket): HTTP/1.1, lunghezza nota e niente
+; "Connection: close" -> la connessione resta aperta per la prossima richiesta allo stesso server
+.keep_or_close:
+    cmp dword [kc_done], 0
+    je .kclose
+    cmp r13, 12
+    jb .kclose
+    cmp dword [r12 + 4], '/1.1'
+    jne .kclose
+    mov rsi, r12
+    lea rdx, [r12 + r13]
+    mov rdi, h_conn
+    call hdr_find
+    test rax, rax
+    jz .kkeep
+    cmp rcx, 5
+    jb .kkeep
+    mov edx, [rax]
+    or edx, 0x20202020
+    cmp edx, 'clos'
+    je .kclose
+.kkeep:
+    lea eax, [rbx + 1]
+    mov [kc_fd1], eax
+    mov eax, [port]
+    mov [kc_port], eax
+    mov eax, [use_tls]
+    mov [kc_tls], eax
+    lea rdi, [kc_host]
+    lea rsi, [host_buf]
+    call copy_cstr
+    ret
+.kclose:
+    mov edi, ebx
+    SYS 3
+    ret
+; .cookies: rdi = fine della richiesta -> aggiunge "Cookie: ..." se ce ne sono; rdi avanza
+.cookies:
+    push rbx
+    push r12
+    mov r12, rdi
+    lea rdi, [ref_url]          ; da un altro sito: niente SameSite=Strict (e niente Lax se non e' GET)
+    lea rsi, [http_url]
+    call cookie_cross
+    xor ecx, ecx
+    test eax, eax
+    jz .ck1
+    mov ecx, 2
+    cmp qword [req_method], 0
+    je .ck1
+    mov ecx, 6
+.ck1:
+    lea rdi, [r12 + 8]
+    mov esi, 8192
+    lea rdx, [http_url]
+    call cookie_get
+    mov rdi, r12
+    test rax, rax
+    jz .ck2
+    mov rbx, rax
+    mov rsi, r_cookie           ; "Cookie: " davanti al valore gia' scritto
+    mov rcx, [rsi]
+    mov [rdi], rcx
+    lea rdi, [rdi + rbx + 8]
+    mov word [rdi], 0x0A0D
+    add rdi, 2
+    mov byte [rdi], 0
+.ck2:
+    pop r12
+    pop rbx
+    ret
+; .setcookies: r12 = risposta, rsi = fine delle intestazioni: ogni Set-Cookie nel barattolo
+.setcookies:
+    push rbx
+    push r13
+    mov r13, rsi
+    mov rbx, r12
+.sk1:
+    mov rsi, rbx
+    mov rdx, r13
+    mov rdi, h_setck
+    call hdr_find
+    test rax, rax
+    jz .sk2
+    lea rbx, [rax + rcx]
+    mov rdi, rax
+    mov rsi, rcx
+    lea rdx, [http_url]
+    xor ecx, ecx
+    call cookie_set
+    jmp .sk1
+.sk2:
+    pop r13
     pop rbx
     ret
 ; .send: rsi = dati, rdx = byte (ebx = socket) -> CF se non riesce
@@ -1450,6 +1690,73 @@ http_fetch:
     pop rbx
     ret
 
+; .origin: richieste non GET (moduli POST, fetch): "Origin: schema://host[:porta]" della pagina che le fa
+; (molti siti la controllano contro il CSRF); senza pagina "null"
+.origin:
+    cmp qword [req_method], 0
+    je .orr
+    lea rsi, [ref_url]
+    mov eax, [rsi]
+    or eax, 0x20202020
+    cmp eax, 'http'
+    jne .onull
+    mov rcx, rsi
+.ors:
+    cmp byte [rcx], ':'
+    je .ors2
+    cmp byte [rcx], 0
+    je .onull
+    inc rcx
+    jmp .ors
+.ors2:
+    add rcx, 3
+.oro:
+    mov al, [rcx]
+    test al, al
+    jz .oroe
+    cmp al, '/'
+    je .oroe
+    cmp al, '?'
+    je .oroe
+    cmp al, '#'
+    je .oroe
+    cmp al, '@'
+    je .onull
+    inc rcx
+    jmp .oro
+.oroe:
+    sub rcx, rsi
+    cmp rcx, 300
+    ja .onull
+    push rsi
+    push rcx
+    mov rsi, r_origin
+    call copy_cstr
+    pop rcx
+    pop rsi
+.orc:
+    mov al, [rsi]               ; schema e host in minuscolo
+    cmp al, 'A'
+    jb .orc2
+    cmp al, 'Z'
+    ja .orc2
+    or al, 0x20
+.orc2:
+    mov [rdi], al
+    inc rdi
+    inc rsi
+    dec rcx
+    jnz .orc
+    mov byte [rdi], 13
+    mov byte [rdi + 1], 10
+    add rdi, 2
+    mov byte [rdi], 0
+    ret
+.onull:
+    mov rsi, r_onull
+    call copy_cstr
+.orr:
+    ret
 
 .send:
     cmp dword [use_tls], 0
@@ -1502,7 +1809,7 @@ http_fetch:
     ret
 ; .put_num: eax -> cifre decimali in rdi
 .put_num:
-    lea rsi, [req_buf + 4000]
+    lea rsi, [num_buf + 24]
     mov ecx, 10
     mov r8, rsi
 .pd:
@@ -1531,10 +1838,10 @@ tls_errmsg:
     lea rax, [m_tls12]
     cmp ebx, -5
     jne .gen
-    cmp dword [tls_alert], 70   ; protocol_version: niente TLS 1.3
+    cmp dword [tls_alert], 70   ; protocol_version: ne 1.3 ne 1.2
     je .set
     lea rax, [m_tls40]
-    cmp dword [tls_alert], 40   ; handshake_failure: di solito lo stesso (html.spec.whatwg.org)
+    cmp dword [tls_alert], 40   ; handshake_failure: nessun cifrario o gruppo in comune
     je .set
 .gen:
     lea rdi, [tls_msgbuf]
@@ -1592,6 +1899,74 @@ tls_errmsg:
     jmp .d2
 .dret:
     ret
+
+; kc_take: (host_buf, port, use_tls) -> CF = 0 e eax = descrittore se la connessione tenuta aperta e'
+; con lo stesso server ed e' ancora viva (niente dati ne' chiusura in attesa); altrimenti la chiude, CF = 1
+kc_take:
+    mov eax, [kc_fd1]
+    test eax, eax
+    jz .no
+    mov eax, [port]
+    cmp eax, [kc_port]
+    jne .drop
+    mov eax, [use_tls]
+    cmp eax, [kc_tls]
+    jne .drop
+    lea rsi, [host_buf]
+    lea rdi, [kc_host]
+.c: mov al, [rsi]
+    cmp al, [rdi]
+    jne .drop
+    inc rsi
+    inc rdi
+    test al, al
+    jnz .c
+    mov edi, [kc_fd1]
+    dec edi
+    xor esi, esi
+    call poll_in                ; qualcosa da leggere ora = chiusa (o spazzatura): non si usa
+    test eax, eax
+    jnz .drop
+    mov eax, [kc_fd1]
+    dec eax
+    mov dword [kc_fd1], 0
+    clc
+    ret
+.drop:
+    call kc_drop
+.no:
+    stc
+    ret
+
+; kc_drop: chiude la connessione tenuta aperta (anche nei figli del precaricamento, che ne hanno una copia)
+kc_drop:
+    mov edi, [kc_fd1]
+    test edi, edi
+    jz .r
+    dec edi
+    SYS 3
+    mov dword [kc_fd1], 0
+.r: ret
+
+; ignore_sigpipe: scrivere su una connessione chiusa dal server non deve uccidere Girino
+ignore_sigpipe:
+    cmp dword [sig_done], 0
+    jne .r
+    mov dword [sig_done], 1
+    sub rsp, 40
+    mov qword [rsp], 1          ; SIG_IGN
+    mov qword [rsp + 8], 0
+    mov qword [rsp + 16], 0
+    mov qword [rsp + 24], 0
+    push rdi
+    mov edi, 13                 ; SIGPIPE
+    lea rsi, [rsp + 8]
+    xor edx, edx
+    mov r10d, 8
+    SYS 13
+    pop rdi
+    add rsp, 40
+.r: ret
 
 ; set_referrer: rdi = indirizzo (C) o 0: da ora le richieste partono da questo documento
 set_referrer:

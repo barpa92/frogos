@@ -7,7 +7,7 @@ bits 64
 
 extern rt_init, read_file, html_parse, out_str, out_cstr, out_char, out_num, out_flush, fatal
 extern js_page_init, js_lib_init, js_run_script, js_dom_init, dom_run_scripts, dom_fire_load, dom_root, timers_run, dom_dirty
-extern view_w, pf_page
+extern view_w, pf_page, nav_pending, nav_post_arm, pending_nav, req_method
 extern frame_main, gui_main, str_eq_c, cstr_len, parse_uint, css_collect, page_layout, page_h, page_bg
 
 section .rodata
@@ -29,6 +29,7 @@ s_procfont: db "/proc/font", 0
 o_run:      db "--run", 0
 o_frame:    db "--frame", 0
 s_page:     db "pagina altezza=", 0
+s_nav:      db "navigazione ", 0
 s_bg:       db " sfondo=", 0
 s_rect:     db "RETT", 0
 s_border:   db "CORN", 0
@@ -385,6 +386,25 @@ _start:
     pop rcx
     dec ecx
     jnz .tm
+    call nav_pending            ; uno script ha chiesto di andare altrove (form.submit(), location...):
+    cmp eax, 1                  ; si stampa dove e, se e' un invio POST, la risposta
+    jne .nojs
+    mov rsi, s_nav
+    call out_cstr
+    mov rsi, pending_nav
+    call out_cstr
+    mov al, 10
+    call out_char
+    call nav_post_arm
+    cmp qword [req_method], 0
+    je .end
+    mov rdi, pending_nav
+    call fetch
+    test rax, rax
+    jz .end
+    mov rsi, rax
+    call out_str
+    jmp .end
 .nojs:
     mov rdi, rbx
     mov esi, r15d

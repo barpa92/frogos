@@ -1065,3 +1065,174 @@ pk_verify:
     pop r12
     pop rbx
     ret
+
+; ============================================================================
+;  ECDH su P-256 (scambio di chiavi effimero del TLS)
+;    p256_ecdh(rdi = scalare (32 byte big endian, 0 < k < n), rsi = punto x||y (64 byte) o 0 = G,
+;              rdx = uscita x||y (64 byte)) -> eax = 1 / 0 (punto non valido, risultato all'infinito)
+;  Il punto del server si controlla (sulla curva, coordinate < p). Non a tempo costante: la chiave
+;  e' effimera, usata una volta sola.
+; ============================================================================
+global p256_ecdh
+p256_ecdh:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 64
+    mov r12, rdi
+    mov r13, rsi
+    mov r15, rdx
+    mov qword [ec_L], 32
+    mov qword [ec_nl], 4
+    lea rdi, [t0]
+    xor eax, eax
+    mov ecx, 8
+    rep stosq
+    lea rdi, [t0]
+    lea rsi, [p256_p]
+    mov edx, 32
+    mov ecx, 4
+    call bn_from_be
+    lea rdi, [ec_mcp]
+    lea rsi, [t0]
+    mov edx, 4
+    call mc_init
+    lea rdi, [ec_pm2]
+    lea rsi, [t0]
+    call cp_elem
+    sub qword [ec_pm2], 2
+    lea rdi, [t1]
+    xor eax, eax
+    mov ecx, 8
+    rep stosq
+    mov qword [t1], 1
+    lea rdi, [ec_mcp]
+    lea rsi, [ec_mone]
+    lea rdx, [t1]
+    call mc_tomont
+    lea rdi, [t1]
+    lea rsi, [p256_b]
+    mov edx, 32
+    mov ecx, 4
+    call bn_from_be
+    lea rdi, [ec_mcp]
+    lea rsi, [ec_b]
+    lea rdx, [t1]
+    call mc_tomont
+    ; punto di partenza: G o quello del server
+    test r13, r13
+    jnz .peer
+    lea r13, [p256_gx]          ; gx e gy sono contigui
+.peer:
+    lea rdi, [pt_b]
+    xor eax, eax
+    mov ecx, 24
+    rep stosq
+    xor ebx, ebx                ; coordinata 0 = x, 1 = y
+.co:
+    lea rdi, [t1]
+    mov rsi, rbx
+    shl rsi, 5
+    add rsi, r13
+    mov edx, 32
+    mov ecx, 4
+    call bn_from_be
+    lea rdi, [t1]
+    lea rsi, [t0]
+    mov ecx, 4
+    call bn_cmp
+    test eax, eax
+    jns .bad                    ; >= p
+    lea rdi, [ec_mcp]
+    mov rsi, rbx
+    shl rsi, 6
+    lea rax, [pt_b]
+    add rsi, rax
+    lea rdx, [t1]
+    call mc_tomont
+    inc ebx
+    cmp ebx, 2
+    jb .co
+    lea rdi, [pt_b + 128]
+    lea rsi, [ec_mone]
+    call cp_elem
+    ; sulla curva?  y^2 = x^3 - 3x + b
+    FM t2, pt_b + 64, pt_b + 64
+    FM t3, pt_b, pt_b
+    FM t3, t3, pt_b
+    FS t3, t3, pt_b
+    FS t3, t3, pt_b
+    FS t3, t3, pt_b
+    FA t3, t3, ec_b
+    lea rdi, [t2]
+    lea rsi, [t3]
+    call eq_elem
+    test eax, eax
+    jz .bad
+    ; scalare in limbi
+    lea rdi, [ec_u1]
+    xor eax, eax
+    mov ecx, 8
+    rep stosq
+    lea rdi, [ec_u1]
+    mov rsi, r12
+    mov edx, 32
+    mov ecx, 4
+    call bn_from_be
+    lea rsi, [ec_u1]
+    call ec_mul
+    lea rdi, [pt_a + 128]
+    call is_zero
+    test eax, eax
+    jnz .bad
+    ; affine: x = X / Z^2, y = Y / Z^3
+    lea rdi, [ec_mcp]
+    lea rsi, [t0]
+    lea rdx, [pt_a + 128]
+    call mc_frommont
+    lea rdi, [ec_mcp]
+    lea rsi, [t1]
+    lea rdx, [t0]
+    lea rcx, [ec_pm2]
+    mov r8, 4
+    call mc_exp                 ; 1/Z
+    lea rdi, [ec_mcp]
+    lea rsi, [t0]
+    lea rdx, [t1]
+    call mc_tomont
+    FM t1, t0, t0               ; Z^-2
+    FM t2, pt_a, t1
+    FM t1, t1, t0               ; Z^-3
+    FM t4, pt_a + 64, t1
+    lea rdi, [ec_mcp]
+    lea rsi, [t3]
+    lea rdx, [t2]
+    call mc_frommont
+    lea rdi, [ec_mcp]
+    lea rsi, [t5]
+    lea rdx, [t4]
+    call mc_frommont
+    mov rdi, r15
+    lea rsi, [t3]
+    mov edx, 32
+    call bn_to_be
+    lea rdi, [r15 + 32]
+    lea rsi, [t5]
+    mov edx, 32
+    call bn_to_be
+    mov eax, 1
+    jmp .out
+.bad:
+    xor eax, eax
+.out:
+    add rsp, 64
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
