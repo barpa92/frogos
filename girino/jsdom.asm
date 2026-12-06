@@ -25,6 +25,7 @@ extern media_ok, nat_cookie
 extern nat_media_open, nat_media_info, nat_media_play, nat_media_stop, nat_media_done, nat_video_frame, nat_sb_new, nat_sb_append, nat_sb_info, nat_ms_attach, nat_media_pump
 extern req_method, req_headers, req_body, req_blen, resp_status, resp_hdr, resp_hlen, final_url
 extern doc_ref, report_prefixed, trace_calls, css_collect
+extern data_decode
 extern fetch, url_resolve, copy_cstr, cur_url, win_w, win_h, page_h, num_to_str, js_typeof
 
 %macro DEFN 3
@@ -3084,6 +3085,26 @@ run_script_node:
     call get_attr
     test rax, rax
     jz .inline
+    cmp rdx, 5                  ; src="data:...": il codice e' nell'attributo (Instagram)
+    jb .notdata
+    mov ecx, [rax]
+    or ecx, 0x20202020
+    cmp ecx, 'data'
+    jne .notdata
+    cmp byte [rax + 4], ':'
+    jne .notdata
+    mov rdi, rax
+    mov rsi, rdx
+    call data_decode
+    test rax, rax
+    jz .fail
+    mov rdi, rax
+    mov rsi, rdx
+    lea rdx, [cur_url]
+    mov ecx, r12d
+    call run_text
+    jmp .out
+.notdata:
     mov rcx, rdx
     mov rdx, rax
     lea rdi, [url_buf]
