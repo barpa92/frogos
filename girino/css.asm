@@ -5610,6 +5610,13 @@ style_node:
     mov rsi, rax
     call apply_decls
 .hidden:
+    mov rdi, rbx                ; attributo hidden: come [hidden]{display:none}
+    mov rsi, k_hidden
+    call get_attr
+    test rax, rax
+    jz .hid2
+    mov byte [r13 + S_DISPLAY], D_NONE
+.hid2:
     cmp dword [rbx + N_TAG], T_INPUT
     jne .done
     mov rdi, rbx
