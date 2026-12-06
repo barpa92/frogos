@@ -520,7 +520,7 @@ nat_Array:
     jae .d
     push rcx
     mov rdi, r13
-    mov rsi, V_UNDEF
+    mov rsi, V_HOLE             ; Array(n): n buchi
     call arr_push
     pop rcx
     inc rcx
@@ -658,6 +658,38 @@ nat_apply:                      ; f.apply(questo, array)
     jne .go
     mov r8, [rcx + O_X]
     mov r9d, [rcx + O_LENGTH]
+    mov r10, V_HOLE             ; buchi: gli argomenti li vedono undefined (copia)
+    mov r11, r9
+.hl:
+    test r11, r11
+    jz .go
+    dec r11
+    cmp [r8 + r11*8], r10
+    jne .hl
+    push rax
+    push r9
+    push r8
+    mov rdi, r9
+    shl rdi, 3
+    call galloc
+    pop r8
+    pop r9
+    xor ecx, ecx
+.hc:
+    cmp rcx, r9
+    jae .hd
+    mov rdx, [r8 + rcx*8]
+    mov r10, V_HOLE
+    cmp rdx, r10
+    jne .hs
+    mov rdx, V_UNDEF
+.hs:
+    mov [rax + rcx*8], rdx
+    inc rcx
+    jmp .hc
+.hd:
+    mov r8, rax
+    pop rax
 .go:
     mov rdi, rbx
     mov rsi, rax
@@ -787,6 +819,9 @@ nat_pop:
     mov [rdi + O_LENGTH], eax
     mov rcx, [rdi + O_X]
     mov rax, [rcx + rax*8]
+    mov rcx, V_HOLE
+    cmp rax, rcx
+    je .e
     ret
 .e:
     mov rax, V_UNDEF
@@ -1834,6 +1869,9 @@ nat_join:                       ; __join(array, separatore) -> stringa, in un so
     mov rcx, V_UNDEF
     cmp rdi, rcx
     je .have
+    mov rcx, V_HOLE
+    cmp rdi, rcx
+    je .have
     mov rcx, V_NULL
     cmp rdi, rcx
     je .have
@@ -1884,6 +1922,31 @@ nat_join:                       ; __join(array, separatore) -> stringa, in un so
     pop rbx
     ret
 
+nat_holes:                      ; __holes(a): true se l'array ha buchi ([1,,3], Array(n))
+    mov rax, [rsi]
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .no
+    mov rcx, PTR_MASK
+    and rax, rcx
+    cmp dword [rax + O_CLASS], C_ARRAY
+    jne .no
+    mov ecx, [rax + O_LENGTH]
+    mov rdx, [rax + O_X]
+    mov r8, V_HOLE
+.l:
+    test ecx, ecx
+    jz .no
+    dec ecx
+    cmp [rdx + rcx*8], r8
+    jne .l
+    mov rax, V_TRUE
+    ret
+.no:
+    mov rax, V_FALSE
+    ret
+
 nat_hasown:                     ; __hasOwn(o, k)
     push rbx
     push r12
@@ -1909,7 +1972,11 @@ nat_hasown:                     ; __hasOwn(o, k)
     cmp rax, -1
     je .no
     cmp eax, [rbx + O_LENGTH]
-    jb .yes
+    jae .no
+    mov rcx, [rbx + O_X]
+    mov rdx, V_HOLE
+    cmp [rcx + rax*8], rdx
+    jne .yes
 .no:
     mov rax, V_FALSE
     jmp .r
@@ -2493,6 +2560,7 @@ js_lib_init:
     DEF [global_obj], "__allkeys", nat_allkeys
     DEF [global_obj], "__symkeys", nat_symkeys
     DEF [global_obj], "__hasOwn", nat_hasown
+    DEF [global_obj], "__holes", nat_holes
     DEF [global_obj], "__join", nat_join
     DEF [global_obj], "__id", nat_id
     DEF [global_obj], "__jsonParse", nat_jsonparse

@@ -159,6 +159,7 @@ function __clampIdx(i, len, dflt) {
 __AP.slice = function (a, b) {
   var n = __len(this), r = [], i;
   a = __clampIdx(a, n, 0); b = __clampIdx(b, n, n);
+  if (__holes(this)) { r.length = b > a ? b - a : 0; for (i = a; i < b; i++) if (i in this) r[i - a] = this[i]; return r; }
   for (i = a; i < b; i++) r.push(this[i]);
   return r;
 };
@@ -183,7 +184,7 @@ __AP.concat = function () {
   var r = this.slice(), i, j, a;
   for (i = 0; i < arguments.length; i++) {
     a = arguments[i];
-    if (__isArray(a)) { for (j = 0; j < a.length; j++) r.push(a[j]); }
+    if (__isArray(a)) { if (__holes(a)) { var b = r.length; r.length = b + a.length; for (j = 0; j < a.length; j++) if (j in a) r[b + j] = a[j]; } else for (j = 0; j < a.length; j++) r.push(a[j]); }
     else r.push(a);
   }
   return r;
@@ -208,12 +209,14 @@ __AP.join = function (sep) {
 __AP.toString = function () { return this.join(','); };
 __AP.indexOf = function (x, from) {
   var i = __clampIdx(from, this.length, 0);
-  for (; i < this.length; i++) if (this[i] === x) return i;
+  var h = __holes(this);
+  for (; i < this.length; i++) if (this[i] === x && (!h || i in this)) return i;
   return -1;
 };
 __AP.lastIndexOf = function (x) {
   var i;
-  for (i = this.length - 1; i >= 0; i--) if (this[i] === x) return i;
+  var h = __holes(this);
+  for (i = this.length - 1; i >= 0; i--) if (this[i] === x && (!h || i in this)) return i;
   return -1;
 };
 __AP.includes = function (x) {
@@ -226,36 +229,43 @@ __AP.reverse = function () {
   while (i < j) { t = this[i]; this[i] = this[j]; this[j] = t; i++; j--; }
   return this;
 };
-__AP.forEach = function (f, t) { var i; for (i = 0; i < this.length; i++) f.call(t, this[i], i, this); };
-__AP.map = function (f, t) { var r = [], i; for (i = 0; i < this.length; i++) r.push(f.call(t, this[i], i, this)); return r; };
-__AP.filter = function (f, t) {
+__AP.forEach = function (f, t) { var i, h = __holes(this); for (i = 0; i < this.length; i++) if (!h || i in this) f.call(t, this[i], i, this); };
+__AP.map = function (f, t) {
   var r = [], i;
-  for (i = 0; i < this.length; i++) if (f.call(t, this[i], i, this)) r.push(this[i]);
+  if (__holes(this)) { r.length = this.length; for (i = 0; i < this.length; i++) if (i in this) r[i] = f.call(t, this[i], i, this); return r; }
+  for (i = 0; i < this.length; i++) r.push(f.call(t, this[i], i, this));
+  return r;
+};
+__AP.filter = function (f, t) {
+  var r = [], i, h = __holes(this);
+  for (i = 0; i < this.length; i++) if ((!h || i in this) && f.call(t, this[i], i, this)) r.push(this[i]);
   return r;
 };
 __AP.reduce = function (f, init) {
-  var i = 0, acc;
+  var i = 0, acc, h = __holes(this);
   if (arguments.length < 2) {
-    if (this.length === 0) throw new TypeError('Reduce of empty array with no initial value');
-    acc = this[0]; i = 1;
+    if (h) while (i < this.length && !(i in this)) i++;
+    if (i >= this.length) throw new TypeError('Reduce of empty array with no initial value');
+    acc = this[i]; i++;
   } else acc = init;
-  for (; i < this.length; i++) acc = f(acc, this[i], i, this);
+  for (; i < this.length; i++) if (!h || i in this) acc = f(acc, this[i], i, this);
   return acc;
 };
 __AP.reduceRight = function (f, init) {
-  var i = this.length - 1, acc;
+  var i = this.length - 1, acc, h = __holes(this);
   if (arguments.length < 2) {
-    if (this.length === 0) throw new TypeError('Reduce of empty array with no initial value');
+    if (h) while (i >= 0 && !(i in this)) i--;
+    if (i < 0) throw new TypeError('Reduce of empty array with no initial value');
     acc = this[i]; i--;
   } else acc = init;
-  for (; i >= 0; i--) acc = f(acc, this[i], i, this);
+  for (; i >= 0; i--) if (!h || i in this) acc = f(acc, this[i], i, this);
   return acc;
 };
 __AP.find = function (f, t) { var i; for (i = 0; i < this.length; i++) if (f.call(t, this[i], i, this)) return this[i]; return undefined; };
 __AP.findIndex = function (f, t) { var i; for (i = 0; i < this.length; i++) if (f.call(t, this[i], i, this)) return i; return -1; };
 __AP.findLast = function (f) { var i; for (i = this.length - 1; i >= 0; i--) if (f(this[i], i, this)) return this[i]; return undefined; };
-__AP.some = function (f, t) { var i; for (i = 0; i < this.length; i++) if (f.call(t, this[i], i, this)) return true; return false; };
-__AP.every = function (f, t) { var i; for (i = 0; i < this.length; i++) if (!f.call(t, this[i], i, this)) return false; return true; };
+__AP.some = function (f, t) { var i, h = __holes(this); for (i = 0; i < this.length; i++) if ((!h || i in this) && f.call(t, this[i], i, this)) return true; return false; };
+__AP.every = function (f, t) { var i, h = __holes(this); for (i = 0; i < this.length; i++) if ((!h || i in this) && !f.call(t, this[i], i, this)) return false; return true; };
 __AP.fill = function (v, a, b) {
   var n = this.length, i;
   a = __clampIdx(a, n, 0); b = __clampIdx(b, n, n);
@@ -264,9 +274,10 @@ __AP.fill = function (v, a, b) {
 };
 __AP.at = function (i) { if (i < 0) i += this.length; return this[i]; };
 __AP.flat = function (d) {
-  var r = [], i, v, j;
+  var r = [], i, v, j, h = __holes(this);
   if (d === undefined) d = 1;
   for (i = 0; i < this.length; i++) {
+    if (h && !(i in this)) continue;
     v = this[i];
     if (__isArray(v) && d > 0) { v = v.flat(d - 1); for (j = 0; j < v.length; j++) r.push(v[j]); }
     else r.push(v);
@@ -995,9 +1006,15 @@ function __inspect(v, d, top) {
   if (d > 2) return c === 1 ? '[Array]' : '[Object]';
   parts = [];
   if (c === 1) {
-    for (i = 0; i < v.length; i++) parts.push(__inspect(v[i], d + 1, false));
+    var hl = __holes(v), ne = 0, nh = 0;
+    for (i = 0; i < v.length; i++) {
+      if (hl && !(i in v)) { nh++; continue; }
+      if (nh) { parts.push('<' + nh + ' empty item' + (nh > 1 ? 's' : '') + '>'); nh = 0; }
+      parts.push(__inspect(v[i], d + 1, false)); ne++;
+    }
+    if (nh) parts.push('<' + nh + ' empty item' + (nh > 1 ? 's' : '') + '>');
     k = __keys(v);
-    for (i = v.length; i < k.length; i++) parts.push(k[i] + ': ' + __inspect(v[k[i]], d + 1, false));
+    for (i = ne; i < k.length; i++) parts.push(k[i] + ': ' + __inspect(v[k[i]], d + 1, false));
     pre = '[';
     s = ']';
   } else {

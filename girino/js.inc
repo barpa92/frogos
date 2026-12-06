@@ -8,7 +8,8 @@ V_NULL      equ 0xFFF9000000000001
 V_FALSE     equ 0xFFF9000000000002
 V_TRUE      equ 0xFFF9000000000003
 V_SHORT     equ 0xFFF9000000000009  ; interno: catena con ?. interrotta (diventa undefined alla fine)
-V_GENRET    equ 0xFFF900000000000A  ; interno: "eccezione" che chiude un generatore con return(v) (salta i catch, esegue i finally)
+V_GENRET    equ 0xFFF900000000000A
+V_HOLE      equ 0xFFF900000000000B  ; interno: buco di un array ([1,,3], Array(n)): si legge undefined, non e' una chiave  ; interno: "eccezione" che chiude un generatore con return(v) (salta i catch, esegue i finally)
 STR_TAG     equ 0xFFFA000000000000
 OBJ_TAG     equ 0xFFFB000000000000
 PTR_MASK    equ 0x0000FFFFFFFFFFFF

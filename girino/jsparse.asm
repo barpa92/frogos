@@ -2347,8 +2347,9 @@ parse_primary:
     jmp .aend
 .a1:
     IFNP ',', .a2
-    mov edi, E_UNDEF            ; buco: [1,,3]
+    mov edi, E_UNDEF            ; buco: [1,,3] (JN_OP 1: non e' la parola undefined)
     call node_new
+    mov dword [rax + JN_OP], 1
     push rax
     call next_token
     pop rax

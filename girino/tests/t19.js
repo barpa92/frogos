@@ -47,3 +47,27 @@ var n = 0;
 Object.defineProperty(globalThis, 'zz', { configurable: true, get: function () { return 1; }, set: function (v) { n++; Object.defineProperty(globalThis, 'zz', { value: v, writable: true, configurable: true, enumerable: true }); } });
 globalThis.zz = 7; console.log(zz, n, globalThis.zz);
 })();
+// ---- buchi negli array ([1,,3], Array(n)): map/forEach li saltano (d3 di YouTube) ----
+(function () {
+var a = new Array(3).concat("ab", "cd");
+console.log(a.length, 0 in a, 3 in a, a.map(function (x) { return x + '!'; }));
+var b = [1, , 3]; console.log(1 in b, b.map(function (x) { return x * 2; }), Object.keys(b));
+var n = 0; [, , 5].forEach(function () { n++; }); console.log(n);
+console.log([, 1].filter(function () { return true; }).length, [, 2].reduce(function (s, x) { return s + x; }), [, 3].some(function (x) { return x === undefined; }));
+console.log(JSON.stringify(Array(2)), Array(3).join('-'), [, 4].indexOf(undefined), [, 4].includes(undefined));
+})();
+(function () {
+var a = [1, , 3];
+console.log(a[1], typeof a[1], a.length, String(a), JSON.stringify(a), [...a], Array.from(a));
+for (var k in a) console.log('k', k);
+for (var v of a) console.log('v', v);
+var b = []; b[3] = 'x'; console.log(b, 2 in b, b.length, Object.keys(b));
+var c = [1, 2]; c.length = 4; console.log(c, c.indexOf(undefined), c.slice(1));
+console.log(Array(3).fill(0), Array.apply(null, Array(2)), Math.max.apply(null, [1, , 3]));
+var d = [undefined, , null]; console.log(0 in d, 1 in d, d.hasOwnProperty(1), d.hasOwnProperty(0));
+console.log([, 'a'].concat([, 'b']), new Array(2).join('x'), [, 1].pop(), [1, ,].length);
+var [p, , q] = [1, 2, 3]; console.log(p, q);
+console.log(Object.entries([7, , 8]));
+function f() { return arguments.length + ':' + arguments[1]; } console.log(f.apply(null, [1, , 3]), f(...[1, , 3]));
+console.log([, , 5].map(function (x) { return x; }), [1, , 2].flat(), [ , 2].find(function (x) { return x === undefined; }));
+})();

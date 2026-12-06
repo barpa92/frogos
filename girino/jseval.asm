@@ -2734,7 +2734,12 @@ has_property:
     cmp rax, -1
     je .up
     cmp eax, [rbx + O_LENGTH]
-    jb .yes
+    jae .up
+    mov rcx, [rbx + O_X]
+    mov rdx, V_HOLE
+    cmp [rcx + rax*8], rdx
+    jne .yes
+    jmp .no                     ; buco: nemmeno nei prototipi
 .up:
     mov rbx, [rbx + O_PROTO]
     jmp .l
@@ -2791,8 +2796,12 @@ copy_props:
     pop rax
     mov rcx, [r12 + O_X]
     mov rdx, [rcx + r13*8]
+    mov rcx, V_HOLE
+    cmp rdx, rcx
+    je .alh
     mov rdi, rbx
     call obj_put
+.alh:
     inc r13
     jmp .al
 .props:
@@ -2856,6 +2865,11 @@ iterate_to_array:
     jae .r
     mov rcx, [rbx + O_X]
     mov rsi, [rcx + r13*8]
+    mov rax, V_HOLE
+    cmp rsi, rax
+    jne .ol2
+    mov rsi, V_UNDEF            ; [...a] e f(...a): i buchi diventano undefined
+.ol2:
     mov rdi, r12
     call arr_push
     inc r13
@@ -3164,6 +3178,17 @@ collect_keys:
     cmp [rsp], r13
     jae .idone
     mov rax, [rsp]
+    test rbx, rbx
+    jz .nohole
+    cmp dword [rbx + O_CLASS], C_ARRAY
+    jne .nohole
+    mov rcx, [rbx + O_X]
+    mov rdx, V_HOLE
+    cmp [rcx + rax*8], rdx
+    jne .nohole
+    inc qword [rsp]
+    jmp .il
+.nohole:
     cvtsi2sd xmm0, rax
     movq rdi, xmm0
     call num_to_str
@@ -3439,9 +3464,16 @@ ev_array:
     jz .d
     cmp dword [r13], E_SPREAD
     je .sp
+    mov rax, V_HOLE
+    cmp dword [r13], E_UNDEF    ; [1,,3]: il buco
+    jne .nh
+    cmp dword [r13 + JN_OP], 1
+    je .hole
+.nh:
     mov rdi, r13
     mov rsi, r12
     call eval
+.hole:
     mov rdi, r14
     mov rsi, rax
     call arr_push

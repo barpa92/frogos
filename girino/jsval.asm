@@ -481,6 +481,9 @@ arr_get:                        ; rdi = array, esi = indice -> rax (undefined fu
     jae .u
     mov rax, [rdi + O_X]
     mov rax, [rax + rsi*8]
+    mov rcx, V_HOLE
+    cmp rax, rcx
+    je .u
     ret
 .u:
     mov rax, V_UNDEF
@@ -1059,7 +1062,7 @@ set_member:
     ja arr_too_big
     cmp eax, [rdi + O_LENGTH]
     jbe .cut
-    mov rdx, V_UNDEF           ; allunga: riempie con undefined
+    mov rdx, V_HOLE            ; allunga: buchi
     push rax
     push rdi
 .fill:
@@ -1363,6 +1366,9 @@ get_index:
     jae .undef
     mov rax, [r8 + O_X]
     mov rax, [rax + rdx*8]
+    mov rcx, V_HOLE
+    cmp rax, rcx
+    je .undef
     ret
 .undef:
     mov rax, V_UNDEF
@@ -1508,7 +1514,7 @@ set_index:
     jb .set
     push rdx
     mov rdi, rbx
-    mov rsi, V_UNDEF
+    mov rsi, V_HOLE             ; a[n] = v oltre la fine: buchi in mezzo
     call arr_push
     pop rdx
     jmp .fill
