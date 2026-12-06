@@ -115,7 +115,7 @@ props:
     db "gap", 0, "grid-gap", 0, "row-gap", 0, "column-gap", 0, "grid-row-gap", 0, "grid-column-gap", 0
     db "order", 0, "box-sizing", 0, "overflow", 0, "overflow-x", 0, "overflow-y", 0
     db "border-radius", 0, "grid-template-columns", 0, "grid-column", 0, "grid-column-start", 0
-    db "grid-column-end", 0, "inset-inline", 0, "inset-block", 0, 0
+    db "grid-column-end", 0, "inset-inline", 0, "inset-block", 0, "vertical-align", 0, 0
 align 8
 handlers:
     dq p_color, p_bgcolor, p_bg, p_fontsize, p_weight
@@ -136,7 +136,7 @@ handlers:
     dq p_gap, p_gap, p_rgap, p_cgap, p_rgap, p_cgap
     dq p_order, p_boxs, p_over, p_overx, p_overy
     dq p_radius, p_gridcols, p_gcol, p_gcs
-    dq p_gce, p_inset_i, p_inset_b
+    dq p_gce, p_inset_i, p_inset_b, p_valign
 colors:
 %macro COL 2
     db %1, 0
@@ -262,6 +262,7 @@ k_al:       db "stretch", 0, AL_STRETCH, "normal", 0, AL_STRETCH, "flex-start", 
             db "start", 0, AL_START, "self-start", 0, AL_START, "flex-end", 0, AL_END, "end", 0, AL_END
             db "self-end", 0, AL_END, "center", 0, AL_CENTER, "baseline", 0, AL_BASE, 0
 k_borderbox: db "border-box", 0
+k_valign:   db "top", 0, 1, "text-top", 0, 1, "middle", 0, 2, "bottom", 0, 3, "text-bottom", 0, 3, 0
 k_visible:  db "visible", 0
 k_span:     db "span", 0
 k_pfun:     db "is", 0, PF_IS, "where", 0, PF_IS, "matches", 0, PF_IS, "-webkit-any", 0, PF_IS
@@ -348,10 +349,10 @@ ua:
     db T_A, 0xFF
     db T_MARK, D(S_BG, 0xFFFF00), 0xFF
     db T_IMG, B(S_DISPLAY, D_IBLOCK), 0xFF
-    db T_BUTTON, B(S_DISPLAY, D_IBLOCK), 0xFF
-    db T_INPUT, B(S_DISPLAY, D_IBLOCK), 0xFF
-    db T_SELECT, B(S_DISPLAY, D_IBLOCK), 0xFF
-    db T_TEXTAREA, B(S_DISPLAY, D_IBLOCK), 0xFF
+    db T_BUTTON, B(S_DISPLAY, D_IBLOCK), B(S_ALIGN, 1), 0xFF
+    db T_INPUT, B(S_DISPLAY, D_IBLOCK), D(S_BW, 1), D(S_BCOLOR, 0x707070), 0xFF
+    db T_SELECT, B(S_DISPLAY, D_IBLOCK), D(S_BW, 1), D(S_BCOLOR, 0x707070), 0xFF
+    db T_TEXTAREA, B(S_DISPLAY, D_IBLOCK), D(S_BW, 1), D(S_BCOLOR, 0x707070), 0xFF
     db T_IFRAME, B(S_DISPLAY, D_IBLOCK), 0xFF
     db T_SVG, B(S_DISPLAY, D_IBLOCK), 0xFF
     db T_CANVAS, B(S_DISPLAY, D_IBLOCK), 0xFF
@@ -4750,6 +4751,17 @@ p_cgap:
 .r:
     ret
 
+p_valign:
+    push rdi
+    lea r10, [k_valign]
+    call kw_any
+    pop rdi
+    jnc .s
+    xor eax, eax
+.s:
+    mov [rdi + S_VALIGN], al
+    ret
+
 p_boxs:
     push rdi
     call token
@@ -5281,6 +5293,10 @@ style_node:
     call salloc
     mov r13, rax
     mov [rbx + N_STYLE], rax
+    mov rdi, rax                ; tutto a zero (i campi nuovi valgono 0 se non detto)
+    xor eax, eax
+    mov ecx, S_SIZEOF / 8
+    rep stosq
     mov byte [r13 + S_DISPLAY], D_INLINE
     mov byte [r13 + S_SCALE], 16
     mov dword [r13 + S_BG], NOCOLOR

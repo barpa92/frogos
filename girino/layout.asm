@@ -341,9 +341,26 @@ line_flush:
     mov ecx, [line_h]           ; i piccoli accanto ai grandi: sulla stessa linea di base
     sub ecx, [rax + I_Y]
     sub ecx, [rax + I_H]
+    cmp dword [rax + I_TYPE], IT_GROUP
+    jne .va0
+    mov edx, [rax + I_FLAGS]    ; vertical-align dell'inline-block: 1 alto, 2 centro, 3 basso
+    cmp edx, 1
+    jne .va1
+    xor ecx, ecx
+    jmp .va9
+.va1:
+    cmp edx, 2
+    jne .va2
+    sar ecx, 1
+    jmp .va9
+.va2:
+    cmp edx, 3
+    je .va9
+.va0:
     mov edx, ecx
     sar edx, 2
     sub ecx, edx
+.va9:
     add ecx, [ly]
     mov [rax + I_Y], ecx
     cmp dword [rax + I_TYPE], IT_GROUP
@@ -948,6 +965,28 @@ atomic_info:
     mov edx, r13d
     jmp .clamp
 .button:
+    mov rcx, [rbx + N_STYLE]    ; con uno stile dell'autore (sfondo, cornice) o con elementi dentro:
+    test rcx, rcx               ; non un riquadro fisso ma un inline-block (contenuto impaginato)
+    jz .bt0
+    cmp dword [rcx + S_BG], NOCOLOR
+    jne .notatom
+    cmp dword [rcx + S_BW], 0
+    jg .notatom
+    cmp qword [rcx + S_BGIMG], 0
+    jne .notatom
+.bt0:
+    mov rax, [rbx + N_FIRST]
+.bt1:
+    test rax, rax
+    jz .bt2
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    je .notatom
+    mov rax, [rax + N_NEXT]
+    jmp .bt1
+.notatom:
+    xor eax, eax
+    jmp .out
+.bt2:
     mov rax, [rbx + N_FIRST]
     test rax, rax
     jz .btn
@@ -1134,6 +1173,63 @@ atomic_info:
     lea eax, [r12 * 8 + 8]
     mov edx, 22
 .clamp:
+    cmp dword [at_kind], 1      ; campi e pulsanti: width, height, imbottitura e sfondo del CSS
+    je .clamp2
+    cmp dword [rbx + N_TAG], T_IMG
+    je .clamp2
+    cmp dword [rbx + N_TAG], T_VIDEO
+    je .clamp2
+    mov rsi, [rbx + N_STYLE]
+    test rsi, rsi
+    jz .clamp2
+    push rax
+    push rdx
+    mov eax, [rsi + S_WIDTH]
+    cmp eax, AUTO
+    je .cs1
+    mov ecx, [lcw]
+    call f_bbox
+    cmp eax, AUTO
+    je .cs1
+    test eax, eax
+    jle .cs1
+    mov [rsp + 8], eax
+.cs1:
+    mov eax, [rsi + S_PT]
+    add eax, [rsi + S_PB]
+    mov ecx, [rsi + S_BW]
+    lea eax, [rax + rcx * 2]
+    mov ecx, [rsi + S_HEIGHT]
+    cmp ecx, AUTO
+    je .cs2
+    test ecx, PCT
+    jnz .cs2
+    test ecx, ecx
+    jle .cs2
+    cmp byte [rsi + S_BOXS], 0
+    jne .cs1b
+    add ecx, eax
+.cs1b:
+    mov [rsp], ecx
+    jmp .cs3
+.cs2:
+    test eax, eax
+    jz .cs3
+    add eax, 16
+    cmp eax, [rsp]
+    jle .cs3
+    mov [rsp], eax
+.cs3:
+    mov eax, [rsi + S_BG]
+    cmp eax, NOCOLOR
+    je .cs4
+    cmp dword [at_kind], 3
+    je .cs4
+    mov [at_bg], eax
+.cs4:
+    pop rdx
+    pop rax
+.clamp2:
     cmp eax, 8
     jae .c1
     mov eax, 8
@@ -1562,13 +1658,35 @@ flow_atomic:
     mov [rax + I_COLOR], ecx
     mov [rax + I_NODE], rbx
 .border:
+    mov r8d, 0x707070           ; campi: la cornice del CSS (border: none la toglie)
+    mov r9d, 1
+    mov eax, [rbx + N_TAG]
+    cmp eax, T_INPUT
+    je .bcss
+    cmp eax, T_SELECT
+    je .bcss
+    cmp eax, T_TEXTAREA
+    jne .bput
+.bcss:
+    mov rcx, [rbx + N_STYLE]
+    test rcx, rcx
+    jz .bput
+    mov r9d, [rcx + S_BW]
+    test r9d, r9d
+    jle .text
+    mov r8d, [rcx + S_BCOLOR]
+.bput:
+    push r8
+    push r9
     mov edi, IT_BORDER
     call item_new
+    pop r9
+    pop r8
     mov [rax + I_X], r14d
     mov [rax + I_W], r12d
     mov [rax + I_H], r13d
-    mov dword [rax + I_COLOR], 0x707070
-    mov dword [rax + I_FLAGS], 1
+    mov [rax + I_COLOR], r8d
+    mov [rax + I_FLAGS], r9d
     mov [rax + I_NODE], rbx
 .text:
     cmp dword [at_tlen], 0
@@ -1867,6 +1985,8 @@ flow_iblock:
     mov [rax + I_TEXT], rbp
     mov [rax + I_TLEN], r13
     mov [rax + I_NODE], rbx
+    movzx ecx, byte [r12 + S_VALIGN]
+    mov [rax + I_FLAGS], ecx
     pop r15
     pop r14
     pop r13

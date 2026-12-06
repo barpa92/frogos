@@ -127,6 +127,7 @@ S_GRID      equ 208             ; qword: testo di grid-template-columns (0 = nes
 S_GRIDL     equ 216             ; dword: sua lunghezza
 S_GCS       equ 220             ; grid-column-start (0 = auto, <0 = span n)
 S_GCE       equ 224             ; grid-column-end (0 = auto, <0 = span n)
+S_VALIGN    equ 228             ; byte: vertical-align 0 baseline, 1 top, 2 middle, 3 bottom
 S_SIZEOF    equ 256
 JC_START    equ 0
 JC_END      equ 1
