@@ -656,7 +656,18 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   (spostati, nel flusso), top/right/bottom/left/inset; testo nascosto ai soli occhi (1px, clip, clip-path,
   absolute con opacity: 0) non disegnato. Pseudo-classi: :not(a, b), :first/last/only-child, :empty,
   :checked, :disabled, :enabled; :hover/:focus/:active... non valgono mai (nessuna interazione al caricamento).
-  Non gestiti: z-index, overflow (ritaglio), float, @supports, @import; fixed non resta fermo scorrendo.
+  Selettori moderni: attributi (`[a]`, `=`, `~=`, `|=`, `^=`, `$=`, `*=`; il flag `i` si ignora), fratelli `+` e `~`,
+  `:is/:where/:matches/:-webkit-any`, `:has()`, `:nth-child/-last-child/-of-type/-last-of-type(an+b)`,
+  `:first/last/only-of-type`; pseudo-classi sconosciute non valgono (la regola si tiene, conta la
+  specificita'); `\` nei nomi (classi Tailwind come `.md\:flex`, `.w-\[140px\]`). `@layer` vale (ordine
+  dei livelli ignorato), `@supports` vale salvo negazioni e funzioni che Girino non ha (color-mix, oklch...),
+  l'attributo `hidden` nasconde. box-sizing, min/max-width, min/max-height, line-height, font, font-size
+  (px, em, %, rem, parole chiave), vertical-align degli inline-block (top/middle/bottom).
+  `inline-block` e' un riquadro vero nella riga (impaginato a parte, largo quanto il contenuto).
+  Campi e pulsanti prendono width/height/imbottitura/sfondo/cornice dal CSS; un `<button>` con stile o con
+  elementi dentro e' un inline-block.
+  Non gestiti: z-index, overflow (ritaglio), float, grid, calc(), border-radius e ombre, @import;
+  fixed non resta fermo scorrendo.
 - **JavaScript**: interprete ad albero con valori NaN-boxed, stringhe internalizzate, chiusure,
   let/const, destrutturazione, arrow, spread/rest, template, try/catch, for-of/in, eccezioni.
   Solo poche primitive sono native; il resto della libreria standard (`girino/prelude.js`)
@@ -859,13 +870,19 @@ L'istruzione `nome += x` su una stringa cresce sul posto: il risultato ha spazio
   da width/height (px, em, %), `<use href="#id">` con `<symbol>` (sprite di icone). `/>` chiude gli
   elementi dentro `<svg>`. Mancano gradienti (si usa il colore ereditato), `<text>`, clip e maschere,
   e i fogli `<style>` dentro un file SVG.
-- **Flex**: `display:flex` (e `inline-flex`) in riga senza a capo si impagina come una riga di tabella
-  anonima: i figli affiancati, larghi quanto il contenuto. `flex-direction: column`, `flex-wrap: wrap`
-  e i flex con testo diretto restano a blocco. Mancano grow/shrink, justify-content, gap, grid.
+- **Flex** (`flex.inc`): `display:flex`/`inline-flex` con l'algoritmo dei browser: righe e colonne
+  (anche `-reverse`), `flex-wrap`, `flex` / grow / shrink / basis con i limiti min/max (min-width:auto dal
+  contenuto), `order`, `gap`, `justify-content` (start, end, center, space-between/around/evenly), `align-items`
+  e `align-self` (stretch, start, end, center), margini `auto`, testo diretto come elemento anonimo, absolute
+  fuori dal flusso. Mancano `align-content` con piu' righe, baseline, e la grid (si impagina a blocco).
 
 - **Font proporzionale**: il testo della pagina usa avanzamenti per carattere ricavati dal font 8x16
   del kernel (inchiostro del glifo + 1 px, margine sinistro tolto); `<pre>`, campi di modulo e
-  interfaccia restano a passo fisso. Anche `--run`/`--shot` impaginano con il font (`/proc/font`
+  interfaccia restano a passo fisso. Qualunque corpo in px (non solo multipli di 16): il glifo si
+  ridisegna con antialiasing (4x4 campioni per pixel). Oltre al CP437, 491 glifi di greco, cirillico,
+  latino esteso e simboli (`ufont.inc`, generato da `tools/ufontgen.py` dal font LatGrkCyr di kbd, di
+  pubblico dominio); diacritici combinanti e caratteri invisibili non occupano spazio; gli altri
+  (CJK, emoji) diventano un riquadro vuoto. @font-face e i font di icone non si caricano. Anche `--run`/`--shot` impaginano con il font (`/proc/font`
   o `$GIRINO_FONT`, es. `girino/tests/font.bin`); senza font si torna a 8 px.
 
 - **Strumenti per capire i siti**: gli errori riportano `[script:riga]`. `GIRINO_TRACE=1` scrive ogni
