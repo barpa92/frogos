@@ -192,9 +192,9 @@ function __nodes(args, doc) {
 }
 __EP.append = function () { var a = __nodes(arguments), i; for (i = 0; i < a.length; i++) this.appendChild(a[i]); };
 __EP.prepend = function () { var a = __nodes(arguments), i, f = this.firstChild; for (i = 0; i < a.length; i++) this.insertBefore(a[i], f); };
-__EP.before = function () { var a = __nodes(arguments), i, p = this.parentNode; for (i = 0; i < a.length; i++) p.insertBefore(a[i], this); };
-__EP.after = function () { var a = __nodes(arguments), i, p = this.parentNode, nx = this.nextSibling; while (nx && a.indexOf(nx) >= 0) nx = nx.nextSibling; for (i = 0; i < a.length; i++) p.insertBefore(a[i], nx); };
-__EP.replaceWith = function () { var a = __nodes(arguments), i, p = this.parentNode; for (i = 0; i < a.length; i++) p.insertBefore(a[i], this); p.removeChild(this); };
+__EP.before = function () { var a = __nodes(arguments), i, p = this.parentNode; if (!p) return; for (i = 0; i < a.length; i++) p.insertBefore(a[i], this); };
+__EP.after = function () { var a = __nodes(arguments), i, p = this.parentNode, nx = this.nextSibling; if (!p) return; while (nx && a.indexOf(nx) >= 0) nx = nx.nextSibling; for (i = 0; i < a.length; i++) p.insertBefore(a[i], nx); };
+__EP.replaceWith = function () { var a = __nodes(arguments), i, p = this.parentNode; if (!p) return; for (i = 0; i < a.length; i++) p.insertBefore(a[i], this); p.removeChild(this); };
 __EP.insertAdjacentHTML = function (pos, html) {
   var d = document.createElement('div'), p = this.parentNode, k;
   d.innerHTML = html;
@@ -313,7 +313,7 @@ function Event(type, init) {
   var self = this;
   this.preventDefault = function () { self.defaultPrevented = true; };
   this.stopPropagation = function () { self._stop = true; };
-  this.stopImmediatePropagation = this.stopPropagation;
+  this.stopImmediatePropagation = function () { self._stop = true; self._stopNow = true; };
 }
 Event.NONE = 0; Event.CAPTURING_PHASE = 1; Event.AT_TARGET = 2; Event.BUBBLING_PHASE = 3;
 Event.prototype.cancelable = false; Event.prototype.composed = false; Event.prototype.eventPhase = 0;
@@ -362,14 +362,18 @@ function __callHandlers(n, ev) {
   ev.currentTarget = n;
   try {
     h = n['on' + ev.type];
-    if (h === undefined && n.nodeType === 1) {
+    if (h == null && n.nodeType === 1) {
       a = n.getAttribute('on' + ev.type);
       if (a !== null) { h = __mkfn(a); n['on' + ev.type] = h; }
     }
     if (typeof h === 'function') { r = h.call(n, ev); if (r === false) ev.preventDefault(); }
     if (m && m[ev.type]) {
       l = m[ev.type].slice();
-      for (i = 0; i < l.length; i++) l[i].call(n, ev);
+      for (i = 0; i < l.length && !ev._stopNow; i++) {
+        h = l[i];
+        if (h.__once) __EP.removeEventListener.call(n, ev.type, h.__once === true ? h : h.__once);
+        if (typeof h === 'function') h.call(n, ev); else if (h && typeof h.handleEvent === 'function') h.handleEvent(ev);
+      }
     }
   } catch (e) {
     console.error('Uncaught ' + e);
@@ -386,16 +390,31 @@ function __dispatch(target, type, x, y) {
   if (ev.type === 'click' && !ev.defaultPrevented && target !== window && target !== document) __clickDefault(target);
   return !ev.defaultPrevented;
 }
-__EP.addEventListener = function (t, f) {
-  var m = this.__ev || (this.__ev = {});
-  (m[t] || (m[t] = [])).push(f);
+__EP.addEventListener = function (t, f, o) {
+  if (f == null) return;
+  var m = this.__ev || (this.__ev = {}), l = m[t] || (m[t] = []);
+  if (l.indexOf(f) >= 0) return;                       // lo stesso ascoltatore una volta sola
+  if (o && typeof o === 'object') {
+    if (o.once) { var f0 = f, w = function (e) { return typeof f0 === 'function' ? f0.call(this, e) : f0.handleEvent(e); }; w.__once = f0; w.__orig = f0; f = w; }
+    if (o.signal && typeof o.signal.addEventListener === 'function') { var me = this, ff = f; o.signal.addEventListener('abort', function () { __EP.removeEventListener.call(me, t, ff); }); }
+  }
+  l.push(f);
 };
 __EP.removeEventListener = function (t, f) {
   var m = this.__ev, l, k;
   if (!m || !m[t]) return;
   k = m[t].indexOf(f);
+  if (k < 0) for (var j = 0; j < m[t].length; j++) if (m[t][j].__orig === f) { k = j; break; }
   if (k >= 0) m[t].splice(k, 1);
 };
+// le proprieta' on<evento> esistono (null) sugli elementi: le librerie le cercano con "onclick" in el
+['click', 'dblclick', 'input', 'change', 'submit', 'reset', 'keydown', 'keyup', 'keypress', 'focus', 'blur', 'focusin', 'focusout',
+ 'mousedown', 'mouseup', 'mousemove', 'mouseover', 'mouseout', 'mouseenter', 'mouseleave', 'contextmenu', 'wheel', 'scroll',
+ 'load', 'error', 'abort', 'resize', 'select', 'touchstart', 'touchend', 'touchmove', 'touchcancel', 'pointerdown', 'pointerup',
+ 'pointermove', 'pointerover', 'pointerout', 'pointerenter', 'pointerleave', 'pointercancel', 'drag', 'dragstart', 'dragend',
+ 'dragover', 'dragenter', 'dragleave', 'drop', 'animationstart', 'animationend', 'animationiteration', 'transitionend',
+ 'transitionstart', 'play', 'pause', 'ended', 'timeupdate', 'volumechange', 'loadeddata', 'loadedmetadata', 'canplay',
+ 'invalid', 'toggle', 'copy', 'cut', 'paste', 'beforeinput'].forEach(function (t) { __EP['on' + t] = null; });
 __EP.dispatchEvent = function (ev) { return __dispatch(this, ev); };
 __EP.click = function () {
   var h;
@@ -1814,4 +1833,50 @@ if (__traceOn()) window.addEventListener('load', function () {
   __EP.checkVisibility = function () { var r = this.getBoundingClientRect(); return r.width > 0 || r.height > 0; };
   __EP.setPointerCapture = __EP.releasePointerCapture = function () {};
   __EP.hasPointerCapture = function () { return false; };
+})();
+// le proprieta' calcolate dal motore (firstChild, textContent...) sul prototipo dei nodi si vedono come accessori:
+// Svelte prende Object.getOwnPropertyDescriptor(Node.prototype, 'firstChild').get e lo chiama con call
+(function () {
+  var G = ["nodeType", "nodeName", "tagName", "id", "className", "textContent", "innerText", "nodeValue", "data", "innerHTML",
+    "outerHTML", "parentNode", "parentElement", "firstChild", "lastChild", "nextSibling", "previousSibling", "firstElementChild",
+    "lastElementChild", "nextElementSibling", "previousElementSibling", "children", "childNodes", "style", "classList", "dataset",
+    "href", "src", "value", "type", "name", "title", "alt", "placeholder", "checked", "disabled", "offsetWidth", "offsetHeight",
+    "offsetLeft", "offsetTop", "clientWidth", "clientHeight", "ownerDocument"],
+    S = ["id", "className", "textContent", "innerText", "nodeValue", "data", "innerHTML", "style", "href", "src", "value", "type",
+    "name", "title", "alt", "placeholder", "checked", "disabled"], cache = {}, GOPD = Object.getOwnPropertyDescriptor;
+  function mk(k) {
+    var d = { get: function () { return this[k]; }, set: undefined, enumerable: true, configurable: true };
+    if (S.indexOf(k) >= 0) d.set = function (v) { this[k] = v; };
+    return d;
+  }
+  Object.getOwnPropertyDescriptor = function (o, k) {
+    var d = GOPD(o, k);
+    if (d === undefined && o === __EP && G.indexOf(k) >= 0) d = cache[k] || (cache[k] = mk(k));
+    return d;
+  };
+})();
+// DocumentFragment: un elemento "#document-fragment" (nodeType 11) che inserito porta dentro i suoi figli;
+// <template>.content; document.importNode/adoptNode
+(function () {
+  var AC = __EP.appendChild, IB = __EP.insertBefore;
+  function isF(n) { return n !== null && typeof n === 'object' && n.nodeType === 11; }
+  __EP.appendChild = function (n) {
+    if (isF(n)) { while (n.firstChild) AC.call(this, n.firstChild); return n; }
+    return AC.call(this, n);
+  };
+  __EP.insertBefore = function (n, r) {
+    if (r === undefined) r = null;
+    if (isF(n)) { while (n.firstChild) IB.call(this, n.firstChild, r); return n; }
+    return IB.call(this, n, r);
+  };
+  document.createDocumentFragment = function () { return document.createElement('#document-fragment'); };
+  document.importNode = function (n, deep) { return n.cloneNode(!!deep); };
+  document.adoptNode = function (n) { if (n.parentNode) n.parentNode.removeChild(n); return n; };
+  Object.defineProperty(__EP, 'content', { configurable: true, get: function () {
+    if (this.nodeType !== 1 || this.tagName !== 'TEMPLATE') return undefined;
+    var f = this.__content || (this.__content = document.createDocumentFragment());
+    while (this.firstChild) AC.call(f, this.firstChild);
+    return f;
+  } });
+  globalThis.DocumentFragment = function DocumentFragment() { return document.createDocumentFragment(); };
 })();

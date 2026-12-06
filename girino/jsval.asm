@@ -101,7 +101,8 @@ c_tostring: db "toString", 0
 c_message:  db "message", 0
 c_name:     db "name", 0
 c_valueof:  db "valueOf", 0
-c_toprim:   db "__toPrim", 0
+c_noprim:   db "Cannot convert object to primitive value", 0
+c_toprim:   db 2, "Symbol.toPrimitive", 3, "w", 0
 c_default:  db "default", 0
 c_func_text: db "function () { [native code] }", 0
 c_error:    db "Error", 0
@@ -114,7 +115,7 @@ global js_val_init, str_new, str_from_c, str_hash, intern_bytes, intern_str, int
 global obj_new, arr_new, arr_push, obj_find, obj_get, obj_put, get_member, set_member
 global get_index, set_index, to_string, to_number, to_bool, js_typeof, strict_eq, loose_eq
 global js_cmp, js_add, num_to_str, str_to_num, str_eq_js, make_str_val, arr_get, obj_to_string
-extern throw_range
+extern throw_range, px_call
 global native_new, key_from_value, num_is_int, str_cmp_js, obj_delete, arr_bad_len, arr_too_big
 
 ; ============================================================================
@@ -606,6 +607,8 @@ obj_get:                        ; rdi = oggetto, rsi = chiave -> rax = valore (c
 .l:
     test rdi, rdi
     jz .u
+    cmp dword [rdi + O_CLASS], C_PROXY
+    je .px
     mov ecx, [rdi + O_COUNT]
     mov rax, [rdi + O_PROPS]
     cmp ecx, HASH_MIN
@@ -634,6 +637,53 @@ obj_get:                        ; rdi = oggetto, rsi = chiave -> rax = valore (c
     ret
 .u:
     mov rax, V_UNDEF
+    ret
+.px:                            ; un Proxy nella catena dei prototipi: la sua trappola get
+    push rsi
+    push rdx
+    push r8
+    push r9
+    push r10
+    push r11
+    call px_get
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdx
+    pop rsi
+    ret
+
+; px_get: rdi = Proxy (puntatore), rsi = chiave -> rax = __pxGet(p, k)
+global px_get, px_set
+px_get:
+    mov rax, OBJ_TAG
+    or rax, rdi
+    mov rcx, STR_TAG
+    or rcx, rsi
+    push rcx
+    push rax
+    mov edi, PX_GET
+    mov rsi, rsp
+    mov edx, 2
+    call px_call
+    add rsp, 16
+    ret
+; px_set: rdi = Proxy (puntatore), rsi = chiave, rdx = valore -> __pxSet(p, k, v)
+px_set:
+    mov rax, OBJ_TAG
+    or rax, rdi
+    mov rcx, STR_TAG
+    or rcx, rsi
+    push rdx
+    push rdx
+    push rcx
+    push rax
+    mov edi, PX_SET
+    mov rsi, rsp
+    mov edx, 3
+    call px_call
+    add rsp, 32
     ret
 
 obj_put:                        ; rdi = oggetto, rsi = chiave, rdx = valore
@@ -800,12 +850,38 @@ get_member:
     movq rax, xmm0
     ret
 .sp:
+    push rdi                    ; il valore primitivo: this per un eventuale getter
     mov rdi, [proto_string]
-    jmp obj_get
+    call obj_get
+    pop rdi
+    cmp byte [accessors_used], 0
+    je .ret
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .ret
+    mov rcx, PTR_MASK
+    and rcx, rax
+    cmp dword [rcx + O_CLASS], C_ACCESSOR
+    jne .ret
+    mov rax, [rcx + O_X]        ; getter su String.prototype: this = la stringa
+    mov rcx, V_UNDEF
+    cmp rax, rcx
+    je .ret
+    mov rsi, rdi
+    mov rdi, rax
+    sub rsp, 8
+    mov rdx, rsp
+    xor ecx, ecx
+    call call_function
+    add rsp, 8
+    ret
 .obj:
     mov rcx, PTR_MASK
     and rdi, rcx
     mov eax, [rdi + O_CLASS]
+    cmp eax, C_PROXY
+    je px_get
     cmp eax, C_ARRAY
     je .len
     cmp eax, C_TYPED
@@ -824,6 +900,40 @@ get_member:
     jne .nl2
     jmp fn_prototype_get        ; il prototipo di una funzione nasce al primo uso
 .nl2:
+    cmp eax, C_FUNCTION         ; length di una funzione: propria, o i parametri prima del primo predefinito/resto
+    jne .nl3
+    cmp rsi, [k_length]
+    jne .nl3
+    push rdi
+    push rsi
+    call obj_find
+    pop rsi
+    pop rdi
+    test rax, rax
+    jz .flen
+    mov rax, [rax + 8]
+    ret
+.flen:
+    mov rcx, [rdi + O_X]
+    mov rcx, [rcx + JN_A]
+    xor eax, eax
+.fll:
+    test rcx, rcx
+    jz .fld
+    cmp dword [rcx + JN_TYPE], E_IDENT
+    jne .fld
+    cmp dword [rcx + JN_OP], 0
+    jne .fld
+    cmp qword [rcx + JN_B], 0
+    jne .fld
+    inc eax
+    mov rcx, [rcx + JN_NEXT]
+    jmp .fll
+.fld:
+    cvtsi2sd xmm0, eax
+    movq rax, xmm0
+    ret
+.nl3:
     cmp rsi, [k_name]           ; nome di una funzione: proprio, o quello della dichiarazione
     jne .nf
     cmp eax, C_FUNCTION
@@ -844,7 +954,10 @@ get_member:
     cmp dword [rdi + O_CLASS], C_FUNCTION
     jne .fr
     mov rcx, [rdi + O_X]
+    mov rdx, [rcx + JN_NAME]    ; senza nome proprio: quello dedotto (metodo, var f = function)
     mov rcx, [rcx + JN_C]
+    test rcx, rcx
+    cmovz rcx, rdx
     test rcx, rcx
     jz .fr
     mov rax, STR_TAG
@@ -925,6 +1038,8 @@ set_member:
     mov rcx, PTR_MASK
     and rdi, rcx
     mov eax, [rdi + O_CLASS]
+    cmp eax, C_PROXY
+    je px_set
     cmp eax, C_ARRAY
     jne .nl
     cmp rsi, [k_length]
@@ -981,6 +1096,9 @@ set_member:
     test eax, eax
     jnz .ret
 .plain:
+    test dword [rdi + O_FLAGS], OF_FROZEN | OF_NOEXT
+    jnz .frz
+.plain0:
     cmp rdi, [global_obj]       ; window.x = v con una variabile globale x:
     jne .plain2                 ; si aggiorna la variabile
     push rdi
@@ -1054,6 +1172,42 @@ set_member:
     mov rdi, rsi
     jmp throw_type_set
 .ret:
+    ret
+
+; oggetto congelato o non estensibile (rdi = oggetto, rsi = chiave, rdx = valore): la scrittura si ignora,
+; salvo un setter (anche ereditato) o, se solo non estensibile, una proprieta' propria gia' esistente
+set_member.frz:
+    push rdi
+    push rsi
+    push rdx
+    call obj_find
+    mov rdi, [rsp + 16]
+    test rax, rax
+    jz .new
+    test dword [rdi + O_FLAGS], OF_FROZEN
+    jz .go                      ; c'e' gia' e non e' congelato: si scrive
+    mov rcx, [rax + 8]          ; congelato: solo un accessorio (il setter) lavora
+    jmp .acc
+.new:
+    mov rsi, [rsp + 8]
+    call obj_get
+    mov rcx, rax
+.acc:
+    mov rax, rcx
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .drop
+    mov rax, PTR_MASK
+    and rcx, rax
+    cmp dword [rcx + O_CLASS], C_ACCESSOR
+    jne .drop
+.go:
+    pop rdx
+    pop rsi
+    pop rdi
+    jmp set_member.plain0
+.drop:
+    add rsp, 24
     ret
 
 ; def_accessor: rdi = oggetto (puntatore), rsi = chiave, rdx = funzione (valore), ecx = 1 getter / 2 setter
@@ -1340,6 +1494,13 @@ set_index:
     call num_is_int
     test eax, eax
     jz .gen
+    test dword [rbx + O_FLAGS], OF_FROZEN | OF_NOEXT
+    jz .nofz
+    test dword [rbx + O_FLAGS], OF_FROZEN
+    jnz .out                    ; congelato: nulla
+    cmp edx, [rbx + O_LENGTH]
+    jae .out                    ; non estensibile: niente indici nuovi
+.nofz:
     cmp edx, ARR_LIMIT          ; Girino tiene gli array densi: oltre il limite si rifiuta
     jae arr_too_big
 .fill:
@@ -1439,6 +1600,25 @@ to_string:
     and rax, rcx
     ret
 .obj:
+    push rdi
+    mov rcx, PTR_MASK
+    and rdi, rcx
+    mov rsi, [k_toprim]         ; [Symbol.toPrimitive]("string") se c'e'
+    call obj_get
+    pop rdi
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .objs
+    mov esi, 2
+    call to_prim
+    mov rdi, rax
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne to_string
+    lea rdi, [c_noprim]
+    call throw_type
+.objs:
     mov rcx, PTR_MASK
     and rdi, rcx
     jmp obj_to_string
@@ -1765,6 +1945,11 @@ js_typeof:                      ; rdi = valore -> rax = stringa
     mov rcx, PTR_MASK
     and rdi, rcx
     mov eax, [rdi + O_CLASS]
+    cmp eax, C_PROXY            ; Proxy: "function" se il bersaglio si puo' chiamare
+    jne .npx
+    mov rdi, [rdi + O_X]
+    jmp js_typeof
+.npx:
     cmp eax, C_FUNCTION
     je .fn
     cmp eax, C_NATIVE

@@ -1,16 +1,17 @@
 // ---- Symbol (un simbolo e' una stringa unica che comincia col byte 2) -------------------------
 var __symn = 0;
-function Symbol(d) { return "\x02" + (d === undefined ? "" : String(d)) + "\x03" + (++__symn); }
+function Symbol(d) { return "\x02" + (d === undefined ? "" : String(d)) + (d === undefined ? "\x04" : "\x03") + (++__symn); }
 Symbol.iterator = "\x02Symbol.iterator\x03w";
 Symbol.asyncIterator = "\x02Symbol.asyncIterator\x03w";
 Symbol.hasInstance = "\x02Symbol.hasInstance\x03w";
 Symbol.toPrimitive = "\x02Symbol.toPrimitive\x03w";
 Symbol.toStringTag = "\x02Symbol.toStringTag\x03w";
 Symbol.species = "\x02Symbol.species\x03w";
+Symbol.match = "\x02Symbol.match\x03w"; Symbol.matchAll = "\x02Symbol.matchAll\x03w"; Symbol.replace = "\x02Symbol.replace\x03w"; Symbol.search = "\x02Symbol.search\x03w"; Symbol.split = "\x02Symbol.split\x03w"; Symbol.isConcatSpreadable = "\x02Symbol.isConcatSpreadable\x03w";
 var __symreg = {};
 Symbol.for = function (k) { return __symreg[k] || (__symreg[k] = Symbol(k)); };
 Symbol.keyFor = function (s) { var k = __keys(__symreg), i; for (i = 0; i < k.length; i++) if (__symreg[k[i]] === s) return k[i]; return undefined; };
-function __symDesc(s) { var i = s.lastIndexOf("\x03"); return s.slice(1, i); }
+function __symDesc(s) { var i = __indexOf(s, "\x03", 0); if (i < 0) i = __indexOf(s, "\x04", 0); return i < 0 ? "" : __slice(s, 1, i); }
 
 // Girino - prelude.js: la libreria standard in JavaScript, sopra le poche funzioni native.
 // Strutture dati a byte (UTF-8): length di una stringa conta i byte.
@@ -86,11 +87,14 @@ Object.prototype.valueOf = function () { return this; };
 Function.prototype.bind = function (t) {
   var f = this, a = [], i;
   for (i = 1; i < arguments.length; i++) a.push(arguments[i]);
-  return function () {
+  var g = function () {
     var b = a.slice(), j;
     for (j = 0; j < arguments.length; j++) b.push(arguments[j]);
     return f.apply(t, b);
   };
+  Object.defineProperty(g, "name", { value: "bound " + (typeof f.name === "string" ? f.name : ""), configurable: true });
+  Object.defineProperty(g, "length", { value: Math.max(0, (f.length | 0) - a.length), configurable: true });
+  return g;
 };
 
 // ---- Array -------------------------------------------------------------------------------
@@ -113,7 +117,7 @@ function __pushGeneric() {        // chiamate dai nativi push/pop quando this no
   var n = __len(this), i;
   for (i = 0; i < arguments.length; i++) this[n + i] = arguments[i];
   this.length = n + arguments.length;
-  return this.length;
+  return n + arguments.length;
 }
 function __popGeneric() {
   var n = __len(this), v;
@@ -828,7 +832,7 @@ function __civil(t) {
     return __DAY[get.Day(this._t)] + ", " + __p2(c[2]) + " " + __MON[c[1] - 1] + " " + y4(this._t) + " " + hms(this._t) + " GMT";
   };
 })(Date.prototype);
-Object.defineProperty(Date.prototype, "__toPrim", { value: function (h) { return h === "number" ? this._t : this.toString(); } });
+Object.defineProperty(Date.prototype, Symbol.toPrimitive, { configurable: true, value: function (h) { if (h !== "number" && h !== "string" && h !== "default") throw new TypeError("Invalid hint: " + h); return h === "number" ? this._t : this.toString(); } });
 function __p2(n) { return n < 10 ? '0' + n : String(n); }
 
 // ---- JSON -----------------------------------------------------------------------------------------------------
@@ -1262,9 +1266,93 @@ function __asyncRun(g) {
   });
 }
 
+// async function*: il generatore produce { "\x01agy": v } per yield e il valore nudo per await
+var __AGP = Object.create(Object.prototype);
+__AGP[Symbol.asyncIterator] = function () { return this; };
+__AGP.next = function (a) { return this.__r("next", a); };
+__AGP.throw = function (a) { return this.__r("throw", a); };
+__AGP.return = function (a) { return this.__r("return", a); };
+__AGP[Symbol.toStringTag] = "AsyncGenerator";
+function __asyncGenRun(g) {
+  var q = [], busy = false, done = false, it = Object.create(__AGP);
+  function isY(v) { return v !== null && typeof v === "object" && __hasOwn(v, "\x01agy"); }
+  function finish(req, ok, v) { busy = false; q.shift(); if (ok) req.res(v); else req.rej(v); pump(); }
+  function pump() {
+    if (busy || !q.length) return;
+    var req = q[0];
+    if (done) {
+      if (req.m === "throw") finish(req, false, req.a);
+      else if (req.m === "return") { busy = true; Promise.resolve(req.a).then(function (v) { finish(req, true, { value: v, done: true }); }, function (e) { finish(req, false, e); }); }
+      else finish(req, true, { value: undefined, done: true });
+      return;
+    }
+    busy = true;
+    (function step(m, a) {
+      var r;
+      try { r = g[m](a); } catch (e) { done = true; finish(req, false, e); return; }
+      if (r.done) { done = true; Promise.resolve(r.value).then(function (v) { finish(req, true, { value: v, done: true }); }, function (e) { finish(req, false, e); }); return; }
+      var v = r.value;
+      if (isY(v)) Promise.resolve(v["\x01agy"]).then(function (x) { finish(req, true, { value: x, done: false }); }, function (e) { step("throw", e); });
+      else Promise.resolve(v).then(function (x) { step("next", x); }, function (e) { step("throw", e); });
+    })(req.m, req.a);
+  }
+  Object.defineProperty(it, "__r", { value: function (m, a) { return new Promise(function (res, rej) { q.push({ m: m, a: a, res: res, rej: rej }); pump(); }); } });
+  return it;
+}
+
 // ---- RegExp: motore a backtracking (continuazioni), compilato in funzioni --------------------------
+var __rxLastS = null, __rxLastA = [];
+// \p{...}: proprieta' Unicode per intervalli (approssimate: le scritture e le categorie principali)
+var __UP = (function () {
+  function R(a) { return function (c) { for (var i = 0; i < a.length; i += 2) { if (c < a[i]) return false; if (c <= a[i + 1]) return true; } return false; }; }
+  var Lu = function (c) { return (c >= 65 && c <= 90) || (c >= 0xC0 && c <= 0xDE && c !== 0xD7) || (c >= 0x100 && c <= 0x17F && c % 2 === 0 && c !== 0x138) || (c >= 0x391 && c <= 0x3A9) || (c >= 0x400 && c <= 0x42F) || (c >= 0x460 && c <= 0x4FF && c % 2 === 0) || (c >= 0x1E00 && c <= 0x1EFF && c % 2 === 0) || (c >= 0x1F08 && c <= 0x1F0F) || (c >= 0x1F18 && c <= 0x1F1D) || (c >= 0x1F28 && c <= 0x1F2F) || (c >= 0x1F38 && c <= 0x1F3F) || (c >= 0x1F48 && c <= 0x1F4D) || (c >= 0x1F68 && c <= 0x1F6F) || (c >= 0xFF21 && c <= 0xFF3A); };
+  var Ll = function (c) { return (c >= 97 && c <= 122) || c === 0xB5 || (c >= 0xDF && c <= 0xFF && c !== 0xF7) || (c >= 0x100 && c <= 0x17F && (c % 2 === 1 || c === 0x138)) || (c >= 0x3AC && c <= 0x3CE) || (c >= 0x430 && c <= 0x45F) || (c >= 0x460 && c <= 0x4FF && c % 2 === 1) || (c >= 0x1E00 && c <= 0x1EFF && c % 2 === 1) || (c >= 0x1F00 && c <= 0x1F07) || (c >= 0x1F10 && c <= 0x1F15) || (c >= 0x1F20 && c <= 0x1F27) || (c >= 0x1F30 && c <= 0x1F37) || (c >= 0x1F40 && c <= 0x1F45) || (c >= 0x1F50 && c <= 0x1F57) || (c >= 0x1F60 && c <= 0x1F67) || (c >= 0x1F70 && c <= 0x1F7D) || (c >= 0x1FB0 && c <= 0x1FB7) || (c >= 0x1FC2 && c <= 0x1FC7) || (c >= 0x1FD0 && c <= 0x1FD7) || (c >= 0x1FE0 && c <= 0x1FE7) || (c >= 0x1FF2 && c <= 0x1FF7) || (c >= 0xFF41 && c <= 0xFF5A); };
+  var L = R([65, 90, 97, 122, 0xAA, 0xAA, 0xB5, 0xB5, 0xBA, 0xBA, 0xC0, 0xD6, 0xD8, 0xF6, 0xF8, 0x2C1, 0x2C6, 0x2D1, 0x370, 0x374, 0x376, 0x37D, 0x386, 0x386, 0x388, 0x3FF,
+    0x400, 0x481, 0x48A, 0x52F, 0x531, 0x587, 0x5D0, 0x5EA, 0x620, 0x64A, 0x671, 0x6D3, 0x904, 0x939, 0x93D, 0x93D, 0x950, 0x950, 0x958, 0x961, 0x980, 0xDFF, 0xE01, 0xE30,
+    0x10A0, 0x10FF, 0x1100, 0x11FF, 0x1E00, 0x1FFF, 0x2C00, 0x2DFF, 0x3041, 0x3096, 0x30A1, 0x30FA, 0x3105, 0x312F, 0x3400, 0x4DBF, 0x4E00, 0x9FFF, 0xA000, 0xA48C,
+    0xAC00, 0xD7A3, 0xF900, 0xFAFF, 0xFF21, 0xFF3A, 0xFF41, 0xFF5A, 0xFF66, 0xFFDC, 0x20000, 0x3134F]);
+  var Nd = R([48, 57, 0x660, 0x669, 0x6F0, 0x6F9, 0x966, 0x96F, 0x9E6, 0x9EF, 0xE50, 0xE59, 0xFF10, 0xFF19, 0x1D7CE, 0x1D7FF]);
+  var N = function (c) { return Nd(c) || c === 0xB2 || c === 0xB3 || c === 0xB9 || (c >= 0xBC && c <= 0xBE) || (c >= 0x2150 && c <= 0x2189) || (c >= 0x2460 && c <= 0x249B) || (c >= 0x3021 && c <= 0x3029); };
+  var P = R([33, 35, 37, 42, 44, 47, 58, 59, 63, 64, 91, 93, 95, 95, 123, 123, 125, 125, 0xA1, 0xA1, 0xA7, 0xA7, 0xAB, 0xAB, 0xB6, 0xB7, 0xBB, 0xBB, 0xBF, 0xBF,
+    0x37E, 0x37E, 0x387, 0x387, 0x55A, 0x55F, 0x589, 0x58A, 0x5BE, 0x5BE, 0x60C, 0x60D, 0x61B, 0x61F, 0x964, 0x965, 0x2010, 0x2027, 0x2030, 0x2043, 0x2045, 0x2051, 0x2053, 0x205E,
+    0x2308, 0x230B, 0x2329, 0x232A, 0x3001, 0x3003, 0x3008, 0x3011, 0x3014, 0x301F, 0xFF01, 0xFF03, 0xFF05, 0xFF0A, 0xFF0C, 0xFF0F, 0xFF1A, 0xFF1B, 0xFF1F, 0xFF20]);
+  var S = R([36, 36, 43, 43, 60, 62, 94, 94, 96, 96, 124, 124, 126, 126, 0xA2, 0xA6, 0xA8, 0xA9, 0xAC, 0xAC, 0xAE, 0xB1, 0xB4, 0xB4, 0xB8, 0xB8, 0xD7, 0xD7, 0xF7, 0xF7,
+    0x2C2, 0x2C5, 0x20A0, 0x20C0, 0x2100, 0x2101, 0x2103, 0x2106, 0x2108, 0x2109, 0x2114, 0x2114, 0x2116, 0x2118, 0x2190, 0x2307, 0x230C, 0x2328, 0x232B, 0x2426,
+    0x2500, 0x2767, 0x2794, 0x27C4, 0x27C7, 0x27E5, 0x27F0, 0x2982, 0x2B00, 0x2BFF, 0x3004, 0x3004, 0x3012, 0x3013, 0x3020, 0x3020, 0x1F000, 0x1FAFF]);
+  var Z = function (c) { return c === 32 || c === 0xA0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200A) || c === 0x2028 || c === 0x2029 || c === 0x202F || c === 0x205F || c === 0x3000; };
+  var WS = function (c) { return Z(c) || (c >= 9 && c <= 13) || c === 0x85; };
+  var EP = R([0xA9, 0xA9, 0xAE, 0xAE, 0x203C, 0x203C, 0x2049, 0x2049, 0x2122, 0x2122, 0x2139, 0x2139, 0x2194, 0x21AA, 0x231A, 0x23FF, 0x24C2, 0x24C2, 0x25AA, 0x25FE,
+    0x2600, 0x27BF, 0x2934, 0x2935, 0x2B05, 0x2B55, 0x3030, 0x3030, 0x303D, 0x303D, 0x3297, 0x3297, 0x3299, 0x3299, 0x1F000, 0x1FAFF]);
+  var sc = {
+    Latin: R([65, 90, 97, 122, 0xAA, 0xAA, 0xBA, 0xBA, 0xC0, 0xD6, 0xD8, 0xF6, 0xF8, 0x24F, 0x1E00, 0x1EFF, 0x2C60, 0x2C7F, 0xA720, 0xA7FF, 0xFF21, 0xFF3A, 0xFF41, 0xFF5A]),
+    Greek: R([0x370, 0x373, 0x375, 0x377, 0x37A, 0x37D, 0x37F, 0x37F, 0x384, 0x384, 0x386, 0x386, 0x388, 0x3E1, 0x3F0, 0x3FF, 0x1F00, 0x1FFE]),
+    Cyrillic: R([0x400, 0x52F, 0x1C80, 0x1C88, 0x2DE0, 0x2DFF, 0xA640, 0xA69F]),
+    Armenian: R([0x531, 0x58A]), Hebrew: R([0x591, 0x5F4, 0xFB1D, 0xFB4F]), Arabic: R([0x600, 0x604, 0x606, 0x6FF, 0x750, 0x77F, 0x8A0, 0x8FF, 0xFB50, 0xFDFF, 0xFE70, 0xFEFC]),
+    Devanagari: R([0x900, 0x97F]), Thai: R([0xE01, 0xE5B]), Georgian: R([0x10A0, 0x10FF]), Hangul: R([0x1100, 0x11FF, 0x3131, 0x318E, 0xAC00, 0xD7A3]),
+    Hiragana: R([0x3041, 0x309F]), Katakana: R([0x30A0, 0x30FF, 0x31F0, 0x31FF, 0xFF66, 0xFF9D]),
+    Han: R([0x2E80, 0x2FDF, 0x3005, 0x3005, 0x3007, 0x3007, 0x3021, 0x3029, 0x3038, 0x303B, 0x3400, 0x4DBF, 0x4E00, 0x9FFF, 0xF900, 0xFAFF, 0x20000, 0x3134F])
+  };
+  var t = { L: L, Letter: L, Lu: Lu, Uppercase_Letter: Lu, Ll: Ll, Lowercase_Letter: Ll, Lt: function () { return false; }, Lm: R([0x2B0, 0x2C1, 0x2C6, 0x2D1, 0x3005, 0x3005]),
+    Lo: function (c) { return L(c) && !Lu(c) && !Ll(c); }, N: N, Number: N, Nd: Nd, Decimal_Number: Nd, digit: Nd, Nl: R([0x2160, 0x2188, 0x3007, 0x3007, 0x3021, 0x3029]), No: function (c) { return N(c) && !Nd(c); },
+    P: P, Punctuation: P, Pc: R([95, 95, 0x203F, 0x2040]), Pd: R([45, 45, 0x2010, 0x2015]), Ps: R([40, 40, 91, 91, 123, 123]), Pe: R([41, 41, 93, 93, 125, 125]),
+    S: S, Symbol: S, Sm: R([43, 43, 60, 62, 124, 124, 126, 126, 0xAC, 0xAC, 0xB1, 0xB1, 0xD7, 0xD7, 0xF7, 0xF7, 0x2190, 0x21FF, 0x2200, 0x22FF]),
+    Sc: R([36, 36, 0xA2, 0xA5, 0x20A0, 0x20C0]), Sk: R([94, 94, 96, 96, 0xA8, 0xA8, 0xAF, 0xAF, 0xB4, 0xB4, 0xB8, 0xB8]), So: function (c) { return S(c) && !t.Sm(c) && !t.Sc(c) && !t.Sk(c); },
+    Z: Z, Separator: Z, Zs: function (c) { return Z(c) && c !== 0x2028 && c !== 0x2029; }, Zl: function (c) { return c === 0x2028; }, Zp: function (c) { return c === 0x2029; },
+    C: function (c) { return c < 32 || (c >= 0x7F && c < 0xA0) || (c >= 0xD800 && c <= 0xDFFF); }, Cc: function (c) { return c < 32 || (c >= 0x7F && c < 0xA0); },
+    M: R([0x300, 0x36F, 0x483, 0x489, 0x591, 0x5BD, 0x610, 0x61A, 0x64B, 0x65F, 0x900, 0x903, 0x93A, 0x94F, 0x1AB0, 0x1AFF, 0x1DC0, 0x1DFF, 0x20D0, 0x20FF, 0xFE00, 0xFE0F, 0xFE20, 0xFE2F]),
+    Alphabetic: L, Alpha: L, Uppercase: Lu, Lowercase: Ll, White_Space: WS, space: WS, ASCII: function (c) { return c < 128; }, Any: function () { return true; },
+    Emoji: function (c) { return EP(c) || (c >= 48 && c <= 57) || c === 35 || c === 42; }, Extended_Pictographic: EP,
+    Emoji_Presentation: R([0x231A, 0x231B, 0x23E9, 0x23EC, 0x23F0, 0x23F0, 0x23F3, 0x23F3, 0x25FD, 0x25FE, 0x2614, 0x2615, 0x2648, 0x2653, 0x267F, 0x267F, 0x2693, 0x2693, 0x26A1, 0x26A1, 0x26AA, 0x26AB, 0x26BD, 0x26BE, 0x26C4, 0x26C5, 0x26CE, 0x26CE, 0x26D4, 0x26D4, 0x26EA, 0x26EA, 0x26F2, 0x26F5, 0x26FA, 0x26FA, 0x26FD, 0x26FD, 0x2705, 0x2705, 0x270A, 0x270B, 0x2728, 0x2728, 0x274C, 0x274C, 0x2753, 0x2755, 0x2757, 0x2757, 0x2795, 0x2797, 0x27B0, 0x27B0, 0x27BF, 0x27BF, 0x2B1B, 0x2B1C, 0x2B50, 0x2B50, 0x2B55, 0x2B55, 0x1F004, 0x1F004, 0x1F300, 0x1FAFF]),
+    Emoji_Modifier: R([0x1F3FB, 0x1F3FF]), Regional_Indicator: R([0x1F1E6, 0x1F1FF]) };
+  return function (name) {
+    var i = name.indexOf("="), k = i < 0 ? name : name.slice(0, i), v = i < 0 ? null : name.slice(i + 1);
+    if (v !== null) { if (k === "Script" || k === "sc" || k === "Script_Extensions" || k === "scx") return sc[v] || null; if (k === "General_Category" || k === "gc") return t[v] || null; return null; }
+    return t[k] || sc[k] || null;
+  };
+})();
 function __rxCompile(src, flags) {
-  var S = "", N = 0, C = [], pos = 0, plen = src.length, ng = 0, names = [];
+  var S = "", A = [], N = 0, C = [], pos = 0, plen = src.length, ng = 0, names = [];
+  var uni = flags.indexOf("u") >= 0 || flags.indexOf("v") >= 0, vmode = flags.indexOf("v") >= 0, depth = 0, seenFirst = false, topFirst = null;
   var ic = flags.indexOf("i") >= 0, ml = flags.indexOf("m") >= 0, da = flags.indexOf("s") >= 0;
   var total = 0, q;
   for (q = 0; q < plen; q++) {              // quanti gruppi di cattura ci sono (serve per \1)
@@ -1292,13 +1380,28 @@ function __rxCompile(src, flags) {
 
   // atomo a un carattere: { s: function (i) -> indice dopo, oppure -1 }
   function one(pred) {
-    return { s: function (i) { if (i >= N) return -1; var c = S.charCodeAt(i); return pred(c) ? i + clen(c) : -1; } };
+    if (uni) return { s: function (i) {
+      if (i >= N) return -1; var c = A[i];
+      if (c >= 0xD800 && c <= 0xDBFF && i + 1 < N) { var d = A[i + 1]; if (d >= 0xDC00 && d <= 0xDFFF) return pred(((c - 0xD800) << 10) + (d - 0xDC00) + 0x10000) ? i + 2 : -1; }
+      return pred(c) ? i + 1 : -1; }, u: true };
+    return { s: function (i) { if (i >= N) return -1; return pred(A[i]) ? i + 1 : -1; } };
+  }
+  function srcCp() {              // un carattere del modello (con u: anche una coppia di surrogati)
+    var c = src.charCodeAt(pos++);
+    if (uni && c >= 0xD800 && c <= 0xDBFF) { var d = src.charCodeAt(pos); if (d >= 0xDC00 && d <= 0xDFFF) { pos++; return ((c - 0xD800) << 10) + (d - 0xDC00) + 0x10000; } }
+    return c;
   }
   function lit(c) {
     var f = ic ? fold(c) : c;
     return one(ic ? function (x) { return fold(x) === f; } : function (x) { return x === c; });
   }
-  function classEsc(c) {          // \d \D \w \W \s \S -> predicato, oppure null
+  function classEsc(c) {          // \d \D \w \W \s \S (\p{..} \P{..} con u/v) -> predicato, oppure null
+    if (uni && (c === 112 || c === 80) && src.charCodeAt(pos + 1) === 123) {
+      var e = src.indexOf("}", pos), pr = __UP(src.slice(pos + 2, e));
+      if (!pr) fail("Invalid property name");
+      pos = e;                    // il chiamante fa pos++
+      return c === 80 ? function (x) { return !pr(x); } : pr;
+    }
     switch (c) {
       case 100: return isDigit;
       case 68: return function (x) { return !isDigit(x); };
@@ -1328,27 +1431,36 @@ function __rxCompile(src, flags) {
     return c;
   }
   function parseSet() {           // dopo '['
-    var neg = eat(94), ranges = [], subs = [];
+    var neg = eat(94), ranges = [], subs = [], ops = [];
     while (true) {
       if (!more()) fail("Unterminated character class");
       var c = src.charCodeAt(pos);
       if (c === 93) { pos++; break; }
+      if (vmode && (c === 45 || c === 38) && src.charCodeAt(pos + 1) === c) {   // v: A--B, A&&B
+        pos += 2;
+        var rhs;
+        if (eat(91)) rhs = parseSet().pr;
+        else if (eat(92)) { var e3 = src.charCodeAt(pos), c3 = classEsc(e3); if (c3) { pos++; rhs = c3; } else { var l3 = escChar(); rhs = function (x) { return x === l3; }; } }
+        else { var l4 = srcCp(); rhs = function (x) { return x === l4; }; }
+        ops.push(c, rhs); continue;
+      }
+      if (vmode && c === 91) { pos++; subs.push(parseSet().pr); continue; }   // v: classi annidate
       var lo;
-      pos += clen(c);
+      if (c !== 92) { lo = srcCp(); c = -1; } else pos++;
       if (c === 92) {
         var e = src.charCodeAt(pos), ce = classEsc(e);
         if (ce) { pos++; subs.push(ce); continue; }
         if (e === 98) { pos++; lo = 8; } else lo = escChar();
-      } else lo = c;
-      if (src.charCodeAt(pos) === 45 && pos + 1 < plen && src.charCodeAt(pos + 1) !== 93) {
+      }
+      if (src.charCodeAt(pos) === 45 && pos + 1 < plen && src.charCodeAt(pos + 1) !== 93 && !(vmode && src.charCodeAt(pos + 1) === 45)) {
         var save = pos; pos++;
         var h = src.charCodeAt(pos), hi;
-        pos += clen(h);
+        if (h === 92) pos++;
         if (h === 92) {
           var e2 = src.charCodeAt(pos);
           if (classEsc(e2)) { pos = save; ranges.push(lo, lo); continue; }
           hi = escChar();
-        } else hi = h;
+        } else hi = srcCp();
         if (hi < lo) fail("Range out of order in character class");
         ranges.push(lo, hi);
       } else ranges.push(lo, lo);
@@ -1360,8 +1472,10 @@ function __rxCompile(src, flags) {
       for (j = 0; j < ns; j++) if (subs[j](c)) return true;
       return false;
     }
-    var test = ic ? function (c) { return inSet(c) || inSet(fold(c)) || (c >= 97 && c <= 122 && inSet(c - 32)) || (c >= 224 && c <= 254 && inSet(c - 32)); } : inSet;
-    return one(neg ? function (c) { return !test(c); } : test);
+    var test0 = ic ? function (c) { return inSet(c) || inSet(fold(c)) || (c >= 97 && c <= 122 && inSet(c - 32)) || (c >= 224 && c <= 254 && inSet(c - 32)); } : inSet, test = test0;
+    if (ops.length) test = function (c) { var r = test0(c), j; for (j = 0; j < ops.length; j += 2) r = ops[j] === 45 ? r && !ops[j + 1](c) : r && ops[j + 1](c); return r; };
+    var pr = neg ? function (c) { return !test(c); } : test, at = one(pr);
+    at.pr = pr; return at;
   }
   function anyAtom() { return one(da ? function () { return true; } : function (c) { return !isLT(c); }); }
 
@@ -1383,6 +1497,12 @@ function __rxCompile(src, flags) {
   function quant(a, min, max, greedy, g0) {
     if (a.s) {                    // un solo carattere: ciclo senza ricorsione
       var st = a.s;
+      if (greedy && !a.u) return function (i, k) {
+        var j = i, n = 0;
+        while (n < max && st(j) >= 0) { j++; n++; }
+        while (n >= min) { if (k(i + n)) return true; n--; if (++steps > 1000000) tooSlow(); }
+        return false;
+      };
       if (greedy) return function (i, k) {
         var ps = [i], j = i, n = 0, nx;
         while (n < max && (nx = st(j)) >= 0) { j = nx; n++; ps.push(j); }
@@ -1426,7 +1546,7 @@ function __rxCompile(src, flags) {
   }
   function parseDisj() {
     var alts = [parseSeq()];
-    while (eat(124)) alts.push(parseSeq());
+    while (eat(124)) { if (depth === 0) topFirst = null, seenFirst = true; alts.push(parseSeq()); }
     return alt(alts);
   }
   function parseSeq() {
@@ -1449,10 +1569,19 @@ function __rxCompile(src, flags) {
   }
   function parseTerm() {
     var c = peek(), atom, g0 = ng;
-    if (c === 94) { pos++; return function (i, k) { return (i === 0 || (ml && isLT(S.charCodeAt(i - 1)))) && k(i); }; }
-    if (c === 36) { pos++; return function (i, k) { return (i === N || (ml && isLT(S.charCodeAt(i)))) && k(i); }; }
+    if (c === 94) { pos++; return function (i, k) { return (i === 0 || (ml && isLT(A[i - 1]))) && k(i); }; }
+    if (c === 36) { pos++; return function (i, k) { return (i === N || (ml && isLT(A[i]))) && k(i); }; }
     if (c === 40) {
-      pos++;
+      pos++; depth++;
+      var r40 = parseGroup(g0); depth--;
+      return r40 === true ? finishQuant(atomG, g0) : r40;
+    }
+    return parseTerm2(c, g0);
+  }
+  var atomG;
+  function parseGroup(g0) {
+    var atom;
+    {
       if (eat(63)) {
         var t = src.charCodeAt(pos);
         if (t === 58) { pos++; atom = { m: parseDisj() }; if (!eat(41)) fail("Unterminated group"); }
@@ -1467,8 +1596,7 @@ function __rxCompile(src, flags) {
             if (k(i)) return true;
             C = saved; return false;
           } };
-          if (peek() === 42 || peek() === 43 || peek() === 63) { /* quantificatore su lookahead: ignorato */ }
-          return finishQuant(atom, g0);
+          depth--; var rq = finishQuant(atom, g0, true); depth++; return rq;
         } else if (t === 60 && (src.charCodeAt(pos + 1) === 61 || src.charCodeAt(pos + 1) === 33)) {
           var nb = src.charCodeAt(pos + 1) === 33; pos += 2;
           var inb = parseDisj();
@@ -1493,15 +1621,18 @@ function __rxCompile(src, flags) {
         atom = { m: group(gi2, parseDisj()) };
         if (!eat(41)) fail("Unterminated group");
       }
-      return finishQuant(atom, g0);
+      atomG = atom; return true;
     }
+  }
+  function parseTerm2(c, g0) {
+    var atom;
     if (c === 46) { pos++; return finishQuant(anyAtom(), g0); }
     if (c === 91) { pos++; return finishQuant(parseSet(), g0); }
     if (c === 92) {
       pos++;
       var e1 = src.charCodeAt(pos);
-      if (e1 === 98) { pos++; return function (i, k) { var a = i > 0 && isWord(S.charCodeAt(i - 1)), b = i < N && isWord(S.charCodeAt(i)); return a !== b && k(i); }; }
-      if (e1 === 66) { pos++; return function (i, k) { var a = i > 0 && isWord(S.charCodeAt(i - 1)), b = i < N && isWord(S.charCodeAt(i)); return a === b && k(i); }; }
+      if (e1 === 98) { pos++; return function (i, k) { var a = i > 0 && isWord(A[i - 1]), b = i < N && isWord(A[i]); return a !== b && k(i); }; }
+      if (e1 === 66) { pos++; return function (i, k) { var a = i > 0 && isWord(A[i - 1]), b = i < N && isWord(A[i]); return a === b && k(i); }; }
       var ce = classEsc(e1);
       if (ce) { pos++; return finishQuant(one(ce), g0); }
       if (e1 >= 49 && e1 <= 57) {
@@ -1523,11 +1654,17 @@ function __rxCompile(src, flags) {
     }
     if (c === 42 || c === 43 || c === 63) fail("Nothing to repeat");
     if (c === 123) { var save = pos, qq = parseCount(); if (qq) fail("Nothing to repeat"); pos = save; }
-    pos += clen(c);
-    return finishQuant(lit(c), g0);
+    return finishQuant(lit(srcCp()), g0);
   }
-  function finishQuant(atom, g0) {
+  function finishQuant(atom, g0, zw) {
+    var r = finishQuant0(atom, g0);
+    if (depth === 0 && !seenFirst && !zw) { seenFirst = true; if (atom.s && fqMin >= 1) topFirst = atom.s; }
+    return r;
+  }
+  var fqMin = 1;
+  function finishQuant0(atom, g0) {
     var c = more() ? peek() : -1, min, max;
+    fqMin = 1;
     if (c === 42) { min = 0; max = Infinity; pos++; }
     else if (c === 43) { min = 1; max = Infinity; pos++; }
     else if (c === 63) { min = 0; max = 1; pos++; }
@@ -1536,6 +1673,7 @@ function __rxCompile(src, flags) {
       if (!qq) return asM(atom);
       min = qq[0]; max = qq[1];
     } else return asM(atom);
+    fqMin = min;
     var greedy = !eat(63);
     return quant(atom, min, max, greedy, g0);
   }
@@ -1575,14 +1713,18 @@ function __rxCompile(src, flags) {
   return {
     groups: ng, names: names,
     exec: function (s, start, sticky) {
-      S = s; N = s.length; steps = 0;
+      if (s !== __rxLastS) { __rxLastS = s; __rxLastA = __codes(s); }
+      S = s; A = __rxLastA; N = A.length; steps = 0;
       var st = start;
       while (st <= N) {
-        if (first !== "") { st = S.indexOf(first, st); if (st < 0) return null; }
-        C = [];
-        if (root(st, fin)) return { index: st, end: endpos, caps: C };
+        if (!sticky) {
+          if (first !== "") { st = S.indexOf(first, st); if (st < 0) return null; }
+          else if (topFirst) { while (st < N && topFirst(st) < 0) st++; if (st >= N) return null; }
+        }
+        if (C.length) C = [];
+        if (root(st, fin)) { var cs = C; C = []; return { index: st, end: endpos, caps: cs }; }
         if (sticky) return null;
-        st += st < N ? clen(S.charCodeAt(st)) : 1;
+        st += (uni && st + 1 < N && A[st] >= 0xD800 && A[st] <= 0xDBFF && A[st + 1] >= 0xDC00 && A[st + 1] <= 0xDFFF) ? 2 : 1;
       }
       return null;
     }
@@ -1618,6 +1760,12 @@ RegExp.prototype.exec = function (str) {
   for (g = 1; g <= this._c.groups; g++) a.push(r.caps[2 * g] === undefined || r.caps[2 * g + 1] === undefined ? undefined : str.slice(r.caps[2 * g], r.caps[2 * g + 1]));
   a.index = r.index; a.input = str;
   if (nm.length) { a.groups = {}; for (g = 0; g < nm.length; g++) a.groups[nm[g].name] = a[nm[g].idx]; } else a.groups = undefined;
+  if (this.hasIndices) {                  // flag d: [inizio, fine] di ogni gruppo
+    var ix = [[r.index, r.end]];
+    for (g = 1; g <= this._c.groups; g++) ix.push(a[g] === undefined ? undefined : [r.caps[2 * g], r.caps[2 * g + 1]]);
+    if (nm.length) { ix.groups = {}; for (g = 0; g < nm.length; g++) ix.groups[nm[g].name] = ix[nm[g].idx]; } else ix.groups = undefined;
+    a.indices = ix;
+  }
   return a;
 };
 RegExp.prototype.test = function (str) { return this.exec(str) !== null; };
@@ -1722,30 +1870,43 @@ __SP.search = function (re) {
   return m ? m.index : -1;
 };
 __SP.split = function (sep, limit) {
+  if (sep != null && !(sep instanceof RegExp) && typeof sep[Symbol.split] === "function") return sep[Symbol.split](this, limit);
   if (!(sep instanceof RegExp)) return __oldSplit.call(this, sep, limit);
-  var s = String(this), out = [], lim = limit === undefined ? 4294967295 : limit >>> 0;
+  var s = String(this), out = [], lim = limit === undefined ? 4294967295 : limit >>> 0, len = s.length;
   if (lim === 0) return out;
-  var c = new RegExp(sep.source, sep.flags.replace("g", "") + "y"), p = 0, q = 0, m;
-  if (s.length === 0) return c.exec(s) ? out : [s];
-  while (q < s.length) {
+  var c = new RegExp(sep.source, sep.flags.replace("g", "").replace("y", "") + "g"), p = 0, q = 0, m, g;
+  if (len === 0) { c.lastIndex = 0; m = c.exec(s); return m && m.index === 0 && m[0].length === 0 ? out : [s]; }
+  while (q < len) {
     c.lastIndex = q;
     m = c.exec(s);
-    if (m === null || c.lastIndex === p || (m[0].length === 0 && c.lastIndex === q && q === p)) {
-      if (m !== null && m[0].length === 0 && c.lastIndex === p) { q++; continue; }
-      q++; continue;
-    }
-    var e = c.lastIndex;
-    if (e === p) { q++; continue; }
-    out.push(s.slice(p, q));
+    if (m === null) break;
+    var mi = m.index, e = mi + m[0].length;
+    if (mi >= len) break;
+    if (e === p || (m[0].length === 0 && mi === p)) { q = mi + 1; continue; }
+    out.push(s.slice(p, mi));
     if (out.length === lim) return out;
-    p = e;
-    var g;
     for (g = 1; g < m.length; g++) { out.push(m[g]); if (out.length === lim) return out; }
-    q = p;
+    p = e; q = e === mi ? e + 1 : e;
   }
   out.push(s.slice(p));
   return out;
 };
+// i metodi di String passano agli oggetti con Symbol.replace/split/match/search (e le regex li hanno)
+(function () {
+  var R0 = __SP.replace, RA = __SP.replaceAll, M0 = __SP.match, MA = __SP.matchAll, SE = __SP.search;
+  function custom(o, sym) { return o != null && !(o instanceof RegExp) && (typeof o === "object" || typeof o === "function") && typeof o[sym] === "function"; }
+  __SP.replace = function (p, r) { return custom(p, Symbol.replace) ? p[Symbol.replace](this, r) : R0.call(this, p, r); };
+  __SP.replaceAll = function (p, r) { return custom(p, Symbol.replace) ? p[Symbol.replace](this, r) : RA.call(this, p, r); };
+  __SP.match = function (p) { return custom(p, Symbol.match) ? p[Symbol.match](this) : M0.call(this, p); };
+  __SP.matchAll = function (p) { return custom(p, Symbol.matchAll) ? p[Symbol.matchAll](this) : MA.call(this, p); };
+  __SP.search = function (p) { return custom(p, Symbol.search) ? p[Symbol.search](this) : SE.call(this, p); };
+  var RP = RegExp.prototype;
+  RP[Symbol.replace] = function (s, r) { return __rxReplace(String(s), this, r, false); };
+  RP[Symbol.split] = function (s, l) { return __SP.split.call(String(s), this, l); };
+  RP[Symbol.match] = function (s) { return M0.call(String(s), this); };
+  RP[Symbol.matchAll] = function (s) { return MA.call(String(s), this); };
+  RP[Symbol.search] = function (s) { return SE.call(String(s), this); };
+})();
 function __tagged(fn, strs, vals, raw) { Object.defineProperty(strs, "raw", { value: raw }); return fn.apply(undefined, [strs].concat(vals)); }
 String.raw = function (s) { var r = s.raw, o = ""; for (var i = 0; i < r.length; i++) { o += r[i]; if (i + 1 < r.length && i + 1 < arguments.length) o += String(arguments[i + 1]); } return o; };
 
@@ -1859,7 +2020,7 @@ function __splitList(t) {
 }
 function __nl(t) { var n = 0, i = -1; while ((i = t.indexOf("\n", i + 1)) >= 0) n++; return "\n".repeat(n); }
 function __modTransform(S) {
-  var out = '', pos = 0, imports = '', exps = [], mn = 0, ia = -2, ib = -2, k, w, wl, j, q, spec, clause, end, e, nm, inner, d, r, tail;
+  var out = '', pos = 0, imports = '', exps = [], mn = 0, specs = [], binds = [], ia = -2, ib = -2, k, w, wl, j, q, spec, clause, end, e, nm, inner, d, r, tail;
   while (true) {
     // si cerca di nuovo solo la parola gia' superata (prima: due ricerche fino in fondo a ogni giro,
     // quadratico sui moduli minificati da centinaia di KB: github 110 s di calcolo)
@@ -1877,18 +2038,17 @@ function __modTransform(S) {
       end = __skipWs(S, e + 1); if (S[end] === ";") end++;
       clause = S.slice(j, q).trim();
       if (clause.slice(-4) === "from") clause = clause.slice(0, -4).trim();
-      imports += "var __m" + mn + " = __import(" + JSON.stringify(spec) + ");";
+      var si = specs.length; imports += "var __m" + mn + " = __mods[" + si + "];"; specs.push(spec);
       if (clause !== "") {
         var br = clause.indexOf("{"), dflt = clause, lst = null;
         if (br >= 0) { dflt = clause.slice(0, br); lst = clause.slice(br + 1, clause.indexOf("}")); }
         dflt = dflt.trim(); if (dflt.slice(-1) === ",") dflt = dflt.slice(0, -1).trim();
-        if (dflt.charAt(0) === "*") imports += "var " + dflt.slice(dflt.indexOf("as") + 2).trim() + " = __m" + mn + ";";
-        else if (dflt !== "") imports += "var " + dflt + " = __m" + mn + ".default;";
-        if (lst !== null) { d = __splitList(lst); for (r = 0; r < d.length; r++) imports += "var " + d[r][1] + " = __m" + mn + "." + d[r][0] + ";"; }
-        else if (dflt.indexOf(",") > 0) { /* "d, * as ns" */
-          var parts2 = dflt.split(","); imports = imports.slice(0, imports.lastIndexOf("var "));
-          imports += "var " + parts2[0].trim() + " = __m" + mn + ".default;var " + parts2[1].slice(parts2[1].indexOf("as") + 2).trim() + " = __m" + mn + ";";
-        }
+        if (dflt.indexOf(",") > 0) {                       // "d, * as ns"
+          var parts2 = dflt.split(",");
+          binds.push([parts2[0].trim(), si, "default"], [parts2[1].slice(parts2[1].indexOf("as") + 2).trim(), si, "*"]);
+        } else if (dflt.charAt(0) === "*") binds.push([dflt.slice(dflt.indexOf("as") + 2).trim(), si, "*"]);
+        else if (dflt !== "") binds.push([dflt, si, "default"]);
+        if (lst !== null) { d = __splitList(lst); for (r = 0; r < d.length; r++) binds.push([d[r][1], si, d[r][0].replace(/^["']|["']$/g, "")]); }
       }
       mn++;
       out += S.slice(pos, k) + __nl(S.slice(k, end)); pos = end; continue;
@@ -1909,7 +2069,7 @@ function __modTransform(S) {
       if (S.substr(end, 4) === "from") {
         q = end + 4; while (q < S.length && S[q] !== '"' && S[q] !== "'") q++;
         var e2 = S.indexOf(S[q], q + 1); spec = S.slice(q + 1, e2); end = __skipWs(S, e2 + 1);
-        imports += "__reexp(__exports, __import(" + JSON.stringify(spec) + "), " + JSON.stringify(d) + ");";
+        imports += "__reexp(__exports, __import(" + JSON.stringify(spec) + "), " + JSON.stringify(d) + ");"; specs.push(spec);
       } else for (r = 0; r < d.length; r++) exps.push([d[r][1], d[r][0]]);
       if (S[end] === ";") end++;
       out += S.slice(pos, k) + __nl(S.slice(k, end)); pos = end; continue;
@@ -1919,7 +2079,7 @@ function __modTransform(S) {
       if (S.substr(e, 2) === "as") { e = __skipWs(S, e + 2); asn = __ident(S, e); e = __skipWs(S, e + asn.length); }
       e += 4; q = e; while (q < S.length && S[q] !== '"' && S[q] !== "'") q++;
       var e3 = S.indexOf(S[q], q + 1); spec = S.slice(q + 1, e3); end = __skipWs(S, e3 + 1); if (S[end] === ";") end++;
-      imports += asn ? "__exports." + asn + " = __import(" + JSON.stringify(spec) + ");" : "__expstar(__exports, __import(" + JSON.stringify(spec) + "));";
+      imports += asn ? "__exports." + asn + " = __import(" + JSON.stringify(spec) + ");" : "__expstar(__exports, __import(" + JSON.stringify(spec) + "));"; specs.push(spec);
       out += S.slice(pos, k) + __nl(S.slice(k, end)); pos = end; continue;
     }
     // export const|let|var|function|async function|class ...
@@ -1948,26 +2108,78 @@ function __modTransform(S) {
   out = k + out.slice(pos);
   k = '';
   for (r = 0; r < exps.length; r++) k += (r ? "," : "") + JSON.stringify(exps[r][0]) + ": function () { return " + exps[r][1] + "; }";
-  return imports + (exps.length ? "__expo(__exports, {" + k + "});" : "") + out;
+  // gli export (accessori) prima degli import: in un ciclo chi ci importa trova gia' i nomi
+  return { pre: (exps.length ? "__expo(__exports, {" + k + "});" : "") + imports, binds: binds, body: out, specs: specs };
 }
 function __expo(ex, getters) {
   var k;
-  for (k in getters) Object.defineProperty(ex, k, { get: getters[k], enumerable: true });
+  for (k in getters) Object.defineProperty(ex, k, { get: getters[k], enumerable: true, configurable: true });
 }
-function __expstar(ex, src) {
+function __reget(src, k) { return function () { return src[k]; }; }
+function __expstar(ex, src) {            // export * from: accessori anche qui (binding vivi, cicli)
   var ks = Object.keys(src), i;
-  for (i = 0; i < ks.length; i++) if (ks[i] !== "default" && !(ks[i] in ex)) ex[ks[i]] = src[ks[i]];
+  for (i = 0; i < ks.length; i++) if (ks[i] !== "default" && !(ks[i] in ex)) Object.defineProperty(ex, ks[i], { get: __reget(src, ks[i]), enumerable: true, configurable: true });
 }
 function __reexp(ex, src, list) {
   var i;
-  for (i = 0; i < list.length; i++) ex[list[i][1]] = src[list[i][0]];
+  for (i = 0; i < list.length; i++) Object.defineProperty(ex, list[i][1], { get: __reget(src, list[i][0]), enumerable: true, configurable: true });
 }
-function __loadModule(url) {
-  var m = __modules[url], text;
-  if (m) return m.exports;
-  text = __fetch(url);
-  if (text === null) throw new TypeError("Failed to fetch module " + url);
-  return __evalModule(text, url);
+function __lv(imp, name, f) { Object.defineProperty(imp, name, { get: f, enumerable: true, configurable: true }); }
+// Caricamento in due tempi: prima si scarica e si trasforma tutto il grafo (__modPrepare), si trovano i cicli
+// (componenti fortemente connesse); poi si esegue. Nei moduli di un ciclo gli import nominati sono vivi (un
+// oggetto di accessori visto con with); negli altri sono copiati all'import (piu' veloce).
+function __modPrepare(url, text) {
+  var m = __modules[url], i;
+  if (m) return m;
+  if (text === undefined) { text = __fetch(url); if (text === null) throw new TypeError("Failed to fetch module " + url); }
+  m = __modules[url] = { exports: {}, url: url, t: __modTransform(text), deps: [], state: 0, idx: -1, low: 0, async: text.indexOf("await ") >= 0 };
+  for (i = 0; i < m.t.specs.length; i++) { try { m.deps.push(__resolveSpec(url, m.t.specs[i])); } catch (e) { } }
+  for (i = 0; i < m.deps.length; i++) __modPrepare(m.deps[i]);
+  return m;
+}
+function __modSCC(root) {                // Tarjan: segna m.cyc nei moduli che stanno in un ciclo
+  var idx = 0, st = [];
+  function visit(m) {
+    m.idx = m.low = idx++; st.push(m); m.on = true;
+    for (var i = 0; i < m.deps.length; i++) {
+      var d = __modules[m.deps[i]];
+      if (!d || d.state !== 0 && d.idx < 0) continue;
+      if (d === m) m.cyc = true;
+      if (d.idx < 0) { visit(d); if (d.low < m.low) m.low = d.low; }
+      else if (d.on && d.idx < m.low) m.low = d.idx;
+    }
+    if (m.low === m.idx) {
+      var c = [], x;
+      do { x = st.pop(); x.on = false; c.push(x); } while (x !== m);
+      if (c.length > 1) for (var j = 0; j < c.length; j++) c[j].cyc = true;
+    }
+  }
+  if (root.idx < 0) visit(root);
+}
+function __modExec(m) {
+  if (m.state !== 0) return m.exports;
+  m.state = 1;
+  var t = m.t, b = t.binds, i, a = m.async ? "async " : "", fn, mods = [], lv = [], ns = "";
+  // gli import si risolvono prima del corpo (in un ciclo si ottengono le esportazioni non ancora eseguite)
+  for (i = 0; i < t.specs.length; i++) mods.push(__loadModule(__resolveSpec(m.url, t.specs[i])));
+  for (i = 0; i < b.length; i++) {
+    if (b[i][2] === "*") ns += "var " + b[i][0] + " = __mods[" + b[i][1] + "];";
+    else lv.push(b[i][0], mods[b[i][1]], b[i][2]);     // binding vivo: legge ogni volta esportazioni[nome]
+  }
+  __runScript("var __modfn = " + a + "function (__exports, __import, __meta, __mods) {\"use strict\";" + ns + t.pre + t.body + "\n};", m.url);   // i moduli sono strict
+  fn = __modfn;
+  if (lv.length) __liveScope(fn, lv);
+  m.t = null;
+  fn(m.exports, function (spec) { return __loadModule(__resolveSpec(m.url, spec)); }, { url: m.url }, mods);
+  m.state = 2;
+  return m.exports;
+}
+function __loadModule(url, text) {
+  var m = __modules[url];
+  if (m && m.state !== 0) return m.exports;
+  m = __modPrepare(url, text);
+  __modSCC(m);
+  return __modExec(m);
 }
 // specificatori dei moduli: relativi/assoluti come URL, gli altri ("react-dom/client") dalla import map
 var __importMap = [];   // coppie [chiave, URL] in ordine di lunghezza decrescente della chiave
@@ -1989,14 +2201,7 @@ function __resolveSpec(base, spec) {
   if (url === null) throw new TypeError('Failed to resolve module specifier "' + spec + '". Relative references must start with either "/", "./", or "../".');
   return url;
 }
-function __evalModule(text, url) {
-  var exports = {}, code = __modTransform(text), a = text.indexOf("await ") >= 0 ? "async " : "", fn, res;
-  __modules[url] = { exports: exports };
-  __runScript("var __modfn = " + a + "function (__exports, __import, __meta) {\"use strict\";" + code + "\n};");   // i moduli sono strict
-  fn = __modfn;
-  res = fn(exports, function (spec) { return __loadModule(__resolveSpec(url, spec)); }, { url: url });
-  return exports;
-}
+function __evalModule(text, url) { return __loadModule(url, text); }
 function __runModule(src, url) {
   if (typeof url !== "string" || url === "") url = location.href;
   __evalModule(src, __modules[url] ? url + "#inline" + (++__modCount) : url);
@@ -2062,9 +2267,155 @@ Function.prototype = __F0.prototype;
     getOwnPropertyDescriptor: function (o, k) { if (!isObj(o)) throw new TypeError("Reflect.getOwnPropertyDescriptor called on non-object"); return Object.getOwnPropertyDescriptor(o, k); },
     isExtensible: function (o) { return isObj(o); },
     preventExtensions: function (o) { return true; },
-    apply: function (f, t, a) { return f.apply(t, a); },
-    construct: function (F, a) { var o = CR(F.prototype), r = F.apply(o, a); return isObj(r) ? r : o; }
+    apply: function (f, t, a) { return Function.prototype.apply.call(f, t, a); },
+    construct: function (F, a, nt) {
+      var r = new F(...a);
+      if (nt !== undefined && nt !== F) { var np = nt.prototype; if (isObj(np)) SP(r, np); }
+      return r;
+    }
   };
+  // get/set con il "ricevente": i getter/setter trovati lo ricevono come this
+  Reflect.get = function (o, k, r) {
+    if (!isObj(o)) throw new TypeError("Reflect.get called on non-object");
+    return r === undefined || r === o ? o[k] : __getr(o, k, r);
+  };
+  Reflect.set = function (o, k, v, r) {
+    if (!isObj(o)) throw new TypeError("Reflect.set called on non-object");
+    if (r === undefined || r === o) { o[k] = v; return true; }
+    var p = o, a;
+    while (p !== null && p !== undefined && __pxTarget(p) === undefined) {
+      a = __getacc(p, k);
+      if (a !== undefined) { if (a.length === 2) { if (!a[1]) return false; a[1].call(r, v); return true; } break; }
+      p = __getProto(p);
+    }
+    var t = __pxTarget(r);
+    if (t !== undefined) { var h = __pxH(r); if (h.defineProperty) return !!h.defineProperty(t, k, { value: v, writable: true, enumerable: true, configurable: true }); t[k] = v; }
+    else if (isObj(r)) r[k] = v; else return false;
+    return true;
+  };
+})();
+// ---- Object.prototype.toString: "[object Tipo]" (la nativa nat_objtag chiama questa) ----------------------
+function __objTag() {
+  "use strict";
+  var o = this, t = typeof o, tag;
+  if (o === undefined) return "[object Undefined]";
+  if (o === null) return "[object Null]";
+  if (t === "object" || t === "function") {
+    tag = o[Symbol.toStringTag];
+    if (typeof tag === "string") return "[object " + tag + "]";
+    if (Array.isArray(o)) return "[object Array]";
+    if (t === "function") return "[object Function]";
+    var c = __classOf(o);
+    if (c === 5) return "[object Error]";
+    if (c === 6 || o instanceof Date) return "[object Date]";
+    if (o instanceof RegExp) return "[object RegExp]";
+    if (o instanceof Boolean) return "[object Boolean]";
+    if (o instanceof Number) return "[object Number]";
+    if (o instanceof String) return "[object String]";
+    return "[object Object]";
+  }
+  return t === "number" ? "[object Number]" : t === "string" ? "[object String]" : t === "boolean" ? "[object Boolean]" :
+    t === "symbol" ? "[object Symbol]" : t === "bigint" ? "[object BigInt]" : "[object Object]";
+}
+// ---- Proxy: le trappole. Il motore chiama __pxGet, __pxSet... (vedi px_call in jslib.asm) -------------------
+function __pxH(p, op) { var h = __pxHandler(p); if (h === null) throw new TypeError("Cannot perform '" + (op || "get") + "' on a proxy that has been revoked"); return h; }
+function __pxIsObj(o) { return (typeof o === "object" && o !== null) || typeof o === "function"; }
+function __pxGet(p, k, r) {
+  var h = __pxH(p), t = __pxTarget(p), f = h.get;
+  if (r === undefined) r = p;
+  return f == null ? Reflect.get(t, k, r) : f.call(h, t, k, r);
+}
+function __pxSet(p, k, v) {
+  var h = __pxH(p, "set"), t = __pxTarget(p), f = h.set;
+  return f == null ? Reflect.set(t, k, v, p) : !!f.call(h, t, k, v, p);
+}
+function __pxHas(p, k) { var h = __pxH(p, "has"), t = __pxTarget(p), f = h.has; return f == null ? (k in t) : !!f.call(h, t, k); }
+function __pxDel(p, k) { var h = __pxH(p, "deleteProperty"), t = __pxTarget(p), f = h.deleteProperty; return f == null ? delete t[k] : !!f.call(h, t, k); }
+function __pxGOPD(p, k) {
+  var h = __pxH(p, "getOwnPropertyDescriptor"), t = __pxTarget(p), f = h.getOwnPropertyDescriptor;
+  return f == null ? Object.getOwnPropertyDescriptor(t, k) : f.call(h, t, k);
+}
+function __pxKeys(p, mode) {        // modo 0: chiavi enumerabili, 1: tutte le stringhe, 2: i simboli
+  var h = __pxH(p, "ownKeys"), t = __pxTarget(p), f = h.ownKeys, ks, r = [], i, k, d;
+  if (f == null) return mode === 2 ? __symkeys(t) : mode === 1 ? __allkeys(t) : __keys(t);
+  ks = f.call(h, t);
+  for (i = 0; i < ks.length; i++) {
+    k = ks[i];
+    if ((mode === 2) !== (typeof k === "symbol")) continue;
+    if (mode === 0) { d = __pxGOPD(p, k); if (!d || !d.enumerable) continue; }
+    r.push(k);
+  }
+  return r;
+}
+function __pxApply(p, th, a) { var h = __pxH(p, "apply"), t = __pxTarget(p), f = h.apply; return f == null ? Reflect.apply(t, th, a) : f.call(h, t, th, a); }
+function __pxConstruct(p, a, nt) {
+  var h = __pxH(p, "construct"), t = __pxTarget(p), f = h.construct;
+  if (nt === undefined) nt = p;
+  if (f == null) return Reflect.construct(t, a, nt === p ? t : nt);
+  var r = f.call(h, t, a, nt);
+  if (!__pxIsObj(r)) throw new TypeError("proxy [[Construct]] must return an object");
+  return r;
+}
+function Proxy(t, h) {
+  if (new.target === undefined) throw new TypeError("Constructor Proxy requires 'new'");
+  if (!__pxIsObj(t) || !__pxIsObj(h)) throw new TypeError("Cannot create proxy with a non-object as target or handler");
+  return __pxNew(t, h);
+}
+Proxy.revocable = function (t, h) { var p = new Proxy(t, h); return { proxy: p, revoke: function () { __pxRevoke(p); } }; };
+(function () {
+  var IA = Array.isArray, GOPD = Object.getOwnPropertyDescriptor, DP = Object.defineProperty, GP = Object.getPrototypeOf,
+      SP = Object.setPrototypeOf, HO = Object.prototype.hasOwnProperty;
+  Array.isArray = function (v) { if (IA(v)) return true; var t = __pxTarget(v); return t !== undefined && Array.isArray(t); };
+  Object.getOwnPropertyDescriptor = function (o, k) { return __pxTarget(o) !== undefined ? __pxGOPD(o, k) : GOPD(o, k); };
+  Reflect.getOwnPropertyDescriptor = function (o, k) {
+    if (!__pxIsObj(o)) throw new TypeError("Reflect.getOwnPropertyDescriptor called on non-object");
+    return Object.getOwnPropertyDescriptor(o, k);
+  };
+  Object.defineProperty = function (o, k, d) {
+    var t = __pxTarget(o);
+    if (t === undefined) return DP(o, k, d);
+    var h = __pxH(o);
+    if (h.defineProperty) h.defineProperty(t, k, d); else Object.defineProperty(t, k, d);
+    return o;
+  };
+  Reflect.defineProperty = function (o, k, d) {
+    var t = __pxTarget(o);
+    if (t === undefined) { Object.defineProperty(o, k, d); return true; }
+    var h = __pxH(o);
+    if (h.defineProperty) return !!h.defineProperty(t, k, d);
+    Object.defineProperty(t, k, d); return true;
+  };
+  Object.getPrototypeOf = function (o) {
+    var t = __pxTarget(o);
+    if (t === undefined) return GP(o);
+    var h = __pxH(o);
+    return h.getPrototypeOf ? h.getPrototypeOf(t) : Object.getPrototypeOf(t);
+  };
+  Reflect.getPrototypeOf = function (o) {
+    if (!__pxIsObj(o)) throw new TypeError("Reflect.getPrototypeOf called on non-object");
+    return Object.getPrototypeOf(o);
+  };
+  Object.setPrototypeOf = function (o, p) {
+    var t = __pxTarget(o);
+    if (t === undefined) return SP(o, p);
+    var h = __pxH(o);
+    if (h.setPrototypeOf) h.setPrototypeOf(t, p); else Object.setPrototypeOf(t, p);
+    return o;
+  };
+  Object.prototype.hasOwnProperty = function (k) {
+    var t = __pxTarget(this);
+    if (t === undefined) return HO.call(this, k);
+    return __pxGOPD(this, k) !== undefined;
+  };
+  Reflect.ownKeys = function (o) {
+    if (!__pxIsObj(o)) throw new TypeError("Reflect.ownKeys called on non-object");
+    var t = __pxTarget(o);
+    if (t !== undefined) { var h = __pxH(o); if (h.ownKeys) return h.ownKeys(t); o = t; }
+    return Object.getOwnPropertyNames(o).concat(__symkeys(o));
+  };
+  var ISX = Reflect.isExtensible, PX = Reflect.preventExtensions;
+  Reflect.isExtensible = function (o) { var t = __pxTarget(o); if (t === undefined) return ISX(o); var h = __pxH(o); return h.isExtensible ? !!h.isExtensible(t) : Reflect.isExtensible(t); };
+  Reflect.preventExtensions = function (o) { var t = __pxTarget(o); if (t === undefined) return PX(o); var h = __pxH(o); return h.preventExtensions ? !!h.preventExtensions(t) : Reflect.preventExtensions(t); };
 })();
 // ---- btoa/atob, URL, URLSearchParams, crypto, structuredClone -------------------------------------------
 (function () {
@@ -2473,8 +2824,12 @@ Object.isExtensible = function (o) { return (typeof o === "object" && o !== null
   }
   function prim(t) { return function () { return (typeof this === "object" || typeof this === "function") && this !== null && PV in this ? this[PV] : this; }; }
   var N0 = Number, S0 = String, B0 = Boolean, nts = __NP.toString;
-  globalThis.Number = wrap(N0, function (a) { return a.length ? N0(a[0]) : 0; }, __NP);
-  globalThis.String = wrap(S0, function (a) { return a.length ? S0(a[0]) : ""; }, __SP);
+  function n0(x) {                       // anche "0b101" e "0o17"
+    if (typeof x === "string") { var t = x.trim(), c = t.charAt(1); if (t.charAt(0) === "0" && (c === "b" || c === "B" || c === "o" || c === "O")) return /^0[bB][01]+$/.test(t) ? parseInt(t.slice(2), 2) : /^0[oO][0-7]+$/.test(t) ? parseInt(t.slice(2), 8) : NaN; }
+    return N0(x);
+  }
+  globalThis.Number = wrap(N0, function (a) { return a.length ? (typeof a[0] === "bigint" ? N0(a[0]) : n0(a[0])) : 0; }, __NP);
+  globalThis.String = wrap(S0, function (a) { return a.length ? (typeof a[0] === "symbol" ? "Symbol(" + __symDesc(a[0]) + ")" : S0(a[0])) : ""; }, __SP);
   globalThis.Boolean = wrap(B0, function (a) { return B0(a[0]); }, Boolean.prototype);
   __NP.valueOf = prim();
   __NP.toString = function (r) { return nts.call(__NP.valueOf.call(this), r); };
@@ -2661,4 +3016,195 @@ Object.isExtensible = function (o) { return (typeof o === "object" && o !== null
     return r.join("");
   };
   globalThis.TextEncoder = TextEncoder; globalThis.TextDecoder = TextDecoder;
+})();
+// Symbol.toStringTag dei costruttori (Object.prototype.toString.call(new Map) = "[object Map]")
+(function () {
+  var T = Symbol.toStringTag, l = ["Map", "Set", "WeakMap", "WeakSet", "Promise", "ArrayBuffer", "DataView", "WeakRef",
+    "FinalizationRegistry", "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array",
+    "Uint32Array", "Float32Array", "Float64Array", "BigInt64Array", "BigUint64Array", "SharedArrayBuffer"], i, C;
+  for (i = 0; i < l.length; i++) { C = globalThis[l[i]]; if (typeof C === "function" && C.prototype) Object.defineProperty(C.prototype, T, { value: l[i], configurable: true }); }
+  Math[T] = "Math"; JSON[T] = "JSON";
+})();
+
+// ---- ES2022-2025: metodi mancanti (indagine del 4/12) -------------------------------------------------------
+(function () {
+  var AP = Array.prototype, def = function (o, k, f) { if (!o[k]) Object.defineProperty(o, k, { value: f, writable: true, configurable: true }); };
+  def(AP, "findLastIndex", function (f, t) { for (var i = this.length - 1; i >= 0; i--) if (f.call(t, this[i], i, this)) return i; return -1; });
+  def(AP, "copyWithin", function (t, b, e) {
+    var n = this.length, i, c;
+    t = __clampIdx(t, n, 0); b = __clampIdx(b, n, 0); e = __clampIdx(e, n, n); c = Math.min(e - b, n - t);
+    if (b < t && t < b + c) for (i = c - 1; i >= 0; i--) this[t + i] = this[b + i]; else for (i = 0; i < c; i++) this[t + i] = this[b + i];
+    return this;
+  });
+  def(Array, "fromAsync", async function (it, f, th) {
+    var r = [], i = 0;
+    if (it != null && it[Symbol.asyncIterator]) { for await (var v of it) r.push(f ? await f.call(th, v, i++) : v); }
+    else for (var w of Array.from(it)) { w = await w; r.push(f ? await f.call(th, w, i++) : w); }
+    return r;
+  });
+  def(AP, "toSorted", function (f) { if (f !== undefined && typeof f !== "function") throw new TypeError("The comparison function must be either a function or undefined"); return AP.slice.call(this).sort(f); });
+  def(AP, "toReversed", function () { var n = this.length, r = new Array(n), i; for (i = 0; i < n; i++) r[i] = this[n - 1 - i]; return r; });
+  def(AP, "toSpliced", function () { var r = AP.slice.call(this); AP.splice.apply(r, arguments); return r; });
+  def(AP, "with", function (i, v) { var n = this.length, k = Math.trunc(Number(i)) || 0; if (k < 0) k += n; if (k < 0 || k >= n) throw new RangeError("Invalid index : " + i); var r = AP.slice.call(this); r[k] = v; return r; });
+  if (!Symbol.unscopables) Symbol.unscopables = "\x02Symbol.unscopables\x03w";
+  if (!Symbol.match) { Symbol.match = "\x02Symbol.match\x03w"; Symbol.matchAll = "\x02Symbol.matchAll\x03w"; Symbol.replace = "\x02Symbol.replace\x03w"; Symbol.search = "\x02Symbol.search\x03w"; Symbol.split = "\x02Symbol.split\x03w"; Symbol.isConcatSpreadable = "\x02Symbol.isConcatSpreadable\x03w"; }
+  def(Object, "hasOwn", function (o, k) { if (o == null) throw new TypeError("Cannot convert undefined or null to object"); return Object.prototype.hasOwnProperty.call(o, k); });
+  def(Object, "groupBy", function (it, f) { var r = Object.create(null), i = 0; for (var v of it) { var k = f(v, i++); k = typeof k === "symbol" ? k : String(k); (r[k] || (r[k] = [])).push(v); } return r; });
+  def(Map, "groupBy", function (it, f) { var r = new Map(), i = 0; for (var v of it) { var k = f(v, i++); if (!r.has(k)) r.set(k, []); r.get(k).push(v); } return r; });
+  def(Promise, "withResolvers", function () { var a, b, p = new this(function (x, y) { a = x; b = y; }); return { promise: p, resolve: a, reject: b }; });
+  def(Promise, "try", function (f) { var a = AP.slice.call(arguments, 1); return new Promise(function (r) { r(f.apply(undefined, a)); }); });
+  // AggregateError, e Promise.any che la usa
+  function AggregateError(errs, msg, opt) {
+    var e = new Error(msg === undefined ? "" : msg, opt); Object.setPrototypeOf(e, new.target ? new.target.prototype : AggregateError.prototype);
+    e.errors = Array.from(errs); return e;
+  }
+  AggregateError.prototype = Object.create(Error.prototype);
+  AggregateError.prototype.constructor = AggregateError; AggregateError.prototype.name = "AggregateError"; AggregateError.prototype.message = "";
+  globalThis.AggregateError = AggregateError;
+  Promise.any = function (it) {
+    var items = Array.from(it), P = this;
+    return new P(function (resolve, reject) {
+      var left = items.length, errs = [];
+      if (left === 0) { reject(new AggregateError([], "All promises were rejected")); return; }
+      items.forEach(function (p, i) { P.resolve(p).then(resolve, function (e) { errs[i] = e; if (--left === 0) reject(new AggregateError(errs, "All promises were rejected")); }); });
+    });
+  };
+  // stringhe
+  var SP = String.prototype;
+  def(SP, "isWellFormed", function () { var s = String(this), i, c; for (i = 0; i < s.length; i++) { c = s.charCodeAt(i); if (c >= 0xD800 && c <= 0xDBFF) { var d = s.charCodeAt(i + 1); if (d >= 0xDC00 && d <= 0xDFFF) { i++; continue; } return false; } if (c >= 0xDC00 && c <= 0xDFFF) return false; } return true; });
+  def(SP, "toWellFormed", function () { var s = String(this), r = "", i, c; for (i = 0; i < s.length; i++) { c = s.charCodeAt(i); if (c >= 0xD800 && c <= 0xDBFF) { var d = s.charCodeAt(i + 1); if (d >= 0xDC00 && d <= 0xDFFF) { r += s[i] + s[i + 1]; i++; continue; } r += "�"; } else if (c >= 0xDC00 && c <= 0xDFFF) r += "�"; else r += s[i]; } return r; });
+  // Symbol.prototype.description e toString (i simboli sono stringhe che cominciano col byte 2)
+  Object.defineProperty(SP, "description", { configurable: true, get: function () { var s = this; if (typeof s !== "symbol") return undefined; var i = __indexOf(s, "\x03", 0); return i < 0 ? undefined : __slice(s, 1, i); } });
+  // confronto secondo la lingua (come ICU per l'alfabeto latino): lettere di base, poi accenti, poi minuscole prima
+  var ACC = "àáâãäåāăąçćčďèéêëēėęěìíîïīįñńňòóôõöøōőùúûüūůűųýÿžźżśšşłđ", BAS = "aaaaaaaaacccdeeeeeeeeiiiiiinnnoooooooouuuuuuuuyyzzzsssld";
+  function base(s) { var r = "", i, c, k; s = s.toLowerCase(); for (i = 0; i < s.length; i++) { c = s[i]; k = ACC.indexOf(c); r += k >= 0 ? BAS[k] : c === "ß" ? "ss" : c; } return r; }
+  function cmp3(a, b) { return a < b ? -1 : a > b ? 1 : 0; }
+  SP.localeCompare = function (o, loc, opt) {
+    var a = String(this), b = String(o), r, sens = opt && opt.sensitivity;
+    if (opt && opt.numeric) { var x = /^\d+/.exec(a), y = /^\d+/.exec(b); if (x && y && +x[0] !== +y[0]) return +x[0] < +y[0] ? -1 : 1; }
+    var ba = base(a), bb = base(b);
+    var pa = ba.replace(/[^0-9a-z]/g, ""), pb = bb.replace(/[^0-9a-z]/g, "");    // la punteggiatura conta per ultima
+    r = cmp3(pa, pb); if (r || sens === "base") return r;
+    r = cmp3(ba, bb); if (r) return r;
+    r = cmp3(a.toLowerCase(), b.toLowerCase()); if (r || sens === "accent") return r;
+    for (var i = 0; i < a.length; i++) if (a[i] !== b[i]) return a[i] === a[i].toLowerCase() ? -1 : 1;
+    return cmp3(a, b);
+  };
+  // WeakMap/WeakSet con valori iniziali; WeakRef, FinalizationRegistry (la raccolta non avvisa mai)
+  var WM = WeakMap, WS = WeakSet;
+  globalThis.WeakMap = class WeakMap extends WM { constructor(it) { super(); if (it != null) for (var e of it) this.set(e[0], e[1]); } };
+  globalThis.WeakSet = class WeakSet extends WS { constructor(it) { super(); if (it != null) for (var e of it) this.add(e); } };
+  globalThis.WeakRef = class WeakRef { constructor(o) { this._o = o; } deref() { return this._o; } };
+  globalThis.FinalizationRegistry = class FinalizationRegistry { constructor(f) { this._f = f; } register() { } unregister() { return false; } };
+  // metodi nuovi di Set (ES2025)
+  var S = Set.prototype;
+  def(S, "union", function (o) { var r = new Set(this); for (var v of o.keys()) r.add(v); return r; });
+  def(S, "intersection", function (o) { var r = new Set(); for (var v of this) if (o.has(v)) r.add(v); return r; });
+  def(S, "difference", function (o) { var r = new Set(); for (var v of this) if (!o.has(v)) r.add(v); return r; });
+  def(S, "symmetricDifference", function (o) { var r = new Set(this); for (var v of o.keys()) { if (this.has(v)) r.delete(v); else r.add(v); } return r; });
+  def(S, "isSubsetOf", function (o) { for (var v of this) if (!o.has(v)) return false; return true; });
+  def(S, "isSupersetOf", function (o) { for (var v of o.keys()) if (!this.has(v)) return false; return true; });
+  def(S, "isDisjointFrom", function (o) { for (var v of this) if (o.has(v)) return false; return true; });
+  // helper degli iteratori (ES2025): Iterator.prototype eredita da tutti gli iteratori che il prelude crea
+  function Iterator() { }
+  var IP = Iterator.prototype;
+  IP[Symbol.iterator] = function () { return this; };
+  function mk(next) { var it = Object.create(IP); it.next = next; return it; }
+  def(IP, "map", function (f) { var s = this, i = 0; return mk(function () { var r = s.next(); return r.done ? r : { value: f(r.value, i++), done: false }; }); });
+  def(IP, "filter", function (f) { var s = this, i = 0; return mk(function () { for (;;) { var r = s.next(); if (r.done || f(r.value, i++)) return r; } }); });
+  def(IP, "take", function (n) { var s = this; return mk(function () { if (n-- <= 0) { if (s.return) s.return(); return { value: undefined, done: true }; } return s.next(); }); });
+  def(IP, "drop", function (n) { var s = this; return mk(function () { while (n > 0) { n--; var q = s.next(); if (q.done) return q; } return s.next(); }); });
+  def(IP, "flatMap", function (f) { var s = this, inner = null, i = 0; return mk(function () { for (;;) { if (inner) { var q = inner.next(); if (!q.done) return q; inner = null; } var r = s.next(); if (r.done) return r; inner = f(r.value, i++)[Symbol.iterator](); } }); });
+  def(IP, "toArray", function () { var a = [], r; while (!(r = this.next()).done) a.push(r.value); return a; });
+  def(IP, "forEach", function (f) { var r, i = 0; while (!(r = this.next()).done) f(r.value, i++); });
+  def(IP, "reduce", function (f, acc) { var r, i = 0; if (arguments.length < 2) { r = this.next(); if (r.done) throw new TypeError("Reduce of empty iterator with no initial value"); acc = r.value; i = 1; } while (!(r = this.next()).done) acc = f(acc, r.value, i++); return acc; });
+  def(IP, "some", function (f) { var r, i = 0; while (!(r = this.next()).done) if (f(r.value, i++)) { if (this.return) this.return(); return true; } return false; });
+  def(IP, "every", function (f) { var r, i = 0; while (!(r = this.next()).done) if (!f(r.value, i++)) { if (this.return) this.return(); return false; } return true; });
+  def(IP, "find", function (f) { var r, i = 0; while (!(r = this.next()).done) if (f(r.value, i++)) { if (this.return) this.return(); return r.value; } return undefined; });
+  Iterator.from = function (o) { var it = o[Symbol.iterator] ? o[Symbol.iterator]() : o; if (IP.isPrototypeOf(it)) return it; return mk(function () { return it.next(); }); };
+  globalThis.Iterator = Iterator;
+  [__arrIter, __listIter].forEach(function (mkit) { var o = mkit === __arrIter ? __arrIter([], 0) : null; });
+  var AI0 = __arrIter, LI0 = __listIter;
+  __arrIter = function (a, k) { var it = AI0(a, k); Object.setPrototypeOf(it, IP); return it; };
+  __listIter = function (m, k) { var it = LI0(m, k); Object.setPrototypeOf(it, IP); return it; };
+  // gli array: values e [Symbol.iterator] sono la stessa funzione
+  AP.values = function () { return __arrIter(this, 0); }; AP[Symbol.iterator] = AP.values;
+  Object.setPrototypeOf(Object.getPrototypeOf(function* () { }()), IP);
+  // Error.captureStackTrace e stack (testo: nome, messaggio, una riga "at")
+  Error.captureStackTrace = function (o) { if (o && typeof o === "object") o.stack = String(o.name === undefined ? "Error" : o.name) + (o.message ? ": " + o.message : "") + "\n    at <anonymous>"; };
+  Error.stackTraceLimit = 10;
+  Object.defineProperty(Error.prototype, "stack", { configurable: true,
+    get: function () { return this.__stack !== undefined ? this.__stack : String(this) + "\n    at <anonymous>"; },
+    set: function (v) { Object.defineProperty(this, "__stack", { value: v, writable: true, configurable: true }); } });
+  // SharedArrayBuffer e Atomics (un solo thread: operazioni dirette)
+  if (typeof SharedArrayBuffer === "undefined") globalThis.SharedArrayBuffer = class SharedArrayBuffer extends ArrayBuffer { get growable() { return false; } };
+  if (typeof Atomics === "undefined") globalThis.Atomics = {
+    load: function (a, i) { return a[i]; }, store: function (a, i, v) { a[i] = v; return a[i]; },
+    add: function (a, i, v) { var o = a[i]; a[i] = o + v; return o; }, sub: function (a, i, v) { var o = a[i]; a[i] = o - v; return o; },
+    and: function (a, i, v) { var o = a[i]; a[i] = o & v; return o; }, or: function (a, i, v) { var o = a[i]; a[i] = o | v; return o; },
+    xor: function (a, i, v) { var o = a[i]; a[i] = o ^ v; return o; }, exchange: function (a, i, v) { var o = a[i]; a[i] = v; return o; },
+    compareExchange: function (a, i, e, v) { var o = a[i]; if (o === e) a[i] = v; return o; },
+    isLockFree: function (n) { return n === 1 || n === 2 || n === 4; }, wait: function () { return "timed-out"; }, notify: function () { return 0; },
+    pause: function () { }
+  };
+  // JSON.rawJSON / isRawJSON (ES2025)
+  if (!JSON.rawJSON) {
+    var RJ = Symbol("rawJSON"), ST = JSON.stringify;
+    JSON.rawJSON = function (t) { var o = Object.create(null); o.rawJSON = String(t); o[RJ] = true; return Object.freeze(o); };
+    JSON.isRawJSON = function (o) { return !!(o && o[RJ]); };
+  }
+})();
+// ---- freeze/seal/preventExtensions e chiavi non enumerabili (bit in O_FLAGS, vedi js.inc) ----------------
+(function () {
+  var FR = 256, NX = 512, SE = 1024, NE = 2048, HK = "\x01ne";
+  function isObj(o) { return (typeof o === "object" && o !== null) || typeof o === "function"; }
+  Object.freeze = function (o) { if (isObj(o) && __pxTarget(o) === undefined) __objFlags(o, FR | NX | SE); return o; };
+  Object.seal = function (o) { if (isObj(o) && __pxTarget(o) === undefined) __objFlags(o, NX | SE); return o; };
+  Object.preventExtensions = function (o) { if (isObj(o) && __pxTarget(o) === undefined) __objFlags(o, NX); return o; };
+  function empty(o) { return Object.getOwnPropertyNames(o).length === 0 && Object.getOwnPropertySymbols(o).length === 0; }
+  Object.isFrozen = function (o) { if (!isObj(o)) return true; var f = __objFlags(o); return (f & FR) !== 0 || ((f & NX) !== 0 && empty(o)); };
+  Object.isSealed = function (o) { if (!isObj(o)) return true; var f = __objFlags(o); return (f & SE) !== 0 || ((f & NX) !== 0 && empty(o)); };
+  Object.isExtensible = function (o) { return isObj(o) && (__objFlags(o) & NX) === 0; };
+  Reflect.isExtensible = function (o) { if (!isObj(o)) throw new TypeError("Reflect.isExtensible called on non-object"); var t = __pxTarget(o); return t === undefined ? Object.isExtensible(o) : Reflect.isExtensible(t); };
+  Reflect.preventExtensions = function (o) { if (!isObj(o)) throw new TypeError("Reflect.preventExtensions called on non-object"); var t = __pxTarget(o); if (t !== undefined) return Reflect.preventExtensions(t); Object.preventExtensions(o); return true; };
+  var DP = Object.defineProperty, GOPD = Object.getOwnPropertyDescriptor;
+  function ne(o) { return (__objFlags(o) & NE) && __hasOwn(o, HK) ? o[HK] : undefined; }
+  Object.defineProperty = function (o, k, d) {
+    if (isObj(o) && isObj(d) && __pxTarget(o) === undefined) {
+      var had = __hasOwn(o, k);
+      if (!had && (__objFlags(o) & NX)) throw new TypeError("Cannot define property " + String(k) + ", object is not extensible");
+      if ((__objFlags(o) & FR) && had) throw new TypeError("Cannot redefine property: " + String(k));
+      DP(o, k, d);
+      if (typeof k !== "symbol" && !Array.isArray(o)) {
+        var h = ne(o);
+        if (d.enumerable === false || (!had && d.enumerable === undefined)) {
+          if (!h) { h = Object.create(null); __objFlags(o, NE); o[HK] = h; } h[k] = 1;
+        } else if (h && d.enumerable && h[k]) delete h[k];
+      }
+      return o;
+    }
+    return DP(o, k, d);
+  };
+  Object.getOwnPropertyDescriptor = function (o, k) {
+    var d = GOPD(o, k), h;
+    if (d && isObj(o)) {
+      if ((h = ne(o)) && h[k]) d.enumerable = false;
+      var f = __objFlags(o);
+      if (f & SE) d.configurable = false;
+      if ((f & FR) && "value" in d) d.writable = false;
+    }
+    return d;
+  };
+  Object.propertyIsEnumerable = undefined;
+  Object.prototype.propertyIsEnumerable = function (k) { var h; return __hasOwn(this, k) && !((h = ne(this)) && h[k]) && Object.keys(this).indexOf(String(k)) >= 0; };
+})();
+// i metodi della libreria (assegnati, quindi enumerabili) non compaiono in for-in/Object.keys, come nei browser
+(function () {
+  var names = ["Object", "Function", "Array", "String", "Number", "Boolean", "Symbol", "Error", "TypeError", "RangeError", "SyntaxError",
+    "ReferenceError", "EvalError", "URIError", "AggregateError", "Promise", "Map", "Set", "WeakMap", "WeakSet", "WeakRef", "Date", "RegExp",
+    "ArrayBuffer", "SharedArrayBuffer", "DataView", "Int8Array", "Uint8Array", "Uint8ClampedArray", "Int16Array", "Uint16Array", "Int32Array",
+    "Uint32Array", "Float32Array", "Float64Array", "BigInt", "Iterator", "Proxy", "FinalizationRegistry"], i, c;
+  for (i = 0; i < names.length; i++) { c = globalThis[names[i]]; if (c) { __objFlags(c, 4096); if (c.prototype) __objFlags(c.prototype, 4096); } }
+  [Math, JSON, Reflect, Atomics, Intl, Object.getPrototypeOf(Int8Array.prototype), Object.getPrototypeOf(function* () { }()),
+   Object.getPrototypeOf(Object.getPrototypeOf(function* () { }()))].forEach(function (o) { if (o) __objFlags(o, 4096); });
 })();

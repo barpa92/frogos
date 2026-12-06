@@ -1,0 +1,7 @@
+dom: onclick in el true null true
+dom: once
+dom: handleEvent click
+dom: handleEvent click
+dom: contatore 2
+dom: primo
+dom: proprieta onclick

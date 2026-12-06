@@ -1,0 +1,13 @@
+dom: b.js carica 1
+dom: a.js carica, dimmiA: function
+dom: vivo 0 0
+dom: vivo dopo 2 2
+dom: ciclo a+b Afunction
+dom: export * e rinominato 42 42 42 predefinito
+dom: assegnare un import TypeError
+dom: commenti 3 8 k
+dom: template 11 2
+dom: frammento inserito 5 2
+dom: before senza genitore ok
+dom: privati true false 1
+dom: descrittore function

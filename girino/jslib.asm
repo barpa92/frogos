@@ -19,6 +19,7 @@ extern str_empty, str_undefined, num_to_str, call_function, collect_keys, parse_
 extern keys_all, global_scope, scope_find
 extern ta_elsize, ta_rawload, ta_rawstore
 extern pow_d, fmod_d, fn_prototype, js_run_script, throw_type, make_error, js_throw
+extern has_property, live_scope, get_index, script_url_c, script_id, script_register
 extern num_is_int, str_to_num, js_typeof, get_member, arr_bad_len, arr_too_big
 
 %macro ARG 2                    ; ARG registro, indice -> il valore, o undefined
@@ -60,6 +61,7 @@ c_RangeError: db "RangeError", 0
 c_ReferenceError: db "ReferenceError", 0
 c_SyntaxError: db "SyntaxError", 0
 c_EvalError: db "EvalError", 0
+c_cause:    db "cause", 0
 c_Math:     db "Math", 0
 c_PI:       db "PI", 0
 c_E:        db "E", 0
@@ -537,10 +539,33 @@ nat_Error:
     push r12
     mov rbx, rsi
     mov r12, rdx
+    push rdi
     mov rdi, rcx
     call fn_prototype
+    pop rdi                     ; this gia' figlio di F.prototype (new, o super() di una sottoclasse): si usa lui
+    mov r8, rdi
+    shr r8, 48
+    cmp r8d, 0xFFFB
+    jne .mk
+    mov r8, PTR_MASK
+    and r8, rdi
+    mov r9, [r8 + O_PROTO]
+.pc:
+    test r9, r9
+    jz .mk
+    cmp r9, rax
+    je .usethis
+    mov r9, [r9 + O_PROTO]
+    jmp .pc
+.usethis:
+    cmp dword [r8 + O_CLASS], C_OBJECT
+    jne .mk
+    mov rax, r8
+    jmp .have
+.mk:
     mov rdi, rax
     call obj_new
+.have:
     mov dword [rax + O_CLASS], C_ERROR
     push rax
     test r12, r12
@@ -549,12 +574,42 @@ nat_Error:
     mov rax, rdi
     shr rax, 48
     cmp eax, 0xFFF9
-    je .done
+    je .opts
     call to_string
     mov rdx, STR_TAG
     or rdx, rax
     mov rdi, [rsp]
     mov rsi, [k_message]
+    call obj_put
+.opts:                          ; new Error(m, { cause })
+    cmp r12, 2
+    jb .done
+    mov rdi, [rbx + 8]
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .done
+    lea rdi, [c_cause]
+    call intern_c
+    push rax
+    push rax
+    mov rdi, [rbx + 8]
+    mov rcx, PTR_MASK
+    and rdi, rcx
+    mov rsi, rax
+    call has_property
+    pop rsi
+    pop rsi
+    test eax, eax
+    jz .done
+    push rsi
+    push rsi
+    mov rdi, [rbx + 8]
+    call get_member
+    pop rsi
+    pop rsi
+    mov rdx, rax
+    mov rdi, [rsp]
     call obj_put
 .done:
     pop rax
@@ -690,6 +745,8 @@ nat_push:
     mov rbx, rdi
     mov rcx, PTR_MASK
     and rbx, rcx
+    test dword [rbx + O_FLAGS], OF_NOEXT
+    jnz .frz
     mov r12, rsi
     mov r13, rdx
     xor ecx, ecx
@@ -711,6 +768,10 @@ nat_push:
     pop r12
     pop rbx
     ret
+.frz:
+    lea rdi, [c_noext]
+    call throw_type
+c_noext: db "Cannot add property, object is not extensible", 0
 nat_pop:
     call is_real_array
     jnz .arr
@@ -1906,15 +1967,42 @@ nat_create:
 %endmacro
 
 ; __runScript(testo): esegue codice come uno script (usato dal caricatore dei moduli e da Function)
+; __runScript(testo, url): con l'URL gli errori e le tracce dicono [url:riga] (moduli)
 nat_runscript:
-    mov rdi, [rsi]
+    push rbx
+    push r12
+    push r13
+    mov rbx, rsi
+    mov r12, [script_url_c]
+    mov r13d, [script_id]
+    cmp rdx, 2
+    jb .nourl
+    mov rdi, [rbx + 8]
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFA
+    jne .nourl
+    mov rax, PTR_MASK
+    and rdi, rax
+    add rdi, JS_DATA
+    mov [script_url_c], rdi
+    call script_register
+.nourl:
+    mov rdi, [rbx]
     call to_string
+    push rax
     push rax
     lea rdi, [rax + JS_DATA]
     mov esi, [rax + JS_LEN]
     call js_run_script
     pop rax
+    pop rax
+    mov [script_url_c], r12
+    mov [script_id], r13d
     mov rax, V_UNDEF
+    pop r13
+    pop r12
+    pop rbx
     ret
 
 nat_isascii:                    ; __isAscii(s)
@@ -1929,6 +2017,59 @@ nat_isascii:                    ; __isAscii(s)
     ret
 
 ; __charCodeAt(s, i): unita' UTF-16 in posizione i;  __codePointAt(s, i): come charCodeAt ma una coppia intera da un solo punto
+; __codes(s): l'array delle unita' UTF-16 di s (le regex lo usano invece di charCodeAt a ogni passo)
+nat_codes:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r10, PTR_MASK
+    STRARG rbx, 0
+    xor edi, edi
+    call arr_new
+    mov r12, rax
+    xor r13d, r13d                  ; scarto in byte
+.l:
+    cmp r13d, [rbx + JS_LEN]
+    jae .d
+    movzx eax, byte [rbx + JS_DATA + r13]
+    cmp eax, 0x80
+    jae .mb
+    inc r13d
+    jmp .put
+.mb:
+    mov rdi, rbx
+    mov esi, r13d
+    call decode_at
+    add r13d, edx
+    cmp eax, 0x10000
+    jb .put
+    sub eax, 0x10000
+    mov r14d, eax
+    shr eax, 10
+    add eax, 0xD800
+    cvtsi2sd xmm0, eax
+    movq rsi, xmm0
+    mov rdi, r12
+    call arr_push
+    mov eax, r14d
+    and eax, 0x3FF
+    add eax, 0xDC00
+.put:
+    cvtsi2sd xmm0, eax
+    movq rsi, xmm0
+    mov rdi, r12
+    call arr_push
+    jmp .l
+.d:
+    mov rax, OBJ_TAG
+    or rax, r12
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 nat_charcodeat:
     xor r11d, r11d
     jmp ccp
@@ -2145,6 +2286,39 @@ nat_tostr:                      ; Object.prototype.toString: il testo di this
     mov rcx, STR_TAG
     or rax, rcx
     ret
+; __objFlags(o, bit): aggiunge i bit (OF_FROZEN...) e restituisce quelli dell'oggetto (0 per i non oggetti)
+nat_objflags:
+    mov rdi, [rsi]
+    push rsi
+    push rdx
+    call aobj
+    pop rdx
+    pop rsi
+    test rax, rax
+    jz .z
+    cmp dword [rax + O_CLASS], C_TYPED      ; i tipizzati usano O_FLAGS per il tipo
+    je .z
+    cmp rdx, 2
+    jb .get
+    push rax
+    mov rdi, [rsi + 8]
+    call anum
+    mov ecx, eax
+    pop rax
+    and ecx, OF_USER
+    or [rax + O_FLAGS], ecx
+.get:
+    mov eax, [rax + O_FLAGS]
+    and eax, OF_USER
+    jmp anumret
+.z:
+    xor eax, eax
+    jmp anumret
+
+nat_objtag:                     ; Object.prototype.toString: "[object Tipo]" (calcolato da __objTag)
+    lea rcx, [c_objtag]
+    jmp generic_call
+c_objtag: db "__objTag", 0
 nat_numstr:
     mov rdi, [rsi]
     call to_string
@@ -2157,6 +2331,21 @@ js_lib_init:
     push rbx
     push r12
     call big_init
+    ; i prototipi della libreria: i loro metodi non sono enumerabili (for-in, Object.keys)
+    mov rax, [proto_object]
+    or dword [rax + O_FLAGS], OF_ALLNE
+    mov rax, [proto_function]
+    or dword [rax + O_FLAGS], OF_ALLNE
+    mov rax, [proto_array]
+    or dword [rax + O_FLAGS], OF_ALLNE
+    mov rax, [proto_string]
+    or dword [rax + O_FLAGS], OF_ALLNE
+    mov rax, [proto_number]
+    or dword [rax + O_FLAGS], OF_ALLNE
+    mov rax, [proto_boolean]
+    or dword [rax + O_FLAGS], OF_ALLNE
+    mov rax, [proto_error]
+    or dword [rax + O_FLAGS], OF_ALLNE
     ; prototipo dei generatori
     mov rdi, [proto_object]
     call obj_new
@@ -2318,15 +2507,175 @@ js_lib_init:
     DEF [global_obj], "__fname", nat_fname
     DEF [global_obj], "__now", nat_now
     DEF [global_obj], "__str", nat_numstr
+    DEF [global_obj], "__pxNew", nat_pxnew
+    DEF [global_obj], "__pxTarget", nat_pxtarget
+    DEF [global_obj], "__pxHandler", nat_pxhandler
+    DEF [global_obj], "__pxRevoke", nat_pxrevoke
+    DEF [global_obj], "__getr", nat_getr
+    DEF [global_obj], "__liveScope", live_scope
+    DEF [global_obj], "__objFlags", nat_objflags
+    DEF [global_obj], "__codes", nat_codes
     DEF [proto_function], "call", nat_call
     DEF [proto_function], "apply", nat_apply
-    DEF [proto_object], "toString", nat_tostr
+    DEF [proto_object], "toString", nat_objtag
+    DEF [proto_error], "toString", nat_tostr
+    DEF [proto_function], "toString", nat_tostr
     DEF [proto_array], "push", nat_push
     DEF [proto_array], "pop", nat_pop
     ; il prelude
     lea rdi, [prelude]
     mov esi, prelude_end - prelude
     call js_run_script
+    pop r12
+    pop rbx
+    ret
+
+; ---- Proxy ------------------------------------------------------------------------------
+; Un Proxy e' un oggetto C_PROXY: O_X = bersaglio, O_Y = gestore. Le operazioni del motore
+; (get_member, set_member, has_property, delete, chiavi, chiamata, new) chiamano le funzioni
+; del prelude __pxGet, __pxSet... che applicano le trappole del gestore (o ripiegano sul bersaglio).
+section .rodata
+px_n0: db "__pxGet", 0
+px_n1: db "__pxSet", 0
+px_n2: db "__pxHas", 0
+px_n3: db "__pxDel", 0
+px_n4: db "__pxKeys", 0
+px_n5: db "__pxApply", 0
+px_n6: db "__pxConstruct", 0
+align 8
+px_names: dq px_n0, px_n1, px_n2, px_n3, px_n4, px_n5, px_n6
+section .bss
+px_fns: resq 8
+section .text
+global px_call
+; px_call: edi = quale (PX_*), rsi = argomenti, edx = quanti -> rax (conserva rbx, rbp, r12-r15)
+px_call:
+    push rbx
+    push r12
+    push r13
+    mov ebx, edi
+    mov r12, rsi
+    mov r13, rdx
+    mov rax, [px_fns + rbx*8]
+    test rax, rax
+    jnz .have
+    lea rcx, [px_names]
+    mov rdi, [rcx + rbx*8]
+    call intern_c
+    mov rsi, rax
+    mov rdi, [global_scope]
+    call scope_find
+    mov rax, [rax + 8]
+    mov [px_fns + rbx*8], rax
+.have:
+    mov rdi, rax
+    mov rsi, V_UNDEF
+    mov rdx, r12
+    mov rcx, r13
+    call call_function
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+nat_pxnew:                      ; __pxNew(bersaglio, gestore)
+    push rbx
+    push r12
+    mov rbx, [rsi]
+    mov r12, [rsi + 8]
+    mov rdi, rbx
+    call aobj
+    mov rdi, [rax + O_PROTO]    ; per instanceof: il prototipo del bersaglio
+    call obj_new
+    mov dword [rax + O_CLASS], C_PROXY
+    mov [rax + O_X], rbx
+    mov [rax + O_Y], r12
+    mov rcx, OBJ_TAG
+    or rax, rcx
+    pop r12
+    pop rbx
+    ret
+nat_pxtarget:                   ; __pxTarget(p) -> bersaglio (undefined se p non e' un Proxy)
+    mov rdi, [rsi]
+    call aobj
+    test rax, rax
+    jz .u
+    cmp dword [rax + O_CLASS], C_PROXY
+    jne .u
+    mov rax, [rax + O_X]
+    ret
+.u:
+    mov rax, V_UNDEF
+    ret
+nat_pxhandler:                  ; __pxHandler(p) -> gestore (null se revocato)
+    mov rdi, [rsi]
+    call aobj
+    test rax, rax
+    jz .u
+    cmp dword [rax + O_CLASS], C_PROXY
+    jne .u
+    mov rax, [rax + O_Y]
+    ret
+.u:
+    mov rax, V_UNDEF
+    ret
+nat_pxrevoke:
+    mov rdi, [rsi]
+    call aobj
+    test rax, rax
+    jz .u
+    cmp dword [rax + O_CLASS], C_PROXY
+    jne .u
+    mov rcx, V_NULL
+    mov [rax + O_Y], rcx
+.u:
+    mov rax, V_UNDEF
+    ret
+; __getr(o, k, ricevente): o[k], ma un getter trovato riceve "ricevente" come this
+nat_getr:
+    push rbx
+    push r12
+    push r13
+    mov rbx, [rsi]
+    mov rdi, [rsi + 8]
+    mov r13, [rsi + 16]
+    push rdi
+    push rdi
+    call key_from_value
+    mov r12, rax
+    mov rdi, rbx
+    call aobj
+    test rax, rax
+    jz .plain
+    cmp dword [rax + O_CLASS], C_PROXY
+    je .plain
+    mov rdi, rax
+    mov rsi, r12
+    call obj_get
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .plain
+    mov rcx, PTR_MASK
+    and rcx, rax
+    cmp dword [rcx + O_CLASS], C_ACCESSOR
+    jne .plain
+    mov rdi, [rcx + O_X]
+    mov rax, V_UNDEF
+    cmp rdi, rax
+    je .r
+    mov rsi, r13
+    xor edx, edx
+    xor ecx, ecx
+    call call_function
+    jmp .r
+.plain:
+    mov rdi, rbx
+    mov rsi, [rsp]
+    call get_index
+.r:
+    add rsp, 16
+    pop r13
     pop r12
     pop rbx
     ret

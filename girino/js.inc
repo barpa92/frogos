@@ -8,6 +8,7 @@ V_NULL      equ 0xFFF9000000000001
 V_FALSE     equ 0xFFF9000000000002
 V_TRUE      equ 0xFFF9000000000003
 V_SHORT     equ 0xFFF9000000000009  ; interno: catena con ?. interrotta (diventa undefined alla fine)
+V_GENRET    equ 0xFFF900000000000A  ; interno: "eccezione" che chiude un generatore con return(v) (salta i catch, esegue i finally)
 STR_TAG     equ 0xFFFA000000000000
 OBJ_TAG     equ 0xFFFB000000000000
 PTR_MASK    equ 0x0000FFFFFFFFFFFF
@@ -22,7 +23,13 @@ JS_DATA     equ 8
 O_CLASS     equ 0               ; dword
 O_FLAGS     equ 4               ; dword
 OF_METHOD   equ 16              ; funzione: metodo di classe (non enumerabile dove la classe lo mette)
-OF_CLASSHOME equ 64             ; prototype o costruttore di una classe: i suoi metodi non si elencano
+OF_CLASSHOME equ 64
+OF_FROZEN   equ 256             ; Object.freeze: le proprieta' proprie non si scrivono
+OF_NOEXT    equ 512             ; preventExtensions (anche seal/freeze): niente proprieta' nuove
+OF_SEALED   equ 1024            ; seal/freeze: niente delete
+OF_NONENUM  equ 2048            ; ha chiavi non enumerabili, elencate nell'oggetto nascosto "\x01ne"
+OF_ALLNE    equ 4096            ; nessuna chiave enumerabile (prototipi e costruttori della libreria)
+OF_USER     equ OF_FROZEN | OF_NOEXT | OF_SEALED | OF_NONENUM | OF_ALLNE             ; prototype o costruttore di una classe: i suoi metodi non si elencano
 O_PROTO     equ 8
 O_PROPS     equ 16              ; coppie (chiave interna, valore), 16 byte ciascuna
 O_COUNT     equ 24              ; dword
@@ -45,7 +52,17 @@ C_ABUF      equ 9               ; ArrayBuffer: O_X = byte (blocco di dati), O_LE
 C_TYPED     equ 10              ; Uint8Array...: O_X = primo elemento, O_LENGTH = elementi, O_FLAGS = tipo, O_Y = ArrayBuffer
 C_GENERATOR equ 8               ; O_X = blocco di controllo del generatore
 C_BIGINT    equ 11              ; BigInt: O_X = 64 bit bassi, O_Y = alti (complemento a due a 128 bit)
+C_PROXY     equ 12              ; Proxy: O_X = bersaglio (valore), O_Y = gestore (valore, null se revocato)
 C_ACCESSOR  equ 7               ; coppia getter (O_X) / setter (O_Y): vive come valore di una proprieta'
+
+; funzioni del prelude che applicano le trappole dei Proxy (px_call)
+PX_GET      equ 0
+PX_SET      equ 1
+PX_HAS      equ 2
+PX_DEL      equ 3
+PX_KEYS     equ 4
+PX_APPLY    equ 5
+PX_NEW      equ 6
 
 ; ambiente (variabili locali): genitore, variabili, "this"
 SC_PARENT   equ 0
@@ -55,7 +72,8 @@ SC_VARS     equ 16              ; coppie (nome | 1 se const, valore)
 SC_THIS     equ 24
 SC_KIND     equ 32              ; 1 = ambiente di funzione (o globale): li' vanno le var
 SC_HASH     equ 40              ; indice a hash dei nomi (ambienti grandi), o 0
-SC_NT       equ 48              ; ambienti di funzione: new.target (undefined se senza new)
+SC_NT       equ 48              ; ambienti di funzione: new.target (undefined se senza new); with: l'oggetto
+SK_WITH     equ 2               ; SC_KIND di un ambiente with: i nomi si cercano prima nell'oggetto
 SC_SIZEOF   equ 56
 
 ; nodo dell'albero
@@ -80,6 +98,7 @@ JF_LET      equ 32
 JF_GEN      equ 64              ; function* (anche async: e' un generatore pilotato da una Promise)
 JF_ASYNC    equ 128
 JF_STRICT   equ 256             ; codice strict: this resta undefined nelle chiamate semplici
+JF_AGEN     equ 512             ; async function*: la pilota __asyncGenRun (gli yield sono marcati, flag 4)
 
 ; tipi di nodo: espressioni
 E_NUM       equ 1
@@ -136,7 +155,8 @@ S_EMPTY     equ 55
 S_DECL      equ 56              ; dichiarazione: nome (a), inizializzazione (b)
 S_CASE      equ 57
 S_LABEL     equ 58              ; nome (a), istruzione (b)
-J_TYPES     equ 59
+S_WITH      equ 59              ; with (oggetto (a)) istruzione (b)
+J_TYPES     equ 60
 
 ; operatori (codici dei "punteggiatori")
 P_EQ3       equ 128

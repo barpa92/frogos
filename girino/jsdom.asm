@@ -950,6 +950,14 @@ section .text
 
 g_nodetype:
     mov eax, [rdi + N_TYPE]
+    cmp eax, NT_ELEMENT         ; un frammento (DocumentFragment) e' un elemento "#document-fragment": 11
+    jne v_num_u
+    cmp qword [rdi + N_TLEN], 18
+    jne v_num_u
+    mov rcx, [rdi + N_TEXT]
+    cmp byte [rcx], '#'
+    jne v_num_u
+    mov eax, 11
     jmp v_num_u
 v_num_u:
     mov eax, eax
@@ -982,6 +990,10 @@ g_nodename:
     push rsi
     call str_new
     pop rcx
+    cmp byte [rax + JS_DATA], '#'   ; #document-fragment resta minuscolo
+    jne .up
+    xor ecx, ecx
+.up:
     lea rdx, [rax + JS_DATA]
     push rax
 .u:

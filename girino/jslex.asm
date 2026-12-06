@@ -533,6 +533,8 @@ next_token:
     inc rsi
     jmp .ws
 .w1:
+    cmp al, 1                   ; nome privato gia' marcato (#x -> byte 1): non e' spazio
+    je .tok
     cmp al, ' '
     ja .w2
     inc rsi
@@ -661,8 +663,11 @@ next_token:
     mov rdx, [lx_end]
 .noslash:
     movzx eax, byte [rsi]
+    cmp al, 1                   ; #x gia' visto (rilettura dopo un tentativo di freccia)
+    je .hash
     cmp al, '#'
     jne .nohash
+.hash:
     mov rbx, rsi                ; nome privato #x: un identificatore come gli altri,
     mov byte [rsi], 1           ; ma con un primo byte che nessuno scrive: resta invisibile a keys/for-in
     inc rsi

@@ -10,6 +10,7 @@ bits 64
 %include "g.inc"
 %include "js.inc"
 
+extern px_call, gc_blk_cap, galloc_str, concat_needs_merge
 extern gc_free_last, galloc, palloc, str_new, str_from_c, str_concat, intern_c, intern_str, intern_bytes
 extern def_accessor
 extern obj_new, arr_new, arr_push, obj_find, obj_get, obj_put, get_member, set_member
@@ -29,6 +30,16 @@ handler_top:    resq 1
 exc_val:        resq 1
 ret_val:        resq 1
 call_depth:     resq 1
+sb_val:         resq 1          ; s += x: la stringa che cresce sul posto (nessun altro la conosce)
+sb_slot:        resq 1          ; ...e la coppia (nome, valore) dell'ambiente che la contiene
+with_pair:      resq 2          ; coppia provvisoria (nome, valore) per i nomi trovati in un with
+with_obj:       resq 1
+k_ne:           resq 1
+k_hasinst:      resq 1
+k_retkw:        resq 1
+eval_scope:     resq 1          ; dove gira il codice dell'eval diretto in corso (valore di completamento)
+k_evalname:     resq 1
+direct_eval_scope: resq 1    ; eval diretto: l'ambiente di chi chiama (lo consuma nat_eval)          ; la chiave nascosta "\x01ne" (elenco delle non enumerabili)
 global_scope:   resq 1
 cur_scope_hint: resq 1
 keys_all:       resb 1          ; collect_keys: 1 = anche le non enumerabili
@@ -74,6 +85,7 @@ global make_error, scope_new, scope_define, get_var, set_var, call_function, run
 global eval, exec, exec_list, report_exception, report_prefixed, trace_calls
 global to_str_hook_native, make_closure, lookup_this, iterate_to_array, has_property, to_int32
 global scope_find_local, fn_prototype_get, throw_type_set, keys_all
+global live_scope, has_property
 global collect_keys, parse_index, fmod_d, copy_props, js_run_script, js_call_safe, js_page_init, instance_of, throw_not_function_str, pow_d, fn_prototype, binop_apply, new_flag, scope_find, get_var_soft
 
 ; ============================================================================
@@ -600,7 +612,7 @@ scope_define:
     mov r12, rsi
     mov r13, rdx
     mov r8, rsi
-    and r8, -2
+    and r8, -4
     mov ecx, [rbx + SC_COUNT]
     cmp ecx, SC_HMIN
     jb .lin
@@ -617,7 +629,7 @@ scope_define:
     test ecx, ecx
     jz .add
     mov rdx, [rax]
-    and rdx, -2
+    and rdx, -4
     cmp rdx, r8
     je .set
     add rax, 16
@@ -668,7 +680,7 @@ scope_define:
     mov r9d, [r8]
     dec r9d
     mov rax, r12
-    and rax, -2
+    and rax, -4
     shr rax, 4
     imul eax, eax, 0x9E3779B1
     mov edx, eax
@@ -730,7 +742,7 @@ sc_hfind:
     shl rdx, 4
     add rdx, r10
     mov rcx, [rdx]
-    and rcx, -2
+    and rcx, -4
     cmp rcx, rsi
     je .f
     inc eax
@@ -771,7 +783,7 @@ sc_hfind:
     shl rcx, 4
     add rcx, [rbx + SC_VARS]
     mov rax, [rcx]
-    and rax, -2
+    and rax, -4
     shr rax, 4
     imul eax, eax, 0x9E3779B1
     mov edx, eax
@@ -794,10 +806,29 @@ sc_hfind:
     mov r8, [rdi + SC_HASH]
     jmp .have
 
+; scope_find / scope_find_local: chi trova una variabile puo' tenersene il valore: se e' la stringa
+; dell'accumulo (sb_val), questa smette di crescere sul posto
+%macro SBCLR 0
+    test rax, rax
+    jz %%n
+    push rcx
+    mov rcx, [rax + 8]
+    cmp rcx, [sb_val]
+    pop rcx
+    jne %%n
+    mov qword [sb_val], 0
+%%n:
+%endmacro
 scope_find:
+    call scope_find0
+    SBCLR
+    ret
+scope_find0:
 .l:
     test rdi, rdi
     jz .no
+    cmp qword [rdi + SC_KIND], SK_WITH
+    je .with
     mov ecx, [rdi + SC_COUNT]
     cmp ecx, SC_HMIN
     jb .lin
@@ -811,7 +842,7 @@ scope_find:
     test ecx, ecx
     jz .up
     mov rdx, [rax]
-    and rdx, -2
+    and rdx, -4
     cmp rdx, rsi
     je .r
     add rax, 16
@@ -824,6 +855,141 @@ scope_find:
     xor eax, eax
 .r:
     ret
+.with:                          ; ambiente with: se l'oggetto ha il nome, una coppia provvisoria
+    push rdi                    ; (with_pair) col valore letto; set_var la riconosce e scrive nell'oggetto
+    push rsi
+    push rdx
+    push r8
+    push r9
+    push r10
+    push r11
+    call with_lookup
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rdx
+    pop rsi
+    pop rdi
+    test rax, rax
+    jnz .r
+    jmp .up
+
+; with_lookup: rdi = ambiente with, rsi = nome -> rax = with_pair (riempita) o 0
+with_lookup:
+    push rbx
+    push r12
+    mov r12, rsi
+    mov rbx, [rdi + SC_NT]
+    mov rdi, PTR_MASK
+    and rdi, rbx
+    call has_property
+    test eax, eax
+    jz .no
+    mov rdi, rbx
+    mov rsi, r12
+    call get_member
+    mov [with_pair + 8], rax
+    mov [with_pair], r12
+    mov [with_obj], rbx
+    lea rax, [with_pair]
+    pop r12
+    pop rbx
+    ret
+.no:
+    xor eax, eax
+    pop r12
+    pop rbx
+    ret
+
+; live_val: rax = coppia di un ambiente -> rax = valore. Un import di un modulo (bit 1 della chiave) vale
+; ref.O_X[ref.O_Y]: il binding e' vivo (l'esportatore puo' cambiarlo dopo). Conserva tutti i registri.
+live_val:
+    test byte [rax], 2
+    jnz .live
+    mov rax, [rax + 8]
+    cmp rax, [sb_val]
+    jne .r
+    mov qword [sb_val], 0
+.r:
+    ret
+.live:
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    push r8
+    push r9
+    push r10
+    push r11
+    mov rax, [rax + 8]
+    mov rcx, PTR_MASK
+    and rax, rcx
+    mov rdi, [rax + O_X]
+    mov rsi, [rax + O_Y]
+    call get_member
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    ret
+
+; live_scope (nativa __liveScope(f, [locale, esportazioni, nome, ...])): mette sopra l'ambiente della funzione f
+; un ambiente con i binding vivi degli import (costanti: assegnarli e' un TypeError, come in ES)
+live_scope:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov rbx, [rsi]
+    mov r12, [rsi + 8]
+    mov rax, PTR_MASK
+    and rbx, rax
+    and r12, rax
+    mov rdi, [rbx + O_SCOPE]
+    call scope_new
+    mov r13, rax
+    xor r14d, r14d
+.l:
+    lea eax, [r14d + 2]
+    cmp eax, [r12 + O_LENGTH]
+    jae .d
+    mov rdi, 0
+    call obj_new
+    mov rcx, [r12 + O_X]
+    mov rdx, [rcx + r14*8 + 8]
+    mov [rax + O_X], rdx
+    mov rdi, [rcx + r14*8 + 16]
+    push rax
+    call key_from_value
+    mov rdx, rax
+    pop rax
+    mov [rax + O_Y], rdx
+    mov rdx, OBJ_TAG
+    or rdx, rax
+    mov rcx, [r12 + O_X]
+    mov rdi, [rcx + r14*8]
+    push rdx
+    call key_from_value
+    pop rdx
+    mov rsi, rax
+    or rsi, 3
+    mov rdi, r13
+    call scope_define
+    add r14d, 3
+    jmp .l
+.d:
+    mov [rbx + O_SCOPE], r13
+    mov rax, V_UNDEF
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
 
 get_var:                        ; rdi = ambiente, rsi = nome -> rax
     push rsi
@@ -831,8 +997,7 @@ get_var:                        ; rdi = ambiente, rsi = nome -> rax
     pop rsi
     test rax, rax
     jz .global
-    mov rax, [rax + 8]
-    ret
+    jmp live_val
 .global:
     mov rdi, [global_obj]
     push rsi
@@ -853,7 +1018,7 @@ get_var_soft:                   ; -> rax = valore, edx = 1 se esiste
     pop rsi
     test rax, rax
     jz .global
-    mov rax, [rax + 8]
+    call live_val
     mov edx, 1
     ret
 .global:
@@ -876,9 +1041,17 @@ set_var:                        ; rdi = ambiente, rsi = nome, rdx = valore
     pop rsi
     test rax, rax
     jz .global
+    lea rcx, [with_pair]
+    cmp rax, rcx
+    je .with
     test byte [rax], 1
     jnz .const
     mov [rax + 8], rdx
+    pop rbx
+    ret
+.with:                          ; nome trovato in un oggetto di with: si scrive li'
+    mov rdi, [with_obj]
+    call set_member
     pop rbx
     ret
 .const:
@@ -970,6 +1143,8 @@ call_function:
     mov eax, [r12 + O_CLASS]
     cmp eax, C_NATIVE
     je .native
+    cmp eax, C_PROXY
+    je .proxy
     cmp eax, C_FUNCTION
     jne .notfn
     ; ---- funzione scritta in JavaScript ----
@@ -995,6 +1170,10 @@ call_function:
     push rax                    ; async: il generatore lo pilota __asyncRun, che restituisce una Promise
     mov rdi, [global_scope]
     mov rsi, [asyncrun_kw]
+    test dword [rbx + JN_FLAGS], JF_AGEN
+    jz .agn
+    mov rsi, [agenrun_kw]       ; async function*: __asyncGenRun, che restituisce l'iteratore asincrono
+.agn:
     call scope_find
     mov rdi, [rax + 8]
     mov rsi, V_UNDEF
@@ -1198,6 +1377,33 @@ call_function:
     mov dword [new_flag], 0
     call rax
     jmp .out
+.proxy:                         ; Proxy: __pxApply(p, this, [argomenti])
+    mov dword [new_flag], 0
+    mov edi, r14d
+    call arr_new
+    mov r15, rax
+    xor ebx, ebx
+.pxa:
+    cmp rbx, r14
+    jae .pxc
+    mov rdi, r15
+    mov rsi, [r13 + rbx*8]
+    call arr_push
+    inc rbx
+    jmp .pxa
+.pxc:
+    mov rax, OBJ_TAG
+    or r15, rax
+    or rax, r12
+    push r15
+    push rbp
+    push rax
+    mov edi, PX_APPLY
+    mov rsi, rsp
+    mov edx, 3
+    call px_call
+    add rsp, 24
+    jmp .out
 .notfn:
     lea rdi, [m_notfunc]
     call throw_type
@@ -1212,6 +1418,10 @@ call_function:
 
 ; scope_find_local: come scope_find ma solo in questo ambiente
 scope_find_local:
+    call scope_find_local0
+    SBCLR
+    ret
+scope_find_local0:
     mov ecx, [rdi + SC_COUNT]
     cmp ecx, SC_HMIN
     jae sc_hfind
@@ -1220,7 +1430,7 @@ scope_find_local:
     test ecx, ecx
     jz .no
     mov rdx, [rax]
-    and rdx, -2
+    and rdx, -4
     cmp rdx, rsi
     je .r
     add rax, 16
@@ -1374,7 +1584,27 @@ nat_eval:
     push rbx
     push rbp
     push r12
+    push r13
+    push r14
     push qword [last_value]
+    push qword [eval_scope]
+    mov r13, [global_scope]     ; r13 = dove vanno le var, r14 = dove gira il codice
+    mov r14, r13
+    mov rcx, [direct_eval_scope]
+    mov qword [direct_eval_scope], 0
+    test rcx, rcx
+    jz .ind
+    mov r14, rcx                ; diretto: le var nell'ambiente della funzione che chiama
+    mov r13, rcx
+.fs:
+    cmp qword [r13 + SC_KIND], 1
+    je .ind
+    mov rdx, [r13 + SC_PARENT]
+    test rdx, rdx
+    jz .ind
+    mov r13, rdx
+    jmp .fs
+.ind:
     mov rcx, PTR_MASK
     and rax, rcx
     lea rdi, [rax + JS_DATA]
@@ -1383,11 +1613,18 @@ nat_eval:
     mov [last_value], rax
     call js_parse_program
     mov rbx, rax
-    mov rbp, [rbx + JN_D]       ; var del codice: nell'ambito globale
+    cmp r14, [global_scope]     ; diretto: let/const in un ambiente nuovo sopra quello di chi chiama
+    je .nsc
+    mov rdi, r14
+    call scope_new
+    mov r14, rax
+.nsc:
+    mov [eval_scope], r14
+    mov rbp, [rbx + JN_D]       ; var del codice
 .vl:
     test rbp, rbp
     jz .h
-    mov rdi, [global_scope]
+    mov rdi, r13
     mov rsi, [rbp + JN_A]
     push rsi
     push rsi
@@ -1396,7 +1633,7 @@ nat_eval:
     pop rsi
     test rax, rax
     jnz .vn
-    mov rdi, [global_scope]
+    mov rdi, r13
     mov rdx, V_UNDEF
     call scope_define
 .vn:
@@ -1404,21 +1641,27 @@ nat_eval:
     jmp .vl
 .h:
     mov rdi, [rbx + JN_A]
-    mov rsi, [global_scope]
+    mov rsi, r13                ; le funzioni dichiarate vanno con le var
     call hoist_functions
     mov rdi, [rbx + JN_A]
-    mov rsi, [global_scope]
+    mov rsi, r14
     call exec_list
     mov rax, [last_value]
+    pop qword [eval_scope]
     pop qword [last_value]
+    pop r14
+    pop r13
     pop r12
     pop rbp
     pop rbx
 .r:
+    mov qword [direct_eval_scope], 0
     ret
 
 ; js_page_init: prepara il mondo JavaScript di una pagina (dopo page_reset)
 js_page_init:
+    mov qword [sb_val], 0
+    mov qword [sb_slot], 0
 .gs:
     mov r8, [gen_reg]          ; pile di generatori rimaste dalla pagina precedente
     test r8, r8
@@ -1476,6 +1719,15 @@ js_page_init:
     lea rdi, [s_asyncrun]
     call intern_c
     mov [asyncrun_kw], rax
+    lea rdi, [s_evalname]
+    call intern_c
+    mov [k_evalname], rax
+    lea rdi, [s_agenrun]
+    call intern_c
+    mov [agenrun_kw], rax
+    lea rdi, [s_agy]
+    call intern_c
+    mov [k_agy], rax
     lea rdi, [s_regexf]
     call intern_c
     mov [regex_kw], rax
@@ -1505,6 +1757,9 @@ s_drain:    db "__drain", 0
 s_regexf:   db "__regex", 0
 s_taggedf:  db "__tagged", 0
 s_asyncrun: db "__asyncRun", 0
+s_agenrun:  db "__asyncGenRun", 0
+s_evalname: db "eval", 0
+s_agy:      db 1, "agy", 0
 m_genrun:   db "il generatore e' gia' in esecuzione", 0
 m_genout:   db "yield fuori da un generatore", 0
 m_notgen:   db "non e' un generatore", 0
@@ -1544,6 +1799,8 @@ jump_label: resq 1
 draining:   resq 1
 drain_kw:   resq 1
 asyncrun_kw: resq 1
+agenrun_kw: resq 1
+k_agy:      resq 1
 regex_kw:   resq 1
 tagged_kw:  resq 1
 cur_gen:    resq 1
@@ -2302,9 +2559,44 @@ instance_of:
     mov eax, [r12 + O_CLASS]
     cmp eax, C_FUNCTION
     je .ok
+    cmp eax, C_PROXY            ; Proxy di una funzione: il suo bersaglio
+    je .pxf
     cmp eax, C_NATIVE
     jne .bad
 .ok:
+    cmp eax, C_FUNCTION         ; static [Symbol.hasInstance](x) di una classe
+    jne .nohi
+    mov rsi, [k_hasinst]
+    test rsi, rsi
+    jnz .hk
+    lea rdi, [c_hasinst]
+    call intern_c
+    mov [k_hasinst], rax
+    mov rsi, rax
+.hk:
+    mov rdi, r12
+    call obj_get
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .nohi
+    mov rcx, PTR_MASK
+    and rcx, rax
+    cmp dword [rcx + O_CLASS], C_FUNCTION
+    jne .nohi
+    push rbx
+    push rbx
+    mov rdi, rax
+    mov rsi, OBJ_TAG
+    or rsi, r12
+    mov rdx, rsp
+    mov ecx, 1
+    call call_function
+    add rsp, 16
+    mov rdi, rax
+    call to_bool
+    jmp .r
+.nohi:
     mov rax, rbx
     shr rax, 48
     cmp eax, 0xFFFB
@@ -2335,6 +2627,12 @@ instance_of:
     pop r12
     pop rbx
     ret
+.pxf:
+    mov rsi, [r12 + O_X]
+    mov rdi, rbx
+    pop r12
+    pop rbx
+    jmp instance_of
 .bad:
     lea rdi, [m_instof]
     call throw_type
@@ -2388,6 +2686,8 @@ has_property:
 .l:
     test rbx, rbx
     jz .no
+    cmp dword [rbx + O_CLASS], C_PROXY
+    je .px
     mov rdi, rbx
     mov rsi, r12
     call obj_find
@@ -2415,6 +2715,21 @@ has_property:
     pop r12
     pop rbx
     ret
+.px:                            ; Proxy: __pxHas(p, k)
+    mov rax, OBJ_TAG
+    or rax, rbx
+    mov rcx, STR_TAG
+    or rcx, r12
+    push rcx
+    push rax
+    mov edi, PX_HAS
+    mov rsi, rsp
+    mov edx, 2
+    call px_call
+    add rsp, 16
+    mov rdi, rax
+    call to_bool
+    jmp .r
 
 ; copy_props: rdi = oggetto di destinazione (puntatore), rsi = valore sorgente
 copy_props:
@@ -2458,8 +2773,24 @@ copy_props:
     add rax, [r12 + O_PROPS]
     mov rsi, [rax]
     mov rdx, [rax + 8]
+    cmp byte [rsi + JS_DATA], 1     ; campi privati e chiavi nascoste: no
+    je .skip
+    test dword [r12 + O_FLAGS], OF_NONENUM
+    jz .put
+    push rbx
+    push rdx
+    push rsi
+    mov rbx, r12
+    call ne_has
+    pop rsi
+    pop rdx
+    pop rbx
+    test eax, eax
+    jnz .skip
+.put:
     mov rdi, rbx
     call obj_put
+.skip:
     inc r13
     jmp .pl
 .r:
@@ -2670,6 +3001,101 @@ nonenum:
 .r:
     ret
 
+; ne_has: rbx = oggetto, rsi = chiave -> eax = 1 se la chiave e' nell'elenco nascosto delle non enumerabili
+ne_has:
+    push rsi
+    mov rsi, [k_ne]
+    test rsi, rsi
+    jnz .k
+    lea rdi, [c_ne]
+    call intern_c
+    mov [k_ne], rax
+    mov rsi, rax
+.k:
+    mov rdi, rbx
+    call obj_find
+    pop rsi
+    test rax, rax
+    jz .no
+    mov rdi, [rax + 8]
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .no
+    mov rax, PTR_MASK
+    and rdi, rax
+    call obj_find
+    test rax, rax
+    jz .no
+    mov eax, 1
+    ret
+.no:
+    xor eax, eax
+    ret
+c_ne: db 1, "ne", 0
+c_hasinst: db 2, "Symbol.hasInstance", 3, "w", 0
+
+; forin_protos: rdi = oggetto, rsi = array delle chiavi (puntatore): for-in elenca anche le chiavi
+; enumerabili dei prototipi (non quelli della libreria, segnati OF_ALLNE), senza doppioni
+forin_protos:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rsi
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .r
+    mov rbx, PTR_MASK
+    and rbx, rdi
+.p:
+    mov rbx, [rbx + O_PROTO]
+    test rbx, rbx
+    jz .r
+    cmp dword [rbx + O_CLASS], C_OBJECT
+    jne .p
+    test dword [rbx + O_FLAGS], OF_ALLNE
+    jnz .p
+    cmp dword [rbx + O_COUNT], 0
+    je .p
+    xor edi, edi
+    call arr_new
+    mov r13, rax
+    mov rdi, OBJ_TAG
+    or rdi, rbx
+    mov rsi, r13
+    call collect_keys
+    xor r14d, r14d
+.k:
+    cmp r14d, [r13 + O_LENGTH]
+    jae .p
+    mov rax, [r13 + O_X]
+    mov r15, [rax + r14*8]
+    inc r14d
+    mov rax, [r12 + O_X]            ; c'e' gia'?
+    mov ecx, [r12 + O_LENGTH]
+.d:
+    test ecx, ecx
+    jz .add
+    dec ecx
+    cmp [rax + rcx*8], r15
+    je .k
+    jmp .d
+.add:
+    mov rdi, r12
+    mov rsi, r15
+    call arr_push
+    jmp .k
+.r:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 collect_keys:
     push rbx
     push r12
@@ -2691,6 +3117,8 @@ collect_keys:
     mov rbx, PTR_MASK
     and rbx, rdi
     xor r13d, r13d
+    cmp dword [rbx + O_CLASS], C_PROXY
+    je .px
     cmp dword [rbx + O_CLASS], C_ARRAY
     je .alen
     cmp dword [rbx + O_CLASS], C_TYPED      ; tipizzati: anche loro i loro indici
@@ -2741,6 +3169,24 @@ collect_keys:
     cmp dword [rbx + O_CLASS], C_NATIVE
     je .pskip
 .pn:
+    cmp byte [keys_all], 0          ; chiavi segnate non enumerabili (defineProperty)
+    jne .pn2
+    cmp dword [rbx + O_CLASS], C_TYPED
+    je .pn2
+    test dword [rbx + O_FLAGS], OF_ALLNE
+    jnz .pskip
+    test dword [rbx + O_FLAGS], OF_NONENUM
+    jz .pn2
+    cmp dword [rbx + O_CLASS], C_TYPED
+    je .pn2
+    push rax
+    push rsi
+    call ne_has
+    pop rsi
+    test eax, eax
+    pop rax
+    jnz .pskip
+.pn2:
     mov rdi, [rax + 8]
     call nonenum                    ; prototype, constructor, metodi di classe: nemmeno
     test eax, eax
@@ -2757,6 +3203,35 @@ collect_keys:
     pop r12
     pop rbx
     ret
+.px:                            ; Proxy: __pxKeys(p, modo) -> array di chiavi, aggiunte a r12
+    movzx eax, byte [keys_all]
+    cvtsi2sd xmm0, eax
+    movq rax, xmm0
+    push rax
+    push rdi
+    mov edi, PX_KEYS
+    mov rsi, rsp
+    mov edx, 2
+    call px_call
+    add rsp, 16
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .r
+    mov rbx, PTR_MASK
+    and rbx, rax
+    cmp dword [rbx + O_CLASS], C_ARRAY
+    jne .r
+    xor r13d, r13d
+.pxl:
+    cmp r13d, [rbx + O_LENGTH]
+    jae .r
+    mov rax, [rbx + O_X]
+    mov rsi, [rax + r13*8]
+    mov rdi, r12
+    call arr_push
+    inc r13
+    jmp .pxl
 
 ; copy_scope: rdi = ambiente -> rax = copia (stesse variabili, stesso genitore)
 copy_scope:
@@ -2780,6 +3255,10 @@ copy_scope:
     add rax, [rbx + SC_VARS]
     mov rsi, [rax]
     mov rdx, [rax + 8]
+    cmp rdx, [sb_val]
+    jne .nsb
+    mov qword [sb_val], 0
+.nsb:
     mov rdi, r12
     call scope_define
     inc r13
@@ -2842,10 +3321,11 @@ ev_ident:                       ; con memoria (nel nodo) di dove si e' trovato: 
     shl rdx, 4
     add rdx, [rdi + SC_VARS]
     mov rax, [rdx]
-    and rax, -2
+    and rax, -4
     cmp rax, [rbx + JN_A]
     jne .slow
-    mov rax, [rdx + 8]
+    mov rax, rdx
+    call live_val
     jmp ev_ret
 .slow:                          ; ricerca completa, contando i salti
     mov qword [rbx + JN_C], 0
@@ -2856,22 +3336,40 @@ ev_ident:                       ; con memoria (nel nodo) di dove si e' trovato: 
 .lv:
     test rdi, rdi
     jz .glob
+    cmp qword [rdi + SC_KIND], SK_WITH
+    je .with
     push rdi
     call scope_find_local
     pop rdi
     test rax, rax
     jnz .found
+.next:
     mov rdi, [rdi + SC_PARENT]
     inc r13
     jmp .lv
+.with:                          ; ambiente with: niente memoria del posto (dipende dall'oggetto)
+    bts r13, 62
+    push rdi
+    mov rsi, [rbx + JN_A]
+    call with_lookup
+    pop rdi
+    mov rsi, [rbx + JN_A]
+    test rax, rax
+    jz .next
+    mov rax, [rax + 8]
+    pop r13
+    jmp ev_ret
 .found:
+    bt r13, 62
+    jc .nocache
     mov rcx, rax
     sub rcx, [rdi + SC_VARS]
     shr rcx, 4
     mov [rbx + JN_D], rcx
     inc r13
     mov [rbx + JN_C], r13
-    mov rax, [rax + 8]
+.nocache:
+    call live_val
     pop r13
     jmp ev_ret
 .glob:
@@ -3282,8 +3780,34 @@ ev_delete:
     jne .t
     mov rdi, PTR_MASK
     and rdi, rax
+    cmp dword [rdi + O_CLASS], C_PROXY
+    je .px
+    test dword [rdi + O_FLAGS], OF_SEALED
+    jnz .sealed
     call obj_delete
 .t:
+    mov rax, V_TRUE
+    jmp ev_ret
+
+.sealed:
+    mov rax, V_FALSE
+    jmp ev_ret
+.px:                            ; Proxy: __pxDel(p, k)
+    mov rcx, STR_TAG
+    or rcx, rsi
+    push rcx
+    push rax
+    mov edi, PX_DEL
+    mov rsi, rsp
+    mov edx, 2
+    call px_call
+    add rsp, 16
+    mov rdi, rax
+    call to_bool
+    mov ecx, eax
+    mov rax, V_FALSE
+    test ecx, ecx
+    jz ev_ret
     mov rax, V_TRUE
     jmp ev_ret
 
@@ -3440,6 +3964,9 @@ ev_update:
     call scope_find
     test rax, rax
     jz .slow
+    lea rcx, [with_pair]
+    cmp rax, rcx
+    je .slow
     test byte [rax], 1
     jnz .slow
     mov rcx, [rax + 8]
@@ -3699,6 +4226,8 @@ ev_call:
     mov ecx, [rax + O_CLASS]
     cmp ecx, C_FUNCTION
     je .go
+    cmp ecx, C_PROXY
+    je .go
     cmp ecx, C_NATIVE
     jne .nf
 .go:
@@ -3712,6 +4241,25 @@ ev_call:
     mov [pending_nt], rax
     mov dword [new_flag], 1
 .go2:
+    mov rax, [rbx + JN_A]       ; eval(...) diretto: il codice vede l'ambiente di chi chiama
+    cmp dword [rax], E_IDENT
+    jne .go3
+    mov rax, [rax + JN_A]
+    cmp rax, [k_evalname]
+    jne .go3
+    mov rax, r14
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .go3
+    mov rax, PTR_MASK
+    and rax, r14
+    cmp dword [rax + O_CLASS], C_NATIVE
+    jne .go3
+    lea rcx, [nat_eval]
+    cmp [rax + O_X], rcx
+    jne .go3
+    mov [direct_eval_scope], r12
+.go3:
     mov rdi, r14
     mov rsi, r15
     mov rdx, rbp
@@ -3788,6 +4336,8 @@ ev_new:
     mov eax, [r13 + O_CLASS]
     cmp eax, C_FUNCTION
     je .ok
+    cmp eax, C_PROXY
+    je .px
     cmp eax, C_NATIVE
     jne .nf
 .ok:
@@ -3820,6 +4370,32 @@ ev_new:
     pop r14
     pop r13
     jmp ev_ret
+.px:                            ; new su un Proxy: __pxConstruct(p, [argomenti])
+    mov ecx, [rsp]
+    mov edi, ecx
+    call arr_new
+    mov r15, rax
+    xor r13d, r13d
+.pxa:
+    cmp r13, [rsp]
+    jae .pxc
+    mov rdi, r15
+    mov rsi, [rbp + r13*8]
+    call arr_push
+    inc r13
+    jmp .pxa
+.pxc:
+    add rsp, [rsp + 8]
+    mov rax, OBJ_TAG
+    or r15, rax
+    push r15
+    push r14
+    mov edi, PX_NEW
+    mov rsi, rsp
+    mov edx, 2
+    call px_call
+    add rsp, 16
+    jmp .out
 .nf:
     lea rdi, [c_ctor]
     call throw_not_function_str
@@ -4135,6 +4711,7 @@ G_DEPTH       equ 104
 G_CALLER_DEPTH equ 112
 G_PREV        equ 120
 G_REG         equ 128
+G_RETV        equ 136           ; return(v): il valore, mentre girano i finally
 G_SIZEOF      equ 144
 GEN_STACK     equ 256*1024
 
@@ -4382,9 +4959,10 @@ gen_yield:
     jne .ret
     mov rdi, rax
     call js_throw
-.ret:                           ; return(v): il generatore finisce qui
-    mov qword [rbx + G_OUTKIND], 1
-    jmp gen_leave
+.ret:                           ; return(v): si esce lanciando V_GENRET, cosi' girano i finally
+    mov [rbx + G_RETV], rax
+    mov rdi, V_GENRET
+    call js_throw
 .r:
     ret
 
@@ -4403,8 +4981,16 @@ gen_tramp:
     mov [rbx + G_XFER], rax
     jmp gen_leave
 .thrown:
-    mov qword [rbx + G_OUTKIND], 2
     mov rax, [exc_val]
+    mov rcx, V_GENRET
+    cmp rax, rcx
+    je .retv
+    mov qword [rbx + G_OUTKIND], 2
+    mov [rbx + G_XFER], rax
+    jmp gen_leave
+.retv:
+    mov qword [rbx + G_OUTKIND], 1
+    mov rax, [rbx + G_RETV]
     mov [rbx + G_XFER], rax
 gen_leave:                      ; rbx = blocco: si torna a chi ci aveva ripreso, per sempre
     mov dword [rbx + G_STATE], 3
@@ -4578,6 +5164,22 @@ ev_yield:
 .na:
     test dword [rbx + JN_FLAGS], 1
     jnz .deleg
+    test dword [rbx + JN_FLAGS], 4
+    jz .plainy
+    push rax                    ; yield di async function*: { "\x01agy": v }, per distinguerlo da await
+    push rax
+    mov rdi, [proto_object]
+    call obj_new
+    mov [rsp + 8], rax
+    mov rdi, rax
+    mov rsi, [k_agy]
+    mov rdx, [rsp]
+    call obj_put
+    pop rax
+    pop rax
+    mov rcx, OBJ_TAG
+    or rax, rcx
+.plainy:
     mov rdi, rax
     call gen_yield
     pop r13
@@ -4846,7 +5448,7 @@ exec:                           ; rdi = nodo, rsi = ambiente -> eax = esito
 .lib:
     mov eax, [rbx]
     sub eax, S_EXPR
-    cmp eax, S_LABEL - S_EXPR
+    cmp eax, S_WITH - S_EXPR
     ja ev_bad
     lea rcx, [rel ex_tab]
     jmp [rcx + rax*8]
@@ -4859,10 +5461,29 @@ ex_zero:
     jmp ex_ret
 ex_expr:
     mov rdi, [rbx + JN_A]
+    cmp dword [rdi], E_ASSIGN       ; istruzione "nome += x": accumulo di stringhe sul posto
+    jne .gen
+    cmp dword [rdi + JN_OP], P_ADDEQ
+    jne .gen
+    mov rax, [rdi + JN_A]
+    cmp dword [rax], E_IDENT
+    jne .gen
+    call sb_append
+    test eax, eax
+    jz .gen0
+    mov rax, rdx
+    jmp .cv
+.gen0:
+    mov rdi, [rbx + JN_A]
+.gen:
     mov rsi, r12
     call eval
+.cv:
     cmp r12, [global_scope]     ; valore di completamento (per eval)
+    je .c
+    cmp r12, [eval_scope]
     jne .nc
+.c:
     mov [last_value], rax
 .nc:
     xor eax, eax
@@ -4984,6 +5605,39 @@ ex_while:
     LOOPCTL ex_zero, ex_ret
     jmp .l
 
+ex_with:                        ; with (o) istruzione: un ambiente che cerca i nomi in o
+    mov rdi, [rbx + JN_A]
+    mov rsi, r12
+    call eval
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    je .obj
+    mov rcx, V_UNDEF            ; undefined/null: TypeError; altri primitivi: niente nomi
+    cmp rax, rcx
+    je .bad
+    mov rcx, V_NULL
+    cmp rax, rcx
+    je .bad
+    mov rdi, [rbx + JN_B]
+    mov rsi, r12
+    call exec
+    jmp ex_ret
+.obj:
+    push rax
+    mov rdi, r12
+    call scope_new
+    pop rcx
+    mov qword [rax + SC_KIND], SK_WITH
+    mov [rax + SC_NT], rcx
+    mov rdi, [rbx + JN_B]
+    mov rsi, rax
+    call exec
+    jmp ex_ret
+.bad:
+    lea rdi, [m_nonobj]
+    call throw_type
+
 ex_dowhile:
 .l:
     WATCHDOG
@@ -5087,7 +5741,12 @@ ex_forin:
     call iterate_to_array
     jmp .go
 .keys:
+    push rdi
+    push rsi
     call collect_keys
+    pop rsi
+    pop rdi
+    call forin_protos
 .go:
     xor ebp, ebp
 .l:
@@ -5211,8 +5870,20 @@ ex_forin:
     call scope_free
     pop rax
 .nofree:
-    LOOPCTL .zero, .out
+    LOOPCTL .close0, .close
     jmp .l
+.close0:
+    xor eax, eax
+.close:                         ; uscita anticipata (break, return): iteratore.return() se c'e'
+    test rbp, rbp
+    jns .out
+    push rax
+    push qword [ret_val]        ; il return() dell'iteratore non deve cambiare il valore restituito
+    mov rdi, r13
+    call iter_close
+    pop qword [ret_val]
+    pop rax
+    jmp .out
 .zero:
     xor eax, eax
 .out:
@@ -5221,6 +5892,181 @@ ex_forin:
     pop r14
     pop r13
     jmp ex_ret
+
+; sb_append: rdi = nodo "nome += x" (r12 = ambiente) -> eax = 1 se fatto (rdx = nuovo valore), 0 se la
+; variabile non e' una stringa semplice (allora non si e' valutato nulla). La stringa risultato ha spazio in
+; piu' (il doppio): finche' nessuno legge la variabile (scope_find, live_val), i += seguenti scrivono in coda.
+sb_append:
+    push rbx
+    push r13
+    push r14
+    push r15
+    push rbp
+    mov rbx, rdi
+    mov rax, [rbx + JN_A]
+    mov r13, [rax + JN_A]           ; il nome
+    mov rdi, r12
+    mov rsi, r13
+    call scope_find0
+    test rax, rax
+    jz .bail
+    lea rcx, [with_pair]
+    cmp rax, rcx
+    je .bail
+    test byte [rax], 3              ; costante o binding vivo: la via normale
+    jnz .bail
+    mov r14, [rax + 8]
+    mov rcx, r14
+    shr rcx, 48
+    cmp ecx, 0xFFFA
+    jne .bail
+    mov rdi, [rbx + JN_B]           ; da qui si deve finire: x
+    mov rsi, r12
+    call eval
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFA
+    je .xs
+    mov rdi, STR_TAG                ; non stringa: "" + x (ToPrimitive come per +)
+    or rdi, [str_empty]
+    mov rsi, rax
+    call js_add
+.xs:
+    mov r15, PTR_MASK
+    and r15, rax
+    mov rdi, r12                    ; di nuovo la coppia (x puo' aver aggiunto variabili)
+    mov rsi, r13
+    call scope_find0
+    test rax, rax
+    jz .setv
+    mov rbp, rax
+    mov rdi, PTR_MASK
+    and rdi, r14
+    mov rsi, r15
+    call concat_needs_merge
+    jnz .merge
+    cmp r14, [sb_val]
+    jne .copy
+    cmp rbp, [sb_slot]
+    jne .copy
+    cmp [rbp + 8], r14
+    jne .copy
+    mov rdi, PTR_MASK
+    and rdi, r14
+    call gc_blk_cap
+    mov ecx, [rdi + JS_LEN]
+    mov edx, [r15 + JS_LEN]
+    lea r8, [rcx + rdx + JS_DATA + 1]
+    cmp rax, r8
+    jb .copy
+    lea rax, [rdi + JS_DATA]        ; c'e' posto: in coda
+    add rax, rcx
+    add [rdi + JS_LEN], edx
+    mov dword [rdi + JS_HASH], 0
+    mov rdi, rax
+    lea rsi, [r15 + JS_DATA]
+    mov ecx, edx
+    rep movsb
+    mov byte [rdi], 0
+    mov rdx, r14
+    jmp .ok
+.copy:
+    mov rax, PTR_MASK
+    and rax, r14
+    mov ecx, [rax + JS_LEN]
+    add ecx, [r15 + JS_LEN]
+    mov r8, rcx
+    lea rdi, [rcx*2 + 64 + JS_DATA + 1]     ; il doppio dello spazio
+    push r8
+    push r8
+    call galloc_str
+    pop r8
+    pop r8
+    mov [rax + JS_LEN], r8d
+    mov dword [rax + JS_HASH], 0
+    push rax
+    lea rdi, [rax + JS_DATA]
+    mov rsi, PTR_MASK
+    and rsi, r14
+    mov ecx, [rsi + JS_LEN]
+    add rsi, JS_DATA
+    rep movsb
+    lea rsi, [r15 + JS_DATA]
+    mov ecx, [r15 + JS_LEN]
+    rep movsb
+    mov byte [rdi], 0
+    pop rdx
+    mov rax, STR_TAG
+    or rdx, rax
+    mov [rbp + 8], rdx
+    mov [sb_val], rdx
+    mov [sb_slot], rbp
+    jmp .ok
+.merge:                             ; surrogati da unire: la via normale, senza accumulo
+    mov rdi, PTR_MASK
+    and rdi, r14
+    mov rsi, r15
+    call str_concat
+    mov rdx, STR_TAG
+    or rdx, rax
+    mov [rbp + 8], rdx
+    jmp .ok
+.setv:                              ; la variabile e' sparita (non dovrebbe): set_var
+    mov rdi, PTR_MASK
+    and rdi, r14
+    mov rsi, r15
+    call str_concat
+    mov rdx, STR_TAG
+    or rdx, rax
+    push rdx
+    push rdx
+    mov rdi, r12
+    mov rsi, r13
+    call set_var
+    pop rdx
+    pop rdx
+.ok:
+    mov eax, 1
+    jmp .out
+.bail:
+    xor eax, eax
+.out:
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    pop rbx
+    ret
+
+; iter_close: rdi = iteratore: chiama il suo return() se c'e'
+iter_close:
+    push rbx
+    mov rbx, rdi
+    mov rsi, [k_retkw]
+    test rsi, rsi
+    jnz .k
+    lea rdi, [c_retkw]
+    call intern_c
+    mov [k_retkw], rax
+    mov rsi, rax
+.k:
+    mov rdi, rbx
+    call get_member
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .r
+    mov rdi, rax
+    mov rsi, rbx
+    sub rsp, 8
+    mov rdx, rsp
+    xor ecx, ecx
+    call call_function
+    add rsp, 8
+.r:
+    pop rbx
+    ret
+c_retkw: db "return", 0
 
 ex_return:
     mov rax, V_UNDEF
@@ -5303,6 +6149,9 @@ ex_try:
     test r14d, r14d
     jz .afterc
     mov r15, [exc_val]
+    mov rax, V_GENRET               ; return() di un generatore: niente catch, solo finally
+    cmp r15, rax
+    je .afterc
     cmp qword [rbx + JN_C], 0
     je .afterc
     mov rdi, r12
@@ -5434,4 +6283,4 @@ ev_tab:
 ex_tab:
     dq ex_expr, ex_var, ex_if, ex_for, ex_forin, ex_while, ex_dowhile, ex_return
     dq ex_break, ex_continue, ex_block, ex_zero, ex_try, ex_throw, ex_switch, ex_zero
-    dq ev_bad, ev_bad, ex_label
+    dq ev_bad, ev_bad, ex_label, ex_with

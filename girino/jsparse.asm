@@ -62,6 +62,7 @@ KW constructor
 KW yield
 KW async
 KW await
+KW with
 KW_COUNT equ kwi
 
 section .rodata
@@ -70,7 +71,7 @@ kwnames:
     db "do", 0, "return", 0, "break", 0, "continue", 0, "throw", 0, "try", 0, "catch", 0
     db "finally", 0, "switch", 0, "case", 0, "default", 0, "new", 0, "typeof", 0, "delete", 0
     db "void", 0, "in", 0, "of", 0, "instanceof", 0, "true", 0, "false", 0, "null", 0
-    db "undefined", 0, "this", 0, "class", 0, "arguments", 0, "extends", 0, "super", 0, "static", 0, "get", 0, "set", 0, "constructor", 0, "yield", 0, "async", 0, "await", 0
+    db "undefined", 0, "this", 0, "class", 0, "arguments", 0, "extends", 0, "super", 0, "static", 0, "get", 0, "set", 0, "constructor", 0, "yield", 0, "async", 0, "await", 0, "with", 0
 m_unexpected: db "token inatteso", 0
 m_expected:  db "manca un simbolo atteso", 0
 m_semi:      db "manca il punto e virgola", 0
@@ -312,6 +313,8 @@ parse_statement:
     je parse_for
     cmp rax, [kw + KW_while]
     je parse_while
+    cmp rax, [kw + KW_with]
+    je parse_with
     cmp rax, [kw + KW_do]
     je parse_do
     cmp rax, [kw + KW_return]
@@ -626,6 +629,24 @@ parse_while:
     push rbx
     call next_token
     mov edi, S_WHILE
+    call node_new
+    mov rbx, rax
+    mov edi, '('
+    call expect
+    call parse_expression
+    mov [rbx + JN_A], rax
+    mov edi, ')'
+    call expect
+    call parse_statement
+    mov [rbx + JN_B], rax
+    mov rax, rbx
+    pop rbx
+    ret
+
+parse_with:                     ; with (espressione) istruzione
+    push rbx
+    call next_token
+    mov edi, S_WITH
     call node_new
     mov rbx, rax
     mov edi, '('
@@ -1295,6 +1316,9 @@ parse_func_body:
     test rax, rax
     jz .ng
     or dword [rbx + JN_FLAGS], JF_GEN
+    cmp qword [in_async], 0
+    je .ng
+    or dword [rbx + JN_FLAGS], JF_AGEN
 .ng:
     mov r12, [var_list]
     mov r13, [uses_args]
@@ -1500,9 +1524,13 @@ parse_assign:
     mov edi, E_YIELD
     call node_new
     mov rbx, rax
+    cmp qword [in_async], 0         ; in un async function*: yield marcato (4)
+    je .yna
+    mov dword [rbx + JN_FLAGS], 4
+.yna:
     IFNP '*', .y1
     call next_token
-    mov dword [rbx + JN_FLAGS], 1
+    or dword [rbx + JN_FLAGS], 1
     jmp .yarg
 .y1:
     cmp dword [tok_nl], 0
@@ -1753,6 +1781,15 @@ parse_binary:                   ; edi = precedenza minima
     mov [rax + JN_OP], r14d
     mov [rax + JN_A], rbx
     mov [rax + JN_B], r8
+    cmp r14d, OP_IN             ; #x in o: il nome privato e' la chiave (una stringa)
+    jne .nopriv
+    cmp dword [rbx], E_IDENT
+    jne .nopriv
+    mov rcx, [rbx + JN_A]
+    cmp byte [rcx + JS_DATA], 1
+    jne .nopriv
+    mov dword [rbx], E_STR
+.nopriv:
     mov rbx, rax
     jmp .l
 .done:
@@ -2719,6 +2756,14 @@ parse_object:                   ; il token e' '{'
     call next_token
     call parse_assign
     mov [r13 + JN_B], rax
+    cmp dword [rax], E_FUNC         ; { k: function () {} }: la funzione si chiama k
+    jne .link
+    cmp qword [rax + JN_NAME], 0
+    jne .link
+    test dword [r13 + JN_FLAGS], 1
+    jnz .link
+    mov rcx, [r13 + JN_A]
+    mov [rax + JN_NAME], rcx
     jmp .link
 .method:                        ; metodo: nome(parametri) { ... }
     IFNP '(', .bad
