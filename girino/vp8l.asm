@@ -548,7 +548,6 @@ img_stream:
 .mx:
     cmp ecx, esi
     jae .mxd
-    mov eax, [rax + rcx * 4]
     mov rax, [rsp + 40]
     mov eax, [rax + rcx * 4]
     shr eax, 8
