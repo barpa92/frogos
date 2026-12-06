@@ -201,7 +201,9 @@ O_WEAK      equ 224
 O_USES      equ 232     ; usi (per scegliere chi va nei registri)
 O_ALIAS     equ 240     ; alias="nome" / asm("nome")
 O_SECTION   equ 248
-O_SIZE      equ 256
+O_ASMNAME   equ 256     ; asm("nome") dopo il dichiaratore
+O_CTOR      equ 264     ; 1 costruttore, 2 distruttore
+O_SIZE      equ 272
 
 ; --- Relocation --------------------------------------------------------------
 R_NEXT      equ 0
