@@ -106,6 +106,8 @@ a_fop:      db "fill-opacity", 0
 a_sop:      db "stroke-opacity", 0
 a_x1:       db "x1", 0
 a_href:     db "href", 0
+a_stopc:    db "stop-color", 0
+a_style:    db "style", 0
 a_xhref:    db "xlink:href", 0
 a_y1:       db "y1", 0
 a_x2:       db "x2", 0
@@ -1105,12 +1107,149 @@ attr_paint:
     clc
     ret
 .a2:
+    cmp rdx, 6                  ; url(#gradiente): il colore della fermata di mezzo
+    jb .a3
+    cmp dword [rsi], 'url('
+    jne .a3
+    cmp byte [rsi + 4], '#'
+    jne .a3
+    jmp grad_color
+.a3:
     lea rcx, [rsi + rdx]
-    call css_color              ; url(#gradiente) e simili: CF, resta l'ereditato
+    call css_color
     jc .no
     xor edx, edx
     ret
 .no:
+    stc
+    ret
+
+; grad_color: rsi = "url(#id)...", rdx = byte, rbx = elemento -> eax = colore della fermata di mezzo
+; del gradiente (i gradienti non si disegnano: meglio un colore giusto che il nero), CF se non c'e'
+grad_color:
+    push r12
+    push r13
+    lea r12, [rsi + 5]
+    xor r13d, r13d
+.id:
+    lea rax, [r13 + 5]
+    cmp rax, rdx
+    jae .no
+    cmp byte [r12 + r13], ')'
+    je .idd
+    inc r13
+    jmp .id
+.idd:
+    cmp byte [r12 + r13 - 1], 0x27    ; url('#id') / url("#id"): niente virgolette
+    je .q
+    cmp byte [r12 + r13 - 1], '"'
+    jne .q1
+.q:
+    dec r13
+.q1:
+    mov rdi, rbx
+.up:
+    mov rax, [rdi + N_PARENT]
+    test rax, rax
+    jz .top
+    mov rdi, rax
+    jmp .up
+.top:
+    mov rsi, r12
+    mov rdx, r13
+    call svg_find_id
+    test rax, rax
+    jz .no
+    xor ecx, ecx                ; fermate
+    mov rdx, [rax + N_FIRST]
+    mov r8, rdx
+.cnt:
+    test rdx, rdx
+    jz .cd
+    cmp dword [rdx + N_TYPE], NT_ELEMENT
+    jne .cn
+    inc ecx
+.cn:
+    mov rdx, [rdx + N_NEXT]
+    jmp .cnt
+.cd:
+    test ecx, ecx
+    jz .no
+    shr ecx, 1                  ; quella di mezzo
+.pick:
+    cmp dword [r8 + N_TYPE], NT_ELEMENT
+    jne .pn
+    test ecx, ecx
+    jz .got
+    dec ecx
+.pn:
+    mov r8, [r8 + N_NEXT]
+    jmp .pick
+.got:
+    mov rdi, r8
+    lea rsi, [a_stopc]
+    call get_attr
+    test rax, rax
+    jz .sty
+    mov rsi, rax
+    lea rcx, [rax + rdx]
+    call css_color
+    jc .no
+    jmp .ok
+.sty:                           ; style="stop-color: ..."
+    mov rdi, r8
+    lea rsi, [a_style]
+    call get_attr
+    test rax, rax
+    jz .no
+    lea r9, [rax + rdx]
+    mov rsi, rax
+.f:
+    lea rax, [rsi + 11]
+    cmp rax, r9
+    ja .no
+    mov rax, 'stop-col'
+    cmp [rsi], rax
+    je .f1
+    inc rsi
+    jmp .f
+.f1:
+    add rsi, 10
+.f2:
+    cmp rsi, r9
+    jae .no
+    movzx eax, byte [rsi]
+    inc rsi
+    cmp al, ':'
+    jne .f2
+.f3:
+    cmp rsi, r9
+    jae .no
+    cmp byte [rsi], ' '
+    ja .f4
+    inc rsi
+    jmp .f3
+.f4:
+    mov rcx, rsi
+.f5:
+    cmp rcx, r9
+    jae .f6
+    cmp byte [rcx], ';'
+    je .f6
+    inc rcx
+    jmp .f5
+.f6:
+    call css_color
+    jc .no
+.ok:
+    xor edx, edx
+    pop r13
+    pop r12
+    clc
+    ret
+.no:
+    pop r13
+    pop r12
     stc
     ret
 
