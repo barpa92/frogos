@@ -22,6 +22,7 @@ o_vp8:      db "--vp8", 0
 o_opus:     db "--opus", 0
 o_pcm:      db "--pcm", 0
 o_shot:     db "--shot", 0
+o_runshot:  db "--runshot", 0
 s_fontenv:  db "GIRINO_FONT="
 s_traceenv: db "GIRINO_TRACE="
 s_colenv:   db "GIRINO_COL="
@@ -214,8 +215,19 @@ _start:
     mov rsi, o_shot
     call str_eq_c
     test eax, eax
-    jz .usage
+    jz .rshot
     mov r14d, 3
+    jmp .mode
+.rshot:                         ; --runshot: come --run (script e timer), poi la schermata come --shot
+    mov rdi, [r13 + 8]
+    call cstr_len
+    mov rdx, rax
+    mov rdi, [r13 + 8]
+    mov rsi, o_runshot
+    call str_eq_c
+    test eax, eax
+    jz .usage
+    mov r14d, 4
     jmp .mode
 .isrun:
     mov r14d, 2
@@ -376,7 +388,10 @@ _start:
     mov rdi, rbx
     call css_collect
     cmp r14d, 2
+    je .runjs
+    cmp r14d, 4
     jne .nojs
+.runjs:
     mov [dom_root], rbx
     call js_page_init
     call js_lib_init
@@ -410,6 +425,8 @@ _start:
     pop rcx
     dec ecx
     jnz .tm
+    cmp r14d, 4
+    je .nojs
     call nav_pending            ; uno script ha chiesto di andare altrove (form.submit(), location...):
     cmp eax, 1                  ; si stampa dove e, se e' un invio POST, la risposta
     jne .nojs
@@ -435,7 +452,7 @@ _start:
     call page_layout_sh
     mov rbx, rax
     cmp r14d, 3
-    jne .noshot
+    jb .noshot
     mov rdi, rbx
     mov esi, r15d
     mov edx, [page_h]
