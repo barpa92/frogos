@@ -87,6 +87,7 @@ decl_count:     resq 1
 catch_name:     resq 1
 func_count:     resq 1
 uses_args:      resq 1
+saw_super:      resq 1          ; un 'super' nell'oggetto letterale che si sta leggendo
 in_gen:         resq 1
 in_strict:      resq 1          ; dentro codice strict ("use strict", classi)
 in_async:       resq 1
@@ -2253,7 +2254,10 @@ parse_primary:
     je .async
     mov edi, E_SUPER
     cmp rax, [kw + KW_super]
-    je .lit
+    jne .nosup
+    mov qword [saw_super], 1
+    jmp .lit
+.nosup:
     cmp rax, [kw + KW_class]
     je .cls
     cmp rax, [kw + KW_arguments]
@@ -2615,6 +2619,17 @@ parse_class:
     jmp throw_syntax
 
 parse_object:                   ; il token e' '{'
+    push qword [saw_super]
+    mov qword [saw_super], 0
+    call parse_object0
+    cmp qword [saw_super], 0    ; super nei metodi: l'oggetto e' la loro [[HomeObject]]
+    je .ns
+    or dword [rax + JN_FLAGS], 0x100
+.ns:
+    pop rcx
+    or [saw_super], rcx
+    ret
+parse_object0:
     push rbx
     push r12
     push r13

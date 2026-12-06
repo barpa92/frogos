@@ -1358,8 +1358,19 @@ call_function:
     mov rcx, V_UNDEF
     cmp eax, X_RETURN
     mov rax, rcx
-    jne .done
+    jne .noret
     mov rax, [ret_val]
+.noret:
+    test dword [rbx + JN_FLAGS], JF_ARROW
+    jnz .done
+    mov rcx, V_UNDEF            ; chiamata con new (o da super()) senza restituire un oggetto:
+    cmp [r15 + SC_NT], rcx      ; il risultato e' this, che super() puo' aver sostituito
+    je .done
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    je .done
+    mov rax, [r15 + SC_THIS]
 .done:
     dec qword [call_depth]
     push rax
@@ -1704,6 +1715,12 @@ js_page_init:
     lea rdi, [s_parent]
     call intern_c
     mov [parent_kw], rax
+    lea rdi, [s_home]
+    call intern_c
+    mov [home_kw], rax
+    lea rdi, [s_protok]
+    call intern_c
+    mov [protok_kw], rax
     lea rdi, [s_classk]
     call intern_c
     mov [class_kw], rax
@@ -1750,6 +1767,8 @@ js_page_init:
 
 section .rodata
 s_parent:   db "%parent", 0
+s_home:     db "%home", 0
+s_protok:   db "__proto__", 0
 s_classk:   db "%class", 0
 s_csk:      db "%cs", 0
 s_selfk:    db "%self", 0
@@ -1809,6 +1828,8 @@ gen_proto:  resq 1
 gen_starting: resd 2
 gen_result: resq 1
 parent_kw:  resq 1
+home_kw:    resq 1
+protok_kw:  resq 1
 class_kw:   resq 1
 cs_kw:      resq 1
 self_kw:    resq 1
@@ -3438,6 +3459,17 @@ ev_object:
     mov rdi, [proto_object]
     call obj_new
     mov r14, rax
+    test dword [rbx + JN_FLAGS], 0x100
+    jz .nohome
+    mov rdi, r12                ; metodi con super: un ambiente con %home = questo oggetto
+    call scope_new
+    mov r12, rax
+    mov rdi, rax
+    mov rsi, [home_kw]
+    mov rdx, OBJ_TAG
+    or rdx, r14
+    call scope_define
+.nohome:
     mov r13, [rbx + JN_A]
 .l:
     test r13, r13
@@ -3468,6 +3500,27 @@ ev_object:
     call def_accessor
     jmp .n
 .plainput:
+    test ecx, ecx               ; { __proto__: v } (non calcolata): il prototipo dell'oggetto
+    jnz .pput
+    cmp rsi, [protok_kw]
+    jne .pput
+    test dword [r13 + JN_FLAGS], 1
+    jnz .pput
+    mov rax, V_NULL
+    cmp rdx, rax
+    je .pnull
+    mov rax, rdx
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .n
+    mov rax, PTR_MASK
+    and rdx, rax
+    mov [r14 + O_PROTO], rdx
+    jmp .n
+.pnull:
+    mov qword [r14 + O_PROTO], 0
+    jmp .n
+.pput:
     call obj_put
     jmp .n
 .sp:
@@ -4269,8 +4322,8 @@ ev_call:
     mov rcx, [rbx + JN_A]
     cmp dword [rcx], E_SUPER
     jne .out
-    mov rcx, rax                ; super(): se il genitore (nativo) ha restituito un altro oggetto
-    shr rcx, 48                 ; se ne copiano le proprieta' in this
+    mov rcx, rax                ; super(): se il genitore ha restituito un altro oggetto
+    shr rcx, 48
     cmp ecx, 0xFFFB
     jne .sdone
     mov rdi, PTR_MASK
@@ -4279,8 +4332,29 @@ ev_call:
     and rcx, rax
     cmp rdi, rcx
     je .sdone
-    mov rsi, rax
-    call copy_props
+    mov rdx, PTR_MASK           ; genitore scritto in JavaScript (es. HTMLElement dei custom
+    and rdx, r14                ; elements): this diventa l'oggetto restituito, come in JS
+    cmp dword [rdx + O_CLASS], C_FUNCTION
+    je .sjs
+    mov rdi, PTR_MASK           ; genitore nativo (Array, Error, Map...): l'oggetto nativo prende
+    and rdi, r15                ; il prototipo della sottoclasse e diventa this
+    mov rdi, [rdi + O_PROTO]
+    mov rcx, PTR_MASK
+    and rcx, rax
+    mov [rcx + O_PROTO], rdi
+.sjs:
+    mov r15, rax
+    mov rdi, r12
+.sfs:
+    test rdi, rdi
+    jz .sdone
+    cmp qword [rdi + SC_KIND], 1
+    je .sfs2
+    mov rdi, [rdi + SC_PARENT]
+    jmp .sfs
+.sfs2:
+    mov [rdi + SC_THIS], r15
+    jmp .sdone
 .sdone:
     mov rdi, r12                ; finito super(): nascono i campi di questa classe
     mov rsi, [self_kw]
@@ -4405,10 +4479,49 @@ c_ctor: db "constructor", 0
 ; ============================================================================
 ;  Classi
 ; ============================================================================
-; super_proto: rdi = ambiente -> rax = prototipo della classe genitore (valore), o undefined
+; super_proto: rdi = ambiente -> rax = prototipo della classe genitore (valore), o undefined;
+; nei metodi di un oggetto letterale il prototipo dell'oggetto (%home)
 super_proto:
+    push rbx
+    mov rbx, rdi
+.hl:
+    test rbx, rbx
+    jz .hn
+    mov rdi, rbx
     mov rsi, [parent_kw]
-    call get_var
+    call scope_find_local
+    test rax, rax
+    jnz .hc
+    mov rdi, rbx
+    mov rsi, [home_kw]
+    call scope_find_local
+    test rax, rax
+    jnz .hh
+    mov rbx, [rbx + SC_PARENT]
+    jmp .hl
+.hh:
+    pop rbx
+    mov rax, [rax + 8]
+    mov rcx, PTR_MASK
+    and rax, rcx
+    mov rax, [rax + O_PROTO]
+    test rax, rax
+    jz .hnull
+    mov rcx, OBJ_TAG
+    or rax, rcx
+    ret
+.hnull:
+    mov rax, V_NULL
+    ret
+.hc:
+    mov rax, [rax + 8]
+    pop rbx
+    jmp .hv
+.hn:
+    pop rbx
+    mov rax, V_UNDEF
+    ret
+.hv:
     mov rcx, rax
     shr rcx, 48
     cmp ecx, 0xFFFB

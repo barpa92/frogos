@@ -3208,3 +3208,7 @@ Object.isExtensible = function (o) { return (typeof o === "object" && o !== null
   [Math, JSON, Reflect, Atomics, Intl, Object.getPrototypeOf(Int8Array.prototype), Object.getPrototypeOf(function* () { }()),
    Object.getPrototypeOf(Object.getPrototypeOf(function* () { }()))].forEach(function (o) { if (o) __objFlags(o, 4096); });
 })();
+// o.__proto__ (accessore di Object.prototype, come nei browser)
+Object.defineProperty(Object.prototype, "__proto__", { get: function () { return Object.getPrototypeOf(this); },
+  set: function (p) { if (p === null || typeof p === "object" || typeof p === "function") Object.setPrototypeOf(this, p); },
+  enumerable: false, configurable: true });
