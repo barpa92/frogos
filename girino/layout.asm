@@ -858,9 +858,26 @@ atomic_info:
     jnz .if1
     mov r13d, 1
 .if1:
-    mov ecx, [lcw]              ; piu' larga della riga: si rimpicciolisce mantenendo le proporzioni
+    mov ecx, [lcw]              ; piu' larga della riga (o di max-width): si rimpicciolisce mantenendo le proporzioni
+    mov rax, [rbx + N_STYLE]
+    test rax, rax
+    jz .if1b
+    mov eax, [rax + S_MAXW]
+    cmp eax, AUTO
+    je .if1b
+    push rcx
+    call resolve
+    pop rcx
+    cmp eax, ecx
+    jae .if1b
+    mov ecx, eax
     cmp ecx, 16
     jb .if2
+    jmp .if1c
+.if1b:
+    cmp ecx, 16
+    jb .if2
+.if1c:
     cmp r12d, ecx
     jbe .if2
     mov eax, r13d

@@ -1,0 +1,15 @@
+<!-- @layer, @supports, media query con intervalli (width>=48rem), classi con \ (Tailwind) -->
+<style>
+@layer theme, base;
+@layer base{ .a{color:#f00} }
+@supports (display:grid){ .b{color:#0a0} }
+@supports (color:color-mix(in lab, red, red)){ .c{color:#00f} }
+@supports not (display:grid){ .d{color:#f0f} }
+@media (width>=48rem){ .e{color:#080} }
+@media (width<40rem){ .f{color:#800} }
+@media (600px <= width <= 1000px){ .g{color:#088} }
+.max-w-\[140px\]{color:#f80} .md\:flex{color:#08f} .w-1\/2{color:#880}
+</style>
+<p class=a>layer</p><p class=b>supports grid</p><p class=c>supports color-mix (no)</p><p class=d>supports not (no)</p>
+<p class=e>width>=48rem</p><p class=f>width&lt;40rem (no)</p><p class=g>600..1000</p>
+<p class="max-w-[140px]">parentesi quadre</p><p class="md:flex">due punti</p><p class="w-1/2">barra</p>

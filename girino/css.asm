@@ -40,6 +40,13 @@ section .rodata
 s_rel:      db "rel", 0
 s_media:    db "media", 0
 s_atmedia:  db "@media", 0
+s_atlayer:  db "@layer", 0
+s_atsupp:   db "@supports", 0
+k_nosupp:   db "not ", 0, "not(", 0, "color-mix", 0, "lab(", 0, "lch(", 0, "oklch", 0, "oklab", 0, "selector(", 0
+            db "backdrop", 0, "mask", 0, "anchor", 0, "container", 0, "subgrid", 0, "field-sizing", 0
+            db "view-transition", 0, "timeline", 0, "text-wrap", 0, "hanging", 0, "initial-letter", 0
+            db "-webkit-", 0, "-moz-", 0, "font-tech", 0, "font-format", 0, "height:1dvh", 0, "dvh", 0, "svh", 0
+            db "lvh", 0, "corner-shape", 0, "interpolate", 0, "@", 0, "contain", 0, "overflow:clip", 0, 0
 mq_not:     db "not", 0
 mq_only:    db "only", 0
 mq_and:     db "and", 0
@@ -1743,6 +1750,54 @@ mq_cmp:
     setge al
     ret
 
+; supports_ok: rsi = condizione di @supports, rdx = lunghezza -> eax = 1 se Girino la considera vera:
+; si', salvo negazioni e funzioni che Girino non ha (cosi' vale la regola di riserva, fuori dal blocco)
+supports_ok:
+    push rbx
+    push r12
+    lea r12, [rsi + rdx]
+    mov rbx, rsi
+.l:
+    cmp rbx, r12
+    jae .yes
+    lea r10, [k_nosupp]
+.k:
+    cmp byte [r10], 0
+    je .n
+    mov rdi, rbx
+    mov rsi, r10
+    xor ecx, ecx
+.len:
+    cmp byte [rsi + rcx], 0
+    je .cmp
+    inc ecx
+    jmp .len
+.cmp:
+    lea rax, [rbx + rcx]
+    cmp rax, r12
+    ja .kn
+    push r10
+    call mq_is
+    pop r10
+    je .no
+.kn:
+    inc r10
+    cmp byte [r10 - 1], 0
+    jne .kn
+    jmp .k
+.n:
+    inc rbx
+    jmp .l
+.yes:
+    mov eax, 1
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    pop r12
+    pop rbx
+    ret
+
 ; css_add_sheet: rsi = testo (modificabile), rdx = lunghezza
 css_add_sheet:
     push rbx
@@ -1820,7 +1875,8 @@ css_add_sheet:
     jae .done
     inc r12
     jmp .parse
-.at:                            ; @media: il blocco vale se la query e' vera
+.at:                            ; @media: il blocco vale se la query e' vera; @layer: sempre;
+    xor r15d, r15d              ; @supports: se la condizione sembra possibile per Girino
     lea rax, [r12 + 6]
     cmp rax, r13
     ja .atskip
@@ -1828,7 +1884,24 @@ css_add_sheet:
     mov ecx, 6
     lea rsi, [s_atmedia]
     call mq_is
+    je .atm
+    mov r15d, 1
+    mov rdi, r12
+    mov ecx, 6
+    lea rsi, [s_atlayer]
+    call mq_is
+    je .atm
+    lea rax, [r12 + 9]
+    cmp rax, r13
+    ja .atskip
+    mov r15d, 2
+    mov rdi, r12
+    mov ecx, 9
+    lea rsi, [s_atsupp]
+    call mq_is
     jne .atskip
+    add r12, 3
+.atm:
     lea rbx, [r12 + 6]          ; la query, fino a '{'
 .am1:
     cmp r12, r13
@@ -1842,8 +1915,20 @@ css_add_sheet:
     mov rsi, rbx
     lea rdx, [r12 - 1]
     sub rdx, rbx
+    cmp r15d, 1
+    je .amok
+    cmp r15d, 2
+    je .amsup
     call media_ok
     mov r15d, eax
+    jmp .amq
+.amsup:
+    call supports_ok
+    mov r15d, eax
+    jmp .amq
+.amok:
+    mov r15d, 1
+.amq:
     mov r14, r12                ; il contenuto, fino alla graffa gemella
     mov ecx, 1
 .am2:
@@ -1983,6 +2068,12 @@ add_rules:
     cmp rsi, rcx
     jae .insert
     mov al, [rsi]
+    cmp al, 0x5C                ; \x: un carattere del nome
+    jne .sp1
+    add rsi, 2
+    xor r9d, r9d
+    jmp .sp
+.sp1:
     cmp al, '#'
     jne .s1
     add r8d, 100
@@ -2160,6 +2251,15 @@ ident_end:
     cmp rcx, rdx
     jae .ret
     mov al, [rcx]
+    cmp al, 0x5C                ; \x: un carattere qualunque (Tailwind: .w-\[140px\], .md\:flex)
+    jne .ne
+    inc rcx
+    cmp rcx, rdx
+    jae .ret
+    jmp .n
+.ne:
+    cmp al, 0x80                ; UTF-8 vale come lettera
+    jae .n
     cmp al, '-'
     je .n
     cmp al, '_'
@@ -2281,20 +2381,35 @@ match_compound:
     jbe .cend
     inc r9
     jmp .ce
-.cend:
-    mov rax, r9
-    sub rax, r11
-    cmp rax, r8
-    jne .cw
+.cend:                          ; confronto con il nome cercato r12..rcx (con \x = x)
     push rcx
     mov rsi, r12
     mov rdi, r11
-    mov rcx, r8
-    repe cmpsb
+.cc:
+    cmp rsi, [rsp]
+    jae .cce
+    mov al, [rsi]
+    cmp al, 0x5C
+    jne .cc1
+    inc rsi
+    mov al, [rsi]
+.cc1:
+    cmp rdi, r9
+    jae .ccn
+    cmp al, [rdi]
+    jne .ccn
+    inc rsi
+    inc rdi
+    jmp .cc
+.cce:
+    cmp rdi, r9
+    jne .ccn
     pop rcx
-    jne .cw
     mov r12, rcx
     jmp .rest
+.ccn:
+    pop rcx
+    jmp .cw
 .pseudo:
     call ident_end
     push rcx
@@ -3256,6 +3371,14 @@ match_sel:
 .back:
     cmp r14, r12
     jbe .last
+    lea rax, [r12 + 1]
+    cmp r14, rax
+    jbe .bk1
+    cmp byte [r14 - 2], 0x5C    ; carattere protetto da \: fa parte del nome
+    jne .bk1
+    sub r14, 2
+    jmp .back
+.bk1:
     mov al, [r14 - 1]
     cmp al, ')'
     je .bo

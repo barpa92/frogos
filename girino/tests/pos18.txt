@@ -1,0 +1,11 @@
+pagina altezza=336 sfondo=#ffffff
+TESTO 8 16 37 16 #ff0000 256 "layer"
+TESTO 8 48 97 16 #00aa00 256 "supports grid"
+TESTO 8 80 166 16 #000000 256 "supports color-mix (no)"
+TESTO 8 112 122 16 #000000 256 "supports not (no)"
+TESTO 8 144 93 16 #008800 256 "width>=48rem"
+TESTO 8 176 117 16 #000000 256 "width<40rem (no)"
+TESTO 8 208 66 16 #008888 256 "600..1000"
+TESTO 8 240 121 16 #ff8800 256 "parentesi quadre"
+TESTO 8 272 65 16 #0088ff 256 "due punti"
+TESTO 8 304 40 16 #888800 256 "barra"
