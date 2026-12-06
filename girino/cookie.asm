@@ -83,7 +83,7 @@ months:     db "janfebmaraprmayjunjulaugsepoctnovdec"
 sld_list:   db "co", 0, "com", 0, "org", 0, "net", 0, "gov", 0, "edu", 0, "ac", 0, "ne", 0, "or", 0, "go", 0, "gv", 0, 0
 
 section .text
-global cookie_set, cookie_get, cookie_init, nat_cookie, cookie_cross
+global cookie_set, cookie_get, cookie_init, nat_cookie, cookie_cross, parse_date
 
 ; cookie_init: crea il barattolo (una volta, nel processo principale)
 cookie_init:

@@ -12,6 +12,7 @@ extern page_ptr
 extern inflate, brotli_decode
 extern palloc, read_file, url_resolve, copy_cstr, cstr_len, mem_eq
 extern cookie_init, cookie_set, cookie_get, cookie_cross
+extern cache_init, cache_get, cache_copy, cache_cond, cache_put, cache_touch
 
 RMAX        equ 24 << 20        ; massimo di una risposta (spazio di indirizzi: le pagine arrivano all'uso)
 TIMEOUT     equ 10000           ; ms senza dati
@@ -48,6 +49,7 @@ kc_fd1:     resd 1              ; connessione tenuta aperta (keep-alive): descri
 kc_port:    resd 1
 kc_tls:     resd 1
 kc_reused:  resd 1              ; la richiesta in corso usa una connessione riusata
+c_try:      resd 1              ; esito di cache_get per la richiesta in corso (0, 1 fresca, 2 da riconvalidare)
 kc_done:    resd 1              ; la risposta e' finita da sola (lunghezza nota): la connessione si puo' tenere
 sig_done:   resd 1
 kc_host:    resb 256
@@ -94,7 +96,7 @@ m_enc:      db "Risposta compressa non valida o in una codifica non supportata."
 k_chunked:  db "chunked", 0
 
 section .text
-global http_fetch, kc_drop
+global http_fetch, kc_drop, hdr_find
 extern tls_connect, tls_send, tls_recv, tls_alert
 
 ; --- piccoli attrezzi -------------------------------------------------------------------
@@ -942,6 +944,7 @@ http_fetch:
     mov qword [resp_hlen], 0
     call cookie_init            ; nel processo principale, prima dei figli del precaricamento
     call ignore_sigpipe
+    call cache_init
     mov rsi, rdi
     lea rdi, [http_url]
     call copy_cstr
@@ -1036,6 +1039,25 @@ http_fetch:
     jmp .pcopy
 .pend2:
     mov byte [rdi], 0
+    mov dword [c_try], 0        ; GET semplice gia' in memoria e ancora fresca: niente rete
+    cmp qword [req_method], 0
+    jne .nocache
+    cmp qword [req_headers], 0
+    jne .nocache
+    lea rdi, [http_url]
+    call cache_get
+    mov [c_try], eax
+    cmp eax, 1
+    jne .nocache
+    call cache_copy
+    test rax, rax
+    jz .nocache0
+    mov r12, rax
+    mov r13, rdx
+    jmp .resp
+.nocache0:
+    mov dword [c_try], 0
+.nocache:
     call kc_take                ; connessione gia' aperta con lo stesso server?
     jc .newconn
     mov ebx, eax
@@ -1149,6 +1171,10 @@ http_fetch:
     call .referer
     call .origin
     call .cookies
+    cmp dword [c_try], 2        ; copia scaduta: If-None-Match / If-Modified-Since
+    jne .nocond
+    call cache_cond
+.nocond:
     mov rsi, [req_headers]      ; intestazioni della pagina (fetch/XHR), se ci stanno
     test rsi, rsi
     jz .xh
@@ -1263,6 +1289,33 @@ http_fetch:
     and rax, -16                ; (piu' lo zero finale): il resto torna libero
     mov [page_ptr], rax
     mov qword [recv_buf], 0
+    cmp r13, 12
+    jb .resp
+    cmp dword [c_try], 2        ; 304: vale la copia in memoria
+    jne .cput
+    cmp dword [r12 + 8], ' 304'
+    jne .cput
+    mov rsi, r12
+    mov rdx, r13
+    call cache_touch
+    call cache_copy
+    test rax, rax
+    jz .resp
+    mov r12, rax
+    mov r13, rdx
+    jmp .resp
+.cput:
+    cmp dword [kc_done], 0      ; solo risposte complete (lunghezza nota) di GET semplici
+    je .resp
+    cmp qword [req_method], 0
+    jne .resp
+    cmp qword [req_headers], 0
+    jne .resp
+    lea rdi, [http_url]
+    mov rsi, r12
+    mov rdx, r13
+    call cache_put
+.resp:
     ; risposta: "HTTP/1.x NNN"
     cmp r13, 12
     jb .badresp

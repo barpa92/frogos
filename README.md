@@ -690,7 +690,10 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   a Content-Length o all'ultimo pezzo anche se il server non chiude; **keep-alive**: dopo una risposta HTTP/1.1
   di lunghezza nota (e senza `Connection: close`) la connessione, anche TLS, resta aperta e la richiesta
   successiva allo stesso server la riusa (se il server l'ha chiusa nel frattempo si riparte con una nuova;
-  SIGPIPE ignorato); connessione con tempo massimo di 10 s,
+  SIGPIPE ignorato); **cache** in memoria (`cache.asm`, condivisa con i figli del precaricamento, 64 MB): GET
+  con stato 200, senza Set-Cookie e con Vary al piu' Accept-Encoding; fresca secondo Cache-Control max-age,
+  Expires o un decimo dell'eta' da Last-Modified (no-store: mai tenuta; no-cache: sempre riconvalidata), poi
+  If-None-Match / If-Modified-Since e 304; connessione con tempo massimo di 10 s,
   risposte fino a 24 MB (oltre si tronca); `Referer` come nei browser (strict-origin-when-cross-origin:
   stesso sito l'indirizzo senza #frammento, altro sito solo l'origine, niente da https a http, niente per
   gli indirizzi scritti a mano) e `document.referrer`; **cookie** (`cookie.asm`, RFC 6265): Set-Cookie anche nei

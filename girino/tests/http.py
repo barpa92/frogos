@@ -87,6 +87,21 @@ def risposta(path, req=b""):
         return h + ["Content-Length: %d" % len(b)], b, True
     if path == "/dopo-post":
         return ["HTTP/1.1 303 See Other", "Location: /eco-post?dopo", "Content-Length: 0"], b"", True
+    if path.startswith("/c/"):            # cache: quante volte il server vede ogni indirizzo
+        visti[path] = visti.get(path, 0) + 1
+        if path == "/c/pagina":
+            b = (b"<html><body><script>var u = ['/c/max', '/c/etag', '/c/lm', '/c/nostore', '/c/ck', '/c/vary', '/c/scaduta'];"
+                 b"for (var k = 0; k < 3; k++) for (var i = 0; i < u.length; i++) { var t = __fetch(u[i]); if (k == 2) console.log(u[i] + ' ' + t); }"
+                 b"</script></body></html>")
+            return h + ["Content-Length: %d" % len(b), "Cache-Control: no-store"], b, False
+        b = ("contenuto di " + path).encode()
+        x = {"/c/max": ["Cache-Control: public, max-age=600"], "/c/lm": ["Last-Modified: Tue, 01 Jan 2019 10:00:00 GMT"],
+             "/c/nostore": ["Cache-Control: no-store, max-age=600"], "/c/ck": ["Cache-Control: max-age=600", "Set-Cookie: z=1"],
+             "/c/vary": ["Cache-Control: max-age=600", "Vary: User-Agent"], "/c/scaduta": ["Expires: 0"],
+             "/c/etag": ['ETag: "v1"', "Cache-Control: no-cache"]}[path]
+        if path == "/c/etag" and b'if-none-match: "v1"' in req.lower():
+            return ["HTTP/1.1 304 Not Modified", 'ETag: "v1"', "Content-Length: 0"], b"", False
+        return h + x + ["Content-Length: %d" % len(b)], b, False
     if path == "/ka":
         b = (b"<html><body><script>var n = 0; for (var i = 0; i < 5; i++) n += __fetch('/x' + i).length;"
              b"console.log('letti ' + n); __fetch('/chiudi'); console.log('dopo ' + __fetch('/y').length);</script></body></html>")
@@ -108,6 +123,7 @@ def risposta(path, req=b""):
 
 
 conn = [0]
+visti = {}
 
 
 def servi(c):
@@ -213,6 +229,13 @@ att = ('POST /eco-post HTTP/1.1|Origin: %s|Content-Type: multipart/form-data; bo
 ok = len(out) == 1 and re.sub(r"Content-Length: \d+", "Content-Length: 191", out[0].replace("content-type:", "Content-Type:")) == att
 male += not ok
 print("%s %-16s %s" % ("ok  " if ok else "MALE", "fetch FormData", "" if ok else repr(out)))
+# cache: fresca (max-age, Last-Modified) senza rete, ETag riconvalidato con 304, il resto sempre dal server
+out = corri("/c/pagina")
+att = {"/c/max": 1, "/c/etag": 3, "/c/lm": 1, "/c/nostore": 3, "/c/ck": 3, "/c/vary": 3, "/c/scaduta": 3, "/c/pagina": 1}
+testi = [l for l in out.splitlines() if l.startswith("/c/")]
+ok = visti == att and testi == ["%s contenuto di %s" % (u, u) for u in ("/c/max", "/c/etag", "/c/lm", "/c/nostore", "/c/ck", "/c/vary", "/c/scaduta")]
+male += not ok
+print("%s %-16s %s" % ("ok  " if ok else "MALE", "cache", "" if ok else "%r %r" % (visti, testi)))
 muto[0] = True
 for url in ("http://127.0.0.1:%d/muto" % port, "https://127.0.0.1:%d/muto" % port):
     t = time.time()
