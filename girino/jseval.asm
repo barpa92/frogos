@@ -1189,6 +1189,10 @@ call_function:
     inc qword [call_depth]
     cmp qword [call_depth], MAXDEPTH
     jb .depthok
+    cmp byte [js_trace], 1      ; GIRINO_TRACE: le ultime chiamate prima di perderle
+    jne .notr
+    call trace_calls
+.notr:
     mov qword [call_depth], 0
     lea rdi, [m_stack]
     call throw_range

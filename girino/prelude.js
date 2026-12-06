@@ -56,7 +56,12 @@ Object.fromEntries = function (a) { var o = {}, i; for (i = 0; i < a.length; i++
 Object.defineProperty = function (o, k, d) {
   if (d.get) __defacc(o, k, d.get, 1);
   if (d.set) __defacc(o, k, d.set, 2);
-  if (!d.get && !d.set && ('value' in d || !__hasOwn(o, k))) o[k] = d.value;   // {writable:false} da solo non cancella il valore
+  if (!d.get && !d.set && ('value' in d || !__hasOwn(o, k))) {   // {writable:false} da solo non cancella il valore
+    // un oggetto semplice: il valore sostituisce l'accessore senza chiamarne il setter (anche ereditato)
+    if (typeof o === 'object' && o !== null && !Array.isArray(o) && !(typeof ArrayBuffer === "function" && ArrayBuffer.isView(o)) && !(typeof __EP === 'object' && __EP.isPrototypeOf(o)) && o !== globalThis
+        || typeof o === 'function') __defacc(o, k, d.value, 0);
+    else o[k] = d.value;
+  }
   return o;
 };
 Object.getOwnPropertyDescriptor = function (o, k) {

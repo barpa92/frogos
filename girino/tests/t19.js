@@ -32,3 +32,13 @@ console.log(new L().m());
 var q = {}; q.__proto__ = { z: 3 }; console.log(q.z, ({}).__proto__ === Object.prototype, Object.keys(q), JSON.stringify(JSON.parse('{"__proto__":1}')));
 console.log(Object.getPrototypeOf({ __proto__: null }), "__proto__" in {}, Object.keys({ __proto__: { a: 1 }, b: 2 }));
 })();
+// ---- defineProperty con value sostituisce un accessore senza chiamarne il setter (YouTube: ricorsione infinita) ----
+(function () {
+var o = {}; var n = 0;
+Object.defineProperty(o, 'x', { get: function () { return 1; }, set: function (v) { n++; Object.defineProperty(this, 'x', { value: v, writable: true, configurable: true, enumerable: true }); }, configurable: true });
+o.x = 5; console.log(o.x, n, JSON.stringify(Object.getOwnPropertyDescriptor(o, 'x')));
+var P = { set y(v) { throw new Error('setter!'); } }, q = Object.create(P);
+Object.defineProperty(q, 'y', { value: 3, enumerable: true }); console.log(q.y, Object.keys(q));
+function F() {} Object.defineProperty(F, 'name', { value: 'G' }); Object.defineProperty(F, 'k', { value: 2 }); console.log(F.k);
+var a = []; Object.defineProperty(a, 0, { value: 9, writable: true, enumerable: true, configurable: true }); console.log(a.length, a[0]);
+})();

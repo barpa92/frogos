@@ -1202,7 +1202,14 @@ nat_defacc:                     ; __defacc(o, k, fn, tipo): tipo 1 = getter, 2 =
     mov rax, [rbx + 24]
     movq xmm0, rax
     cvttsd2si ecx, xmm0
+    test ecx, ecx               ; tipo 0: valore semplice, al posto di un eventuale accessore
+    jz .plain                   ; (defineProperty con value non chiama il setter)
     call def_accessor
+    mov rax, V_UNDEF
+    pop rbx
+    ret
+.plain:
+    call obj_put
     mov rax, V_UNDEF
     pop rbx
     ret
