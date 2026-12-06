@@ -1,0 +1,11 @@
+<!-- selettori: attributi, :is/:where, :has, :nth-child, :nth-of-type, + e ~ -->
+<style>
+li:nth-child(odd){color:#f00} li:nth-child(3n+2){font-weight:bold} li:nth-last-child(1){color:#00f}
+[data-x]{color:#080} [data-y="a b"]{color:#808} [href^="https"]{color:#f80} [href$=".pdf"]{color:#088} [class*="pi"]{color:#888}
+:is(h4,h5) span{color:#f0f} :where(.w) b{color:#0ff} div:has(> em){background:#ffc} div:has(i){background:#cff}
+p + p{color:#963} h6 ~ span{color:#369} p:first-of-type{text-decoration:underline} span:last-of-type{color:#c00}
+</style>
+<ul><li>uno</li><li>due</li><li>tre</li><li>quattro</li><li>cinque</li></ul>
+<div data-x=1>attributo</div><div data-y="a b">valore con spazio</div><a href="https://x">https</a> <a href="/a.pdf">pdf</a> <span class="spina">contiene</span>
+<h4>h4 <span>is</span></h4><div class=w><b>where</b></div><div><em>ha em</em></div><div><span><i>ha i</i></span></div>
+<p>p1</p><p>p2</p><h6>h6</h6><span>dopo h6</span>

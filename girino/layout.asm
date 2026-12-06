@@ -140,7 +140,8 @@ utf8_prefix:
     mov rdx, r8
     ret
 
-; text_px: rsi = testo, rdx = byte, ecx = scala -> eax = larghezza in px (font proporzionale). Tiene tutto il resto.
+; text_px: rsi = testo, rdx = byte, ecx = corpo in px -> eax = larghezza in px (font proporzionale):
+; (somma degli avanzamenti del font 8x16 * corpo + 8) / 16, come disegna draw_text. Tiene tutto il resto.
 text_px:
     push rsi
     push rdx
@@ -155,11 +156,13 @@ text_px:
     cmp rsi, rdx
     jae .d
     call adv_char
-    imul eax, r9d
     add r10d, eax
     jmp .l
 .d:
     mov eax, r10d
+    imul eax, r9d
+    add eax, 8
+    shr eax, 4
     pop r10
     pop r9
     pop r8
@@ -168,7 +171,7 @@ text_px:
     pop rsi
     ret
 
-; text_cut: rsi = testo, rdx = byte, ecx = scala, r8d = larghezza massima -> rdx = byte del prefisso (almeno un carattere), eax = sua larghezza
+; text_cut: rsi = testo, rdx = byte, ecx = corpo in px, r8d = larghezza massima -> rdx = byte del prefisso (almeno un carattere), eax = sua larghezza
 text_cut:
     push rsi
     push rcx
@@ -189,9 +192,12 @@ text_cut:
     jae .d
     mov rdi, rsi
     call adv_char
+    lea ecx, [r10 + rax]        ; somma a scala 1
+    mov eax, ecx
     imul eax, r9d
-    lea ecx, [r10 + rax]
-    cmp ecx, [tc_max]
+    add eax, 8
+    shr eax, 4
+    cmp eax, [tc_max]
     jbe .take
     test r10d, r10d
     jnz .stop
@@ -204,6 +210,9 @@ text_cut:
     mov rdx, rsi
     sub rdx, rbx
     mov eax, r10d
+    imul eax, r9d
+    add eax, 8
+    shr eax, 4
     pop rdi
     pop rbx
     pop r11
@@ -395,10 +404,45 @@ line_fit:
     pop rbx
     ret
 
+; style_lh: rsi = stile -> eax = altezza di una riga di testo (line-height; normale = il corpo).
+; Tocca solo eax, ecx, edx.
+style_lh:
+    movzx ecx, byte [rsi + S_SCALE]
+    mov eax, [rsi + S_LH]
+    test eax, eax
+    jg .r
+    jz .n
+    neg eax
+    imul eax, ecx
+    add eax, 50
+    xor edx, edx
+    mov ecx, 100
+    div ecx
+    test eax, eax
+    jg .r
+.n:
+    mov eax, ecx
+.r:
+    ret
+
 ; text_flags: r12 = stile -> eax = I_FLAGS di un testo
 text_flags:
-    movzx eax, byte [r12 + S_SCALE]
+    movzx eax, byte [r12 + S_SCALE] ; bit 8..15: scala intera; bit 16..23: corpo se non multiplo di 16
+    test eax, 15
+    jz .int
+    mov ecx, eax
+    shl ecx, 16
+    add eax, 8
+    shr eax, 4
+    jnz .i1
+    inc eax
+.i1:
     shl eax, 8
+    or eax, ecx
+    jmp .b
+.int:
+    shl eax, 4
+.b:
     or al, [r12 + S_BOLD]
     movzx ecx, byte [r12 + S_ITALIC]
     shl ecx, 1
@@ -419,22 +463,25 @@ flow_text:
     push r13
     push r14
     push r15
-    sub rsp, 16                 ; [rsp] = larghezza della parola, [rsp + 8] = larghezza dello spazio
-    mov rbx, rdi
+    sub rsp, 24                 ; [rsp] = larghezza della parola, [rsp + 8] = larghezza dello spazio,
+    mov rbx, rdi                ; [rsp + 16] = altezza della riga
     mov r12, rsi
     mov r13, [rbx + N_TEXT]
     mov r14, [rbx + N_TLEN]
     add r14, r13
-    movzx r15d, byte [r12 + S_SCALE]
-    shl r15d, 3                 ; altezza/larghezza di un carattere a passo fisso
-    mov [rsp + 8], r15d
+    mov rsi, r12
+    call style_lh
+    mov [rsp + 16], eax
+    movzx r15d, byte [r12 + S_SCALE] ; corpo in px
+    mov eax, r15d
+    shr eax, 1                  ; larghezza di un carattere a passo fisso
+    mov [rsp + 8], eax
     cmp byte [r12 + S_PRE], 0
     jne .pre
     mov byte [sp_lit], ' '
     lea rsi, [sp_lit]
     mov edx, 1
     mov ecx, r15d
-    shr ecx, 3
     call text_px
     mov [rsp + 8], eax
 .ws:
@@ -467,7 +514,6 @@ flow_text:
     mov rdx, r13
     sub rdx, rbp
     mov ecx, r15d
-    shr ecx, 3
     call text_px
     cmp eax, [lcw]
     jle .fits
@@ -476,12 +522,11 @@ flow_text:
     mov rdx, r13
     sub rdx, rbp
     mov ecx, r15d
-    shr ecx, 3
     call text_cut
     lea r13, [rbp + rdx]
 .fits:
     mov [rsp], eax
-    lea edx, [r15 * 2]
+    mov edx, [rsp + 16]
     mov ecx, [rsp + 8]
     call line_fit
     mov r8, [items_tail]        ; si puo' allungare il pezzo di prima?
@@ -548,8 +593,9 @@ flow_text:
     jz .pnl
     mov eax, ecx
     imul eax, r15d
+    shr eax, 1
     mov [rsp], eax
-    lea edx, [r15 * 2]
+    mov edx, [rsp + 16]
     xor ecx, ecx
     call line_fit
     call .emit
@@ -565,13 +611,13 @@ flow_text:
     mov eax, [lpend]
     add [ly], eax
     mov dword [lpend], 0
-    lea eax, [r15 * 2]
+    mov eax, [rsp + 16]
     add [ly], eax
     jmp .pl
 .preout:
     mov byte [nowrap], 0
 .out:
-    add rsp, 16
+    add rsp, 24
     pop r15
     pop r14
     pop r13
@@ -589,8 +635,7 @@ flow_text:
     mov [r8 + I_X], eax
     mov eax, [rsp + 8]
     mov [r8 + I_W], eax
-    lea eax, [r15 * 2]
-    mov [r8 + I_H], eax
+    mov [r8 + I_H], r15d
     mov eax, [r12 + S_COLOR]
     mov [r8 + I_COLOR], eax
     mov [r8 + I_TEXT], rbp
@@ -1708,8 +1753,8 @@ flow_children:
     mov eax, [lpend]
     add [ly], eax
     mov dword [lpend], 0
-    movzx eax, byte [r13 + S_SCALE]
-    shl eax, 4
+    mov rsi, r13
+    call style_lh
     add [ly], eax
 .n:
     mov rbx, [rbx + N_NEXT]
@@ -1767,6 +1812,8 @@ layout_block:
     je .autow
     test edx, edx               ; le percentuali comprendono cornice e spazio interno
     jnz .w1
+    cmp byte [r12 + S_BOXS], 0  ; anche box-sizing: border-box
+    jne .w1
     add eax, r10d
 .w1:
     mov r14d, eax
@@ -1783,6 +1830,8 @@ layout_block:
     je .pos
     test edx, edx
     jnz .m1
+    cmp byte [r12 + S_BOXS], 0
+    jne .m1
     add eax, r10d
 .m1:
     cmp r14d, eax
@@ -1790,6 +1839,18 @@ layout_block:
     mov r14d, eax
     xor edi, edi
 .pos:
+    mov eax, [r12 + S_MINW]     ; min-width
+    cmp eax, AUTO
+    je .pos2
+    call resolve
+    cmp byte [r12 + S_BOXS], 0
+    jne .mn1
+    add eax, r10d
+.mn1:
+    cmp r14d, eax
+    jge .pos2
+    mov r14d, eax
+.pos2:
     cmp r14d, 8
     jge .p1
     mov r14d, 8
@@ -1945,14 +2006,50 @@ layout_block:
 .hauto:
     mov eax, AUTO
 .hd:
+    cmp eax, AUTO               ; border-box: l'altezza comprende imbottitura e cornice
+    je .hd2
+    cmp byte [r12 + S_BOXS], 0
+    je .hd2
+    sub eax, [r12 + S_PT]
+    sub eax, [r12 + S_PB]
+    sub eax, [r12 + S_BW]
+    sub eax, [r12 + S_BW]
+    jns .hd2
+    xor eax, eax
+.hd2:
+    mov ecx, [r12 + S_MAXH]     ; max-height in px: l'altezza definita non la supera
+    cmp ecx, AUTO
+    je .hd3
+    test ecx, PCT
+    jnz .hd3
+    cmp eax, ecx
+    jle .hd3
+    mov eax, ecx
+.hd3:
     mov B_MYH, eax
     mov [cb_h], eax             ; i figli si riferiscono a questa
     mov rdi, rbx
+    test dword [r12 + S_FLAGS], SF_FLEX
+    jz .flow
+    call flex_children
+    jmp .flowed
+.flow:
     call flow_children
+.flowed:
     call line_flush
     mov eax, B_OLDCB
     mov [cb_h], eax
-    mov eax, B_MYH              ; altezza chiesta: almeno quella
+    mov eax, B_MYH              ; altezza chiesta: almeno quella (o min-height)
+    cmp eax, AUTO
+    jne .hmy
+    mov eax, [r12 + S_MINH]
+    test eax, PCT
+    jnz .h2
+    cmp byte [r12 + S_BOXS], 0
+    je .hmy
+    sub eax, [r12 + S_PT]
+    sub eax, [r12 + S_PB]
+.hmy:
     cmp eax, AUTO
     je .h2
     test eax, eax
@@ -2144,8 +2241,7 @@ measure_text:                   ; rdi = nodo di testo, rsi = stile
     mov r12, [rdi + N_TEXT]
     mov r13, [rdi + N_TLEN]
     add r13, r12
-    movzx ebx, byte [rsi + S_SCALE]
-    shl ebx, 3
+    movzx ebx, byte [rsi + S_SCALE] ; corpo in px
     mov r15d, ebx
     cmp byte [rsi + S_PRE], 0
     jne .pre
@@ -2153,7 +2249,6 @@ measure_text:                   ; rdi = nodo di testo, rsi = stile
     lea rsi, [sp_lit]
     mov edx, 1
     mov ecx, ebx
-    shr ecx, 3
     call text_px
     mov r15d, eax
 .ws:
@@ -2179,7 +2274,6 @@ measure_text:                   ; rdi = nodo di testo, rsi = stile
     mov rdx, r12
     sub rdx, r14
     mov ecx, ebx
-    shr ecx, 3
     call text_px
     mov ecx, r15d
     call m_add
@@ -2196,7 +2290,9 @@ measure_text:                   ; rdi = nodo di testo, rsi = stile
     and cl, 0xC0
     cmp cl, 0x80
     je .p1
-    add eax, ebx
+    mov ecx, ebx
+    shr ecx, 1
+    add eax, ecx
     jmp .p1
 .pnl:
     xor ecx, ecx
@@ -2324,7 +2420,15 @@ measure_block:
     mov [m_max], eax
     mov [m_min], eax
     mov [m_space], al
+    test dword [r12 + S_FLAGS], SF_FLEX
+    jz .mc
+    test dword [r12 + S_FLAGS], SF_FCOL
+    jnz .mc
+    call measure_flexrow
+    jmp .mcd
+.mc:
     call measure_children
+.mcd:
     call m_break
     mov ecx, [r12 + S_BW]
     shl ecx, 1
@@ -2349,6 +2453,15 @@ measure_block:
     jle .sum
     test r8d, PCT
     jnz .sum
+    cmp byte [r12 + S_BOXS], 0  ; border-box: la cornice e' gia' dentro
+    je .bb
+    sub r8d, [r12 + S_BW]
+    sub r8d, [r12 + S_BW]
+    sub r8d, [r12 + S_PL]
+    sub r8d, [r12 + S_PR]
+    jns .bb
+    xor r8d, r8d
+.bb:
     cmp r8d, eax
     cmovl r8d, eax
     mov eax, r8d
@@ -3000,6 +3113,8 @@ layout_table:
     pop rbp
     pop rbx
     ret
+
+%include "flex.inc"
 
 ; ============================================================================
 ;  La pagina intera

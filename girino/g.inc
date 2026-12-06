@@ -67,7 +67,7 @@ S_ITALIC    equ 2
 S_UNDER     equ 3
 S_ALIGN     equ 4               ; 0 sinistra, 1 centro, 2 destra
 S_PRE       equ 5               ; white-space: pre
-S_SCALE     equ 6               ; ingrandimento del font (1..3)
+S_SCALE     equ 6               ; corpo del testo in px (byte: 16 = normale), ereditato
 S_LIST      equ 7               ; 0 niente, 1 pallino, 2 numero
 S_COLOR     equ 8               ; dword 0x00RRGGBB
 S_BG        equ 12              ; dword; NOCOLOR = trasparente
@@ -106,7 +106,39 @@ S_FILLCUR   equ 141             ; byte: fill = currentColor (ereditato)
 S_STROKESET equ 142
 S_STROKECUR equ 143
 S_SWSET     equ 144
-S_SIZEOF    equ 152
+S_LH        equ 152             ; dword: line-height (0 normale = corpo, >0 px, <0 = -fattore*100), ereditato
+S_MINW      equ 156             ; min-width (AUTO = auto), come S_WIDTH
+S_MINH      equ 160             ; min-height (0 = nessuno)
+S_MAXH      equ 164             ; max-height (AUTO = nessuno)
+S_GROW      equ 168             ; flex-grow x 100
+S_SHRINK    equ 172             ; flex-shrink x 100 (100)
+S_BASIS     equ 176             ; flex-basis (AUTO = dalla larghezza o dal contenuto)
+S_JUSTIFY   equ 180             ; byte: justify-content JC_*
+S_AITEMS    equ 181             ; byte: align-items AL_*
+S_ASELF     equ 182             ; byte: align-self (0 = auto, altrimenti AL_* + 1)
+S_ACONTENT  equ 183             ; byte: align-content JC_* (+ 8 = stretch, il normale)
+S_GAPR      equ 184             ; row-gap px (o PCT)
+S_GAPC      equ 188             ; column-gap
+S_ORDER     equ 192             ; order (con segno)
+S_BOXS      equ 196             ; byte: 1 = box-sizing: border-box
+S_OVER      equ 197             ; byte: 1 = overflow non visibile (hidden, auto, scroll, clip)
+S_RADIUS    equ 200             ; border-radius px
+S_GRID      equ 208             ; qword: testo di grid-template-columns (0 = nessuno)
+S_GRIDL     equ 216             ; dword: sua lunghezza
+S_GCS       equ 220             ; grid-column-start (0 = auto, <0 = span n)
+S_GCE       equ 224             ; grid-column-end (0 = auto, <0 = span n)
+S_SIZEOF    equ 256
+JC_START    equ 0
+JC_END      equ 1
+JC_CENTER   equ 2
+JC_BETWEEN  equ 3
+JC_AROUND   equ 4
+JC_EVENLY   equ 5
+AL_STRETCH  equ 0
+AL_START    equ 1
+AL_END      equ 2
+AL_CENTER   equ 3
+AL_BASE     equ 4
 POS_STATIC  equ 0
 POS_RELATIVE equ 1
 POS_ABSOLUTE equ 2
@@ -133,7 +165,13 @@ SF_ANIM     equ 64              ; ha un'animation CSS (opacity: 0 iniziale di un
 SF_CLIP0    equ 16
 SF_FLEX     equ 128             ; display: flex (in riga e senza a capo: una riga di tabella anonima)
 SF_FCOL     equ 256             ; flex-direction: column (allora a blocco)
-SF_FWRAP    equ 512             ; flex-wrap: wrap (a blocco)              ; clip/clip-path che non lascia vedere nulla (testo per i lettori di schermo)
+SF_FWRAP    equ 512             ; flex-wrap: wrap
+SF_FREV     equ 1024            ; flex-direction: row-reverse / column-reverse
+SF_GRIDC    equ 2048            ; display: grid
+SF_INLINE   equ 4096            ; inline-flex / inline-grid / inline-block (riquadro largo quanto il contenuto)
+SF_MTAUTO   equ 8192            ; margin-top: auto (flex)
+SF_MBAUTO   equ 16384           ; margin-bottom: auto
+; (SF_CLIP0 = 16: clip/clip-path che non lascia vedere nulla, testo per i lettori di schermo)
 
 ; --- elemento della lista di disegno -------------------------------------------------
 I_TYPE      equ 0               ; dword: IT_*

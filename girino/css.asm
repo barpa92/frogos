@@ -27,6 +27,7 @@ section .bss
 cv_tab:     resb CV_SLOTS * CV_SIZE
 cv_buf:     resb 4096           ; css_subst: valore in costruzione
 css_pcolor: resd 1              ; colore del genitore dell'elemento in corso (color: inherit)
+css_pfs:    resd 1              ; corpo del genitore (font-size in em e %)
 
 section .data
 global view_w, media_h
@@ -107,7 +108,14 @@ props:
     db "list-style", 0, "list-style-type", 0, "visibility", 0
     db "position", 0, "top", 0, "right", 0, "bottom", 0, "left", 0, "inset", 0, "clip", 0, "clip-path", 0, "opacity", 0
     db "fill", 0, "stroke", 0, "stroke-width", 0
-    db "flex-direction", 0, "flex-wrap", 0, "flex-flow", 0, 0
+    db "flex-direction", 0, "flex-wrap", 0, "flex-flow", 0
+    db "line-height", 0, "font", 0, "min-width", 0, "min-height", 0, "max-height", 0
+    db "flex", 0, "flex-grow", 0, "flex-shrink", 0, "flex-basis", 0, "justify-content", 0
+    db "align-items", 0, "align-self", 0, "align-content", 0, "place-items", 0, "place-content", 0
+    db "gap", 0, "grid-gap", 0, "row-gap", 0, "column-gap", 0, "grid-row-gap", 0, "grid-column-gap", 0
+    db "order", 0, "box-sizing", 0, "overflow", 0, "overflow-x", 0, "overflow-y", 0
+    db "border-radius", 0, "grid-template-columns", 0, "grid-column", 0, "grid-column-start", 0
+    db "grid-column-end", 0, "inset-inline", 0, "inset-block", 0, 0
 align 8
 handlers:
     dq p_color, p_bgcolor, p_bg, p_fontsize, p_weight
@@ -122,6 +130,13 @@ handlers:
     dq p_position, p_top, p_right, p_bottom, p_left, p_inset, p_clip, p_clippath, p_opacity
     dq p_fill, p_stroke, p_swidth
     dq p_fdir, p_fwrap, p_fflow
+    dq p_lh, p_font, p_minw, p_minh, p_maxh
+    dq p_flex, p_grow, p_shrink, p_basis, p_justify
+    dq p_aitems, p_aself, p_acontent, p_pitems, p_pcontent
+    dq p_gap, p_gap, p_rgap, p_cgap, p_rgap, p_cgap
+    dq p_order, p_boxs, p_over, p_overx, p_overy
+    dq p_radius, p_gridcols, p_gcol, p_gcs
+    dq p_gce, p_inset_i, p_inset_b
 colors:
 %macro COL 2
     db %1, 0
@@ -187,6 +202,9 @@ k_listitem: db "list-item", 0
 k_flex:     db "flex", 0
 k_grid:     db "grid", 0
 k_iflex:    db "inline-flex", 0
+k_igrid:    db "inline-grid", 0
+k_contents: db "contents", 0
+k_rowrev:   db "row-reverse", 0
 k_column:   db "column", 0
 k_colrev:   db "column-reverse", 0
 k_wrap:     db "wrap", 0
@@ -234,6 +252,29 @@ k_rect:     db "rect(", 0
 k_inset50:  db "inset(50%", 0
 k_inset100: db "inset(100%", 0
 k_circle0:  db "circle(0", 0
+k_lenkw:    db "none", 0, "max-content", 0, "min-content", 0, "fit-content", 0, "content", 0
+            db "initial", 0, "unset", 0, "revert", 0, "-webkit-fill-available", 0, "stretch", 0, 0
+k_jc:       db "flex-start", 0, JC_START, "start", 0, JC_START, "left", 0, JC_START, "normal", 0, JC_START
+            db "flex-end", 0, JC_END, "end", 0, JC_END, "right", 0, JC_END, "center", 0, JC_CENTER
+            db "space-between", 0, JC_BETWEEN, "space-around", 0, JC_AROUND, "space-evenly", 0, JC_EVENLY
+            db "stretch", 0, JC_START + 8, 0
+k_al:       db "stretch", 0, AL_STRETCH, "normal", 0, AL_STRETCH, "flex-start", 0, AL_START
+            db "start", 0, AL_START, "self-start", 0, AL_START, "flex-end", 0, AL_END, "end", 0, AL_END
+            db "self-end", 0, AL_END, "center", 0, AL_CENTER, "baseline", 0, AL_BASE, 0
+k_borderbox: db "border-box", 0
+k_visible:  db "visible", 0
+k_span:     db "span", 0
+k_pfun:     db "is", 0, PF_IS, "where", 0, PF_IS, "matches", 0, PF_IS, "-webkit-any", 0, PF_IS
+            db "-moz-any", 0, PF_IS, "has", 0, PF_HAS, "nth-child", 0, PF_NTH
+            db "nth-last-child", 0, PF_NTHL, "nth-of-type", 0, PF_NTT, "nth-last-of-type", 0, PF_NTTL
+            db "lang", 0, PF_FALSE, "dir", 0, PF_TRUE, "host-context", 0, PF_FALSE, 0
+k_ptype:    db "first-of-type", 0, PT_FIRST, "last-of-type", 0, PT_LAST, "only-of-type", 0, PT_ONLY
+            db "defined", 0, PT_TRUE, "any-link", 0, PT_FALSE, "required", 0, PT_FALSE
+            db "placeholder-shown", 0, PT_FALSE, "invalid", 0, PT_FALSE, "valid", 0, PT_TRUE
+            db "read-write", 0, PT_FALSE, "read-only", 0, PT_TRUE, "optional", 0, PT_TRUE
+            db "scope", 0, PT_FALSE, "-webkit-autofill", 0, PT_FALSE, "autofill", 0, PT_FALSE, 0
+fs_kw:      db "xx-small", 0, 9, "x-small", 0, 10, "small", 0, 13, "medium", 0, 16, "large", 0, 18
+            db "x-large", 0, 24, "xx-large", 0, 32, "xxx-large", 0, 48, "smaller", 0, 1, "larger", 0, 2, 0
 
 ; stile tipico dei tag: tag, poi coppie (campo, valore) terminate da 0xFF.
 ; Campi: offset dentro lo stile; i valori a 32 bit hanno il bit 7 del campo.
@@ -257,12 +298,12 @@ ua:
     db T_BODY, B(S_DISPLAY, D_BLOCK), D(S_MT, 8), D(S_MR, 8), D(S_MB, 8), D(S_ML, 8), 0xFF
     db T_DIV, B(S_DISPLAY, D_BLOCK), 0xFF
     db T_P, B(S_DISPLAY, D_BLOCK), D(S_MT, 16), D(S_MB, 16), 0xFF
-    db T_H1, B(S_DISPLAY, D_BLOCK), B(S_SCALE, 2), B(S_BOLD, 1), D(S_MT, 20), D(S_MB, 20), 0xFF
-    db T_H2, B(S_DISPLAY, D_BLOCK), B(S_SCALE, 2), D(S_MT, 18), D(S_MB, 18), 0xFF
-    db T_H3, B(S_DISPLAY, D_BLOCK), B(S_BOLD, 1), D(S_MT, 18), D(S_MB, 18), 0xFF
-    db T_H4, B(S_DISPLAY, D_BLOCK), B(S_BOLD, 1), D(S_MT, 16), D(S_MB, 16), 0xFF
-    db T_H5, B(S_DISPLAY, D_BLOCK), B(S_BOLD, 1), D(S_MT, 16), D(S_MB, 16), 0xFF
-    db T_H6, B(S_DISPLAY, D_BLOCK), B(S_BOLD, 1), D(S_MT, 16), D(S_MB, 16), 0xFF
+    db T_H1, B(S_DISPLAY, D_BLOCK), B(S_SCALE, 32), B(S_BOLD, 1), D(S_MT, 21), D(S_MB, 21), 0xFF
+    db T_H2, B(S_DISPLAY, D_BLOCK), B(S_SCALE, 24), B(S_BOLD, 1), D(S_MT, 20), D(S_MB, 20), 0xFF
+    db T_H3, B(S_DISPLAY, D_BLOCK), B(S_SCALE, 19), B(S_BOLD, 1), D(S_MT, 19), D(S_MB, 19), 0xFF
+    db T_H4, B(S_DISPLAY, D_BLOCK), B(S_BOLD, 1), D(S_MT, 21), D(S_MB, 21), 0xFF
+    db T_H5, B(S_DISPLAY, D_BLOCK), B(S_SCALE, 13), B(S_BOLD, 1), D(S_MT, 22), D(S_MB, 22), 0xFF
+    db T_H6, B(S_DISPLAY, D_BLOCK), B(S_SCALE, 11), B(S_BOLD, 1), D(S_MT, 25), D(S_MB, 25), 0xFF
     db T_UL, B(S_DISPLAY, D_BLOCK), B(S_LIST, 1), D(S_MT, 16), D(S_MB, 16), D(S_PL, 32), 0xFF
     db T_OL, B(S_DISPLAY, D_BLOCK), B(S_LIST, 2), D(S_MT, 16), D(S_MB, 16), D(S_PL, 32), 0xFF
     db T_LI, B(S_DISPLAY, D_LISTITEM), 0xFF
@@ -292,6 +333,13 @@ ua:
     db T_TD, B(S_DISPLAY, D_CELL), D(S_PT, 2), D(S_PR, 4), D(S_PB, 2), D(S_PL, 4), 0xFF
     db T_TH, B(S_DISPLAY, D_CELL), B(S_BOLD, 1), B(S_ALIGN, 1), D(S_PT, 2), D(S_PR, 4), D(S_PB, 2), D(S_PL, 4), 0xFF
     db T_B, B(S_BOLD, 1), 0xFF
+    db T_SMALL, B(S_SCALE, 13), 0xFF
+    db T_BIG, B(S_SCALE, 19), 0xFF
+    db T_SUP, B(S_SCALE, 13), 0xFF
+    db T_SUB, B(S_SCALE, 13), 0xFF
+    db T_CODE, B(S_SCALE, 13), 0xFF
+    db T_KBD, B(S_SCALE, 13), 0xFF
+    db T_TT, B(S_SCALE, 13), 0xFF
     db T_STRONG, B(S_BOLD, 1), 0xFF
     db T_I, B(S_ITALIC, 1), 0xFF
     db T_EM, B(S_ITALIC, 1), 0xFF
@@ -616,7 +664,7 @@ token:
     ret
 
 ; css_len: rsi = inizio, rcx = fine del pezzo -> eax = px, AUTO o PCT | n;
-; CF = 1 se non e' una lunghezza. r9d = scala del font (per em). Tiene rsi, rcx, rdx.
+; CF = 1 se non e' una lunghezza. r9d = corpo del testo in px (per em). Tiene rsi, rcx, rdx.
 css_len:
     push rbx
     push rsi
@@ -719,14 +767,14 @@ css_len:
     or eax, PCT
     jmp .signed
 .em:
-    shl eax, 4
-    imul eax, r9d
+    imul eax, r9d               ; r9d = corpo in px
     jmp .px
 .em16:
     shl eax, 4
     jmp .px
 .ch:
-    shl eax, 3
+    imul eax, r9d
+    shr eax, 1
     jmp .px
 .pt:
     shl eax, 2
@@ -1948,14 +1996,30 @@ add_rules:
     jne .s3
     cmp byte [rsi + 1], ':'     ; pseudo-elementi (::before...): non ci sono
     je .skip
-    lea rdi, [rsi + 5]          ; :not( ... ): si salta fino alla parentesi gemella
-    cmp rdi, rcx
-    ja .nn
-    mov eax, [rsi + 1]
-    or eax, 0x00202020
-    cmp eax, 'not('
-    jne .nn
-    add rsi, 5
+    add r8d, 10                 ; pseudo-classi: quelle sconosciute non valgono mai (match_compound)
+    inc rsi
+.s2i:
+    cmp rsi, rcx
+    jae .insert
+    mov al, [rsi]
+    cmp al, '('
+    je .s2p
+    cmp al, '-'
+    je .s2n
+    cmp al, '0'
+    jb .s2e
+    cmp al, '9'
+    jbe .s2n
+    or al, 0x20
+    cmp al, 'a'
+    jb .s2e
+    cmp al, 'z'
+    ja .s2e
+.s2n:
+    inc rsi
+    jmp .s2i
+.s2p:                           ; argomento: fino alla parentesi gemella
+    inc rsi
     mov edi, 1
 .np:
     cmp rsi, rcx
@@ -1970,60 +2034,27 @@ add_rules:
     jne .np
     dec edi
     jnz .np
-    add r8d, 10
+.s2e:
     xor r9d, r9d
     jmp .sp
-.nn:
-    push rcx
-    push r8
-    push r9
-    push rsi
-    inc rsi
-    mov rdi, k_link
-    call .pseudo
-    mov rdi, k_root
-    call .pseudo
-    mov rdi, k_first
-    call .pseudo
-    mov rdi, k_last
-    call .pseudo
-    mov rdi, k_only
-    call .pseudo
-    mov rdi, k_empty
-    call .pseudo
-    mov rdi, k_checked
-    call .pseudo
-    mov rdi, k_disabled
-    call .pseudo
-    mov rdi, k_enabled
-    call .pseudo
-    lea rdi, [k_dyn]            ; (il puntatore in memoria: .pseudo, se accetta, si
-    mov [dyn_ptr], rdi          ; aspetta la pila com'era)
-.dl:
-    mov rdi, [dyn_ptr]
-    cmp byte [rdi], 0
-    je .dle
-    call .pseudo
-    mov rdi, [dyn_ptr]
-.ds:
-    inc rdi
-    cmp byte [rdi - 1], 0
-    jne .ds
-    mov [dyn_ptr], rdi
-    jmp .dl
-.dle:
-    pop rsi
-    pop r9
-    pop r8
-    pop rcx
-    jmp .skip                   ; :hover, :not(...) ecc.: regola ignorata
 .s3:
-    cmp al, '['
-    je .skip
+    cmp al, '['                 ; attributo: fino a ']'
+    jne .s4
+    add r8d, 10
+.s3l:
+    inc rsi
+    cmp rsi, rcx
+    jae .skip
+    cmp byte [rsi], ']'
+    jne .s3l
+    inc rsi
+    xor r9d, r9d
+    jmp .sp
+.s4:
     cmp al, '+'
-    je .skip
+    je .sep
     cmp al, '~'
-    je .skip
+    je .sep
     cmp al, ' '
     jbe .sep
     cmp al, '>'
@@ -2204,7 +2235,15 @@ match_compound:
     je .class
     cmp al, ':'
     je .pseudo
+    cmp al, '['
+    je .attr
     jmp .no
+.attr:                          ; [nome], [nome=v], ~= |= ^= $= *=, virgolette e " i"
+    call sel_attr
+    test eax, eax
+    jz .no
+    mov r12, rcx
+    jmp .rest
 .id:
     call ident_end
     mov rax, rcx
@@ -2282,6 +2321,34 @@ match_compound:
     jne .pds
     jmp .pd
 .pd2:
+    cmp rcx, r13                ; con parentesi: :is() :where() :has() :nth-...()
+    jae .pd3
+    cmp byte [rcx], '('
+    jne .pd3
+    lea r10, [k_pfun]
+    call kw_table
+    jc .pd3
+    pop rcx
+    mov rsi, rcx
+    mov rdx, r13
+    mov rdi, rbx
+    call sel_pfun
+    test eax, eax
+    jz .no
+    mov r12, rcx
+    jmp .rest
+.pd3:
+    lea r10, [k_ptype]          ; :first-of-type... e le sempre vere/false senza parentesi
+    call kw_table
+    jc .pd4
+    pop r12
+    mov ecx, eax
+    mov rdi, rbx
+    call sel_ptype
+    test eax, eax
+    jz .no
+    jmp .rest
+.pd4:
     mov rdi, k_only
     call kw_eq
     test eax, eax
@@ -2502,6 +2569,675 @@ match_compound:
     pop rbx
     ret
 
+; sel_attr: rbx = elemento, rsi = dopo '[', rdx = fine -> eax = 1 se vale, rcx = dopo ']'
+sel_attr:
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r13, rdx
+    call ident_end              ; nome
+    mov r12, rsi
+    mov r14, rcx
+    mov r15, rcx                ; cursore
+    push r12                    ; nome C temporaneo (get_attr vuole una stringa C)
+    mov rdi, r14
+    sub rdi, r12
+    inc rdi
+    call salloc
+    pop r12
+    mov rdi, rax
+    mov rcx, r14
+    sub rcx, r12
+    mov rsi, r12
+    push rax
+.lc:
+    test rcx, rcx
+    jz .lcd
+    mov al, [rsi]
+    cmp al, 'A'
+    jb .lc1
+    cmp al, 'Z'
+    ja .lc1
+    or al, 0x20
+.lc1:
+    mov [rdi], al
+    inc rsi
+    inc rdi
+    dec rcx
+    jmp .lc
+.lcd:
+    mov byte [rdi], 0
+    pop rsi
+    mov rdi, rbx
+    call get_attr               ; rax = valore (o 0), rdx = lunghezza
+    mov r8, rax
+    mov r9, rdx
+    xor r10d, r10d              ; operatore: 0 solo presenza
+.op:
+    cmp r15, r13
+    jae .bad
+    movzx eax, byte [r15]
+    cmp al, ']'
+    je .end
+    cmp al, '='
+    je .eq
+    cmp al, ' '
+    jbe .opn
+    mov r10d, eax               ; ~ | ^ $ *
+.opn:
+    inc r15
+    jmp .op
+.eq:
+    test r10d, r10d
+    jnz .eq1
+    mov r10d, '='
+.eq1:
+    inc r15
+.sp:
+    cmp r15, r13
+    jae .bad
+    cmp byte [r15], ' '
+    ja .val
+    inc r15
+    jmp .sp
+.val:                           ; r11..r12 = valore cercato
+    movzx eax, byte [r15]
+    xor edx, edx                ; virgoletta
+    cmp al, '"'
+    je .q
+    cmp al, "'"
+    jne .uq
+.q:
+    mov edx, eax
+    inc r15
+.uq:
+    mov r11, r15
+.vl:
+    cmp r15, r13
+    jae .bad
+    movzx eax, byte [r15]
+    test edx, edx
+    jz .vu
+    cmp eax, edx
+    je .vend
+    inc r15
+    jmp .vl
+.vu:
+    cmp al, ']'
+    je .vend
+    cmp al, ' '
+    jbe .vend
+    inc r15
+    jmp .vl
+.vend:
+    mov r12, r15
+    test edx, edx
+    jz .fin
+    inc r15
+.fin:                           ; fino a ']' (salta " i")
+    cmp r15, r13
+    jae .bad
+    cmp byte [r15], ']'
+    je .cmp
+    inc r15
+    jmp .fin
+.cmp:
+    test r8, r8
+    jz .zero
+    mov rcx, r12
+    sub rcx, r11                ; lunghezza cercata
+    cmp r10d, '='
+    je .ceq
+    cmp r10d, '^'
+    je .cpre
+    cmp r10d, '$'
+    je .csuf
+    cmp r10d, '*'
+    je .csub
+    cmp r10d, '|'
+    je .cdash
+    ; ~= : una parola tra quelle separate da spazi
+    mov rsi, r8
+    lea rdi, [r8 + r9]
+.cw:
+    cmp rsi, rdi
+    jae .zero
+    cmp byte [rsi], ' '
+    ja .cw1
+    inc rsi
+    jmp .cw
+.cw1:
+    mov rax, rsi
+.cw2:
+    cmp rax, rdi
+    jae .cw3
+    cmp byte [rax], ' '
+    jbe .cw3
+    inc rax
+    jmp .cw2
+.cw3:
+    mov rdx, rax
+    sub rdx, rsi
+    cmp rdx, rcx
+    jne .cw4
+    push rsi
+    push rdi
+    push rcx
+    mov rdi, r11
+    repe cmpsb
+    pop rcx
+    pop rdi
+    pop rsi
+    je .one
+.cw4:
+    mov rsi, rax
+    jmp .cw
+.cdash:
+    cmp r9, rcx
+    je .ceq
+    jb .zero
+    cmp byte [r8 + rcx], '-'
+    jne .zero
+    jmp .cpre
+.ceq:
+    cmp r9, rcx
+    jne .zero
+.cpre:
+    cmp r9, rcx
+    jb .zero
+    mov rsi, r8
+    mov rdi, r11
+    test rcx, rcx
+    jz .one
+    repe cmpsb
+    je .one
+    jmp .zero
+.csuf:
+    cmp r9, rcx
+    jb .zero
+    lea rsi, [r8 + r9]
+    sub rsi, rcx
+    mov rdi, r11
+    test rcx, rcx
+    jz .zero
+    repe cmpsb
+    je .one
+    jmp .zero
+.csub:
+    test rcx, rcx
+    jz .zero
+    cmp r9, rcx
+    jb .zero
+    mov rax, r9
+    sub rax, rcx                ; ultime partenze
+    xor edx, edx
+.cs1:
+    cmp rdx, rax
+    ja .zero
+    push rcx
+    lea rsi, [r8 + rdx]
+    mov rdi, r11
+    repe cmpsb
+    pop rcx
+    je .one
+    inc rdx
+    jmp .cs1
+.end:
+    test r8, r8                 ; solo presenza
+    jz .zero
+.one:
+    mov eax, 1
+    jmp .out
+.bad:
+.zero:
+    xor eax, eax
+.out:
+    cmp r15, r13
+    jae .o1
+    inc r15                     ; dopo ']'
+.o1:
+    mov rcx, r15
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    ret
+
+; sel_pfun: eax = quale (PF_*), rdi = elemento, rsi = '(' , rdx = fine -> eax = 1 se vale, rcx = dopo ')'
+PF_IS   equ 1
+PF_HAS  equ 2
+PF_NTH  equ 3                   ; nth-child
+PF_NTHL equ 4                   ; nth-last-child
+PF_NTT  equ 5                   ; nth-of-type
+PF_NTTL equ 6                   ; nth-last-of-type
+PF_FALSE equ 7                  ; :lang(), :dir()...: mai
+PF_TRUE equ 8
+sel_pfun:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    mov r14d, eax
+    lea r12, [rsi + 1]          ; dentro le parentesi
+    mov r15, r12                ; fino alla ')' che chiude
+    mov ecx, 1
+.f:
+    cmp r15, rdx
+    jae .fd
+    mov al, [r15]
+    cmp al, '('
+    jne .f1
+    inc ecx
+.f1:
+    cmp al, ')'
+    jne .f2
+    dec ecx
+    jz .fd
+.f2:
+    inc r15
+    jmp .f
+.fd:                            ; r12..r15 = argomento
+    xor eax, eax
+    cmp r14d, PF_IS
+    je .list
+    cmp r14d, PF_HAS
+    je .list
+    cmp r14d, PF_FALSE
+    je .ret
+    mov eax, 1
+    cmp r14d, PF_TRUE
+    je .ret
+    ; nth: an+b
+    mov rsi, r12
+    mov rdx, r15
+    call nth_parse              ; r8d = a, r9d = b
+    xor ecx, ecx                ; posizione (da 1)
+    mov rax, rbx
+.np:
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    jne .np1
+    cmp r14d, PF_NTT
+    jb .np0
+    mov edx, [rax + N_TAG]      ; dello stesso tipo
+    cmp edx, [rbx + N_TAG]
+    jne .np1
+    test edx, edx
+    jnz .np0
+    mov rdx, [rax + N_TLEN]
+    cmp rdx, [rbx + N_TLEN]
+    jne .np1
+.np0:
+    inc ecx
+.np1:
+    cmp r14d, PF_NTHL
+    je .last
+    cmp r14d, PF_NTTL
+    je .last
+    mov rax, [rax + N_PREV]
+    jmp .np2
+.last:
+    mov rax, [rax + N_NEXT]
+.np2:
+    test rax, rax
+    jnz .np
+    ; vale se ecx = a*n + b per un n >= 0
+    mov eax, ecx
+    sub eax, r9d                ; pos - b
+    test r8d, r8d
+    jnz .na
+    test eax, eax
+    sete al
+    movzx eax, al
+    jmp .ret
+.na:
+    cdq
+    idiv r8d
+    test edx, edx
+    jnz .zero
+    test eax, eax
+    js .zero
+    mov eax, 1
+    jmp .ret
+.zero:
+    xor eax, eax
+    jmp .ret
+.list:                          ; uno dei selettori della lista vale (per :has, un discendente)
+    mov r13, r12                ; inizio della parte
+    mov r9, r12
+    xor r10d, r10d              ; profondita'
+.ll:
+    cmp r9, r15
+    jae .part
+    mov al, [r9]
+    cmp al, '('
+    jne .l1
+    inc r10d
+.l1:
+    cmp al, ')'
+    jne .l2
+    dec r10d
+.l2:
+    cmp al, ','
+    jne .l3
+    test r10d, r10d
+    jz .part
+.l3:
+    inc r9
+    jmp .ll
+.part:
+    push r9
+    push r10
+    mov rsi, r13
+.t1:
+    cmp rsi, r9
+    jae .t2
+    cmp byte [rsi], ' '
+    ja .t2
+    inc rsi
+    jmp .t1
+.t2:
+    mov rdx, r9
+.t3:
+    cmp rdx, rsi
+    jbe .t4
+    cmp byte [rdx - 1], ' '
+    ja .t4
+    dec rdx
+    jmp .t3
+.t4:
+    xor eax, eax
+    cmp rdx, rsi
+    je .t5
+    cmp r14d, PF_HAS
+    je .has
+    mov rdi, rbx
+    call match_sel
+    jmp .t5
+.has:
+    mov rdi, rbx
+    call sel_has
+.t5:
+    pop r10
+    pop r9
+    test eax, eax
+    jnz .ret
+    cmp r9, r15
+    jae .ret
+    inc r9
+    mov r13, r9
+    jmp .ll
+.ret:
+    lea rcx, [r15 + 1]
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; sel_has: rdi = elemento, rsi..rdx = selettore relativo ("> x" figli, altrimenti discendenti) -> eax
+sel_has:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rsi
+    mov r13, rdx
+    xor r14d, r14d              ; 1 = solo figli
+    cmp byte [r12], '>'
+    jne .go
+    mov r14d, 1
+    inc r12
+.sk:
+    cmp r12, r13
+    jae .no
+    cmp byte [r12], ' '
+    ja .go
+    inc r12
+    jmp .sk
+.go:
+    mov rbx, rdi                ; visita: il primo figlio, poi i fratelli, scendendo se serve
+    mov rax, [rdi + N_FIRST]
+    push rdi                    ; la radice
+.v:
+    test rax, rax
+    jz .up
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    jne .nx
+    push rax
+    mov rdi, rax
+    mov rsi, r12
+    mov rdx, r13
+    call match_sel
+    pop rcx
+    test eax, eax
+    jnz .yes
+    mov rax, rcx
+    test r14d, r14d
+    jnz .nx
+    mov rcx, [rax + N_FIRST]
+    test rcx, rcx
+    jz .nx
+    mov rax, rcx
+    jmp .v
+.nx:
+    mov rcx, [rax + N_NEXT]
+    test rcx, rcx
+    jnz .nx1
+.up:                            ; risale finche' c'e' un fratello (senza passare la radice)
+    test rax, rax
+    jz .no
+    mov rax, [rax + N_PARENT]
+    cmp rax, [rsp]
+    je .no
+    test rax, rax
+    jz .no
+    mov rcx, [rax + N_NEXT]
+    test rcx, rcx
+    jz .up
+.nx1:
+    mov rax, rcx
+    jmp .v
+.yes:
+    mov eax, 1
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    add rsp, 8
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; nth_parse: rsi..rdx = "odd" | "even" | "an+b" | "b" (spazi ammessi) -> r8d = a, r9d = b
+nth_parse:
+    push rbx
+    xor r8d, r8d
+    xor r9d, r9d
+.sk:
+    cmp rsi, rdx
+    jae .r
+    cmp byte [rsi], ' '
+    ja .go
+    inc rsi
+    jmp .sk
+.go:
+    mov al, [rsi]
+    or al, 0x20
+    cmp al, 'o'
+    jne .ev
+    mov r8d, 2
+    mov r9d, 1
+    jmp .r
+.ev:
+    cmp al, 'e'
+    jne .num
+    mov r8d, 2
+    jmp .r
+.num:                           ; primo numero (con segno), poi 'n'?
+    call .int                   ; eax = valore, ecx = cifre, ebx = segno visto
+    cmp rsi, rdx
+    jae .onlyb
+    movzx r11d, byte [rsi]
+    or r11d, 0x20
+    cmp r11d, 'n'
+    jne .onlyb2
+    test ecx, ecx               ; "n" o "-n": a = 1 o -1
+    jnz .ha
+    mov eax, 1
+    test ebx, ebx
+    jz .ha
+    neg eax
+.ha:
+    mov r8d, eax
+    inc rsi
+    call .int2                  ; "+ b" / "- b"
+    mov r9d, eax
+    jmp .r
+.onlyb2:
+.onlyb:
+    mov r9d, eax
+.r:
+    pop rbx
+    ret
+.int:                           ; rsi -> eax con segno; ecx = cifre; ebx = 1 se '-'
+    xor eax, eax
+    xor ecx, ecx
+    xor ebx, ebx
+    cmp rsi, rdx
+    jae .ir
+    cmp byte [rsi], '-'
+    jne .ip
+    mov ebx, 1
+    inc rsi
+    jmp .id
+.ip:
+    cmp byte [rsi], '+'
+    jne .id
+    inc rsi
+.id:
+    cmp rsi, rdx
+    jae .ie
+    movzx r10d, byte [rsi]
+    sub r10d, '0'
+    cmp r10d, 9
+    ja .ie
+    imul eax, eax, 10
+    add eax, r10d
+    inc ecx
+    inc rsi
+    jmp .id
+.ie:
+    test ebx, ebx
+    jz .ir
+    neg eax
+.ir:
+    ret
+.int2:                          ; spazi, segno, spazi, cifre
+    xor eax, eax
+    xor ebx, ebx
+.i2s:
+    cmp rsi, rdx
+    jae .ir
+    mov cl, [rsi]
+    cmp cl, ' '
+    ja .i2a
+    inc rsi
+    jmp .i2s
+.i2a:
+    cmp cl, '-'
+    jne .i2p
+    mov ebx, 1
+    jmp .i2n
+.i2p:
+    cmp cl, '+'
+    jne .ir
+.i2n:
+    inc rsi
+.i2t:
+    cmp rsi, rdx
+    jae .ir
+    cmp byte [rsi], ' '
+    ja .i2d
+    inc rsi
+    jmp .i2t
+.i2d:
+    push rbx
+    call .int
+    pop rbx
+    test ebx, ebx
+    jz .ir
+    neg eax
+    ret
+
+; sel_ptype: ecx = quale (PT_*), rdi = elemento -> eax = 1 se vale
+PT_FIRST equ 1
+PT_LAST  equ 2
+PT_ONLY  equ 3
+PT_TRUE  equ 4
+PT_FALSE equ 5
+sel_ptype:
+    mov eax, 1
+    cmp ecx, PT_TRUE
+    je .r
+    xor eax, eax
+    cmp ecx, PT_FALSE
+    je .r
+    push rbx
+    mov rbx, rdi
+    cmp ecx, PT_LAST
+    je .after
+    mov rax, rbx                ; nessuno dello stesso tipo prima
+.p:
+    mov rax, [rax + N_PREV]
+    test rax, rax
+    jz .pok
+    call .same
+    jz .p
+    jmp .no
+.pok:
+    cmp ecx, PT_FIRST
+    je .yes
+.after:
+    mov rax, rbx
+.a:
+    mov rax, [rax + N_NEXT]
+    test rax, rax
+    jz .yes
+    call .same
+    jz .a
+.no:
+    xor eax, eax
+    pop rbx
+    ret
+.yes:
+    mov eax, 1
+    pop rbx
+.r:
+    ret
+.same:                          ; rax e' un elemento dello stesso tipo di rbx? ZF = 0 se si'
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    jne .sn
+    mov edx, [rax + N_TAG]
+    cmp edx, [rbx + N_TAG]
+    jne .sn
+    test edx, edx
+    jnz .sy
+    mov rdx, [rax + N_TLEN]
+    cmp rdx, [rbx + N_TLEN]
+    jne .sn
+.sy:
+    or edx, 1                   ; ZF = 0
+    ret
+.sn:
+    xor edx, edx                ; ZF = 1
+    ret
+
 ; match_sel: rdi = elemento, rsi..rdx = selettore intero -> eax = 1 se vale.
 ; Si legge dalla fine: l'ultimo pezzo riguarda l'elemento, quelli prima i suoi avi.
 global match_sel
@@ -2515,14 +3251,36 @@ match_sel:
     mov r12, rsi
     mov r13, rdx
     mov r14, r13                ; inizio dell'ultimo pezzo
+    xor ecx, ecx                ; parentesi tonde/quadre aperte (scorrendo all'indietro)
 .back:
     cmp r14, r12
     jbe .last
     mov al, [r14 - 1]
+    cmp al, ')'
+    je .bo
+    cmp al, ']'
+    je .bo
+    cmp al, '('
+    je .bc
+    cmp al, '['
+    je .bc
+    test ecx, ecx
+    jnz .bn
     cmp al, ' '
     jbe .last
     cmp al, '>'
     je .last
+    cmp al, '+'
+    je .last
+    cmp al, '~'
+    je .last
+    jmp .bn
+.bo:
+    inc ecx
+    jmp .bn
+.bc:
+    dec ecx
+.bn:
     dec r14
     jmp .back
 .last:
@@ -2532,14 +3290,26 @@ match_sel:
     call match_compound
     test eax, eax
     jz .out
-    xor r15d, r15d              ; 1 = "figlio diretto" (>)
+    xor r15d, r15d              ; 1 = "figlio diretto" (>), 2 = fratello subito prima (+), 3 = un fratello prima (~)
 .sepb:
     cmp r14, r12
     jbe .yes
     mov al, [r14 - 1]
     cmp al, '>'
-    jne .s1
+    jne .s0
     mov r15d, 1
+    dec r14
+    jmp .sepb
+.s0:
+    cmp al, '+'
+    jne .s01
+    mov r15d, 2
+    dec r14
+    jmp .sepb
+.s01:
+    cmp al, '~'
+    jne .s1
+    mov r15d, 3
     dec r14
     jmp .sepb
 .s1:
@@ -2548,6 +3318,8 @@ match_sel:
     dec r14
     jmp .sepb
 .anc:
+    cmp r15d, 2
+    jae .sib
     mov rbx, [rbx + N_PARENT]
     test rbx, rbx
     jz .no
@@ -2562,6 +3334,21 @@ match_sel:
 .no:
     xor eax, eax
     jmp .out
+.sib:                           ; fratelli: l'elemento prima (+) o uno qualunque prima (~)
+    mov rbx, [rbx + N_PREV]
+    test rbx, rbx
+    jz .no
+    cmp dword [rbx + N_TYPE], NT_ELEMENT
+    jne .sib
+    mov rdi, rbx
+    mov rsi, r12
+    mov rdx, r14
+    call match_sel
+    test eax, eax
+    jnz .out
+    cmp r15d, 2
+    je .no
+    jmp .sib
 .yes:
     mov eax, 1
 .out:
@@ -3016,49 +3803,71 @@ p_bgpos:
     pop rbx
     ret
 
-p_fontsize:
+p_fontsize:                     ; corpo in px (parole chiave, px, em/rem/%, calc...), tra 6 e 200
     push rbx
     mov rbx, rdi
+    mov r9d, [css_pfs]          ; em e % si riferiscono al genitore
     call token
-    mov rdi, k_small
+    lea r10, [fs_kw]
+.kw:
+    cmp byte [r10], 0
+    je .len
+    mov rdi, r10
     call kw_eq
     test eax, eax
-    jnz .one
-    mov rdi, k_large
-    call kw_eq
-    test eax, eax
-    jnz .one
-    mov rdi, k_xlarge
-    call kw_eq
-    test eax, eax
-    jnz .two
-    mov rdi, k_xxlarge
-    call kw_eq
-    test eax, eax
-    jnz .two
+    jnz .found
+.ks:
+    inc r10
+    cmp byte [r10 - 1], 0
+    jne .ks
+    inc r10
+    jmp .kw
+.found:
+.kz:
+    inc r10
+    cmp byte [r10 - 1], 0
+    jne .kz
+    movzx eax, byte [r10]
+    cmp eax, 1                  ; smaller
+    jne .k2
+    imul eax, r9d, 5
+    xor edx, edx
+    mov ecx, 6
+    div ecx
+    jmp .px
+.k2:
+    cmp eax, 2                  ; larger
+    jne .px
+    imul eax, r9d, 6
+    xor edx, edx
+    mov ecx, 5
+    div ecx
+    jmp .px
+.len:
     call css_len
     jc .out
+    cmp eax, AUTO
+    je .out
+    test eax, eax
+    js .out
     test eax, PCT
     jz .px
     and eax, 0xFFFF             ; percentuale del corpo attuale
     imul eax, r9d
-    shl eax, 4
+    add eax, 50
     xor edx, edx
     mov ecx, 100
     div ecx
 .px:
-    cmp eax, 40
-    jae .three
-    cmp eax, 22
-    jae .two
-.one:
-    mov byte [rbx + S_SCALE], 1
-    jmp .out
-.two:
-    mov byte [rbx + S_SCALE], 2
-    jmp .out
-.three:
-    mov byte [rbx + S_SCALE], 3
+    cmp eax, 6
+    jge .p1
+    mov eax, 6
+.p1:
+    cmp eax, 200
+    jle .p2
+    mov eax, 200
+.p2:
+    mov [rbx + S_SCALE], al
 .out:
     pop rbx
     ret
@@ -3169,7 +3978,15 @@ box4:
 .set:
     test r13, r13
     jz .plain
-    and dword [r13 + S_FLAGS], ~(SF_MLAUTO | SF_MRAUTO)
+    and dword [r13 + S_FLAGS], ~(SF_MLAUTO | SF_MRAUTO | SF_MTAUTO | SF_MBAUTO)
+    cmp eax, AUTO
+    jne .a3
+    or dword [r13 + S_FLAGS], SF_MTAUTO
+.a3:
+    cmp edx, AUTO
+    jne .a4
+    or dword [r13 + S_FLAGS], SF_MBAUTO
+.a4:
     cmp r8d, AUTO
     jne .a1
     or dword [r13 + S_FLAGS], SF_MLAUTO
@@ -3243,9 +4060,9 @@ p_padding:
 .ret:
     ret
 %endmacro
-SIDE p_mt, S_MT, 0
+SIDE p_mt, S_MT, SF_MTAUTO
 SIDE p_mr, S_MR, SF_MRAUTO
-SIDE p_mb, S_MB, 0
+SIDE p_mb, S_MB, SF_MBAUTO
 SIDE p_ml, S_ML, SF_MLAUTO
 SIDE p_pt, S_PT, 0
 SIDE p_pr, S_PR, 0
@@ -3402,6 +4219,9 @@ p_bstyle:
     push rdi
     call token
     call css_len
+    jnc %%ok
+    call len_kw                 ; none, max-content...: come auto
+%%ok:
     pop rdi
     jc .ret
     mov [rdi + %2], eax
@@ -3415,6 +4235,705 @@ DIM p_top, S_TOP
 DIM p_right, S_RIGHT
 DIM p_bottom, S_BOTTOM
 DIM p_left, S_LEFT
+DIM p_minw, S_MINW
+DIM p_maxh, S_MAXH
+DIM p_basis, S_BASIS
+
+; len_kw: rsi..rcx = parola -> eax = AUTO (CF = 0) se e' none / max-content / min-content / fit-content /
+; content / initial / unset, altrimenti CF = 1
+len_kw:
+    push r10
+    lea r10, [k_lenkw]
+.l:
+    cmp byte [r10], 0
+    je .no
+    mov rdi, r10
+    call kw_eq
+    test eax, eax
+    jnz .yes
+.s:
+    inc r10
+    cmp byte [r10 - 1], 0
+    jne .s
+    jmp .l
+.yes:
+    mov eax, AUTO
+    pop r10
+    clc
+    ret
+.no:
+    pop r10
+    stc
+    ret
+
+; css_num100: rsi..rcx = numero (anche con segno e decimali) -> eax = valore x 100; CF se non lo e'
+css_num100:
+    push rsi
+    push rbx
+    xor ebx, ebx
+    xor eax, eax
+    xor r8d, r8d                ; cifre
+    cmp rsi, rcx
+    jae .bad
+    cmp byte [rsi], '-'
+    jne .p
+    inc ebx
+    inc rsi
+.p:
+    cmp rsi, rcx
+    jae .e
+    movzx edx, byte [rsi]
+    sub edx, '0'
+    cmp edx, 9
+    ja .dot
+    imul eax, eax, 10
+    add eax, edx
+    inc r8d
+    inc rsi
+    jmp .p
+.dot:
+    imul eax, eax, 100
+    cmp byte [rsi], '.'
+    jne .e2
+    inc rsi
+    cmp rsi, rcx
+    jae .e2
+    movzx edx, byte [rsi]
+    sub edx, '0'
+    cmp edx, 9
+    ja .e2
+    inc r8d
+    imul edx, edx, 10
+    add eax, edx
+    inc rsi
+    cmp rsi, rcx
+    jae .e2
+    movzx edx, byte [rsi]
+    sub edx, '0'
+    cmp edx, 9
+    ja .e2
+    add eax, edx
+    jmp .e2
+.e:
+    imul eax, eax, 100
+.e2:
+    test r8d, r8d
+    jz .bad
+    test ebx, ebx
+    jz .ok
+    neg eax
+.ok:
+    pop rbx
+    pop rsi
+    clc
+    ret
+.bad:
+    pop rbx
+    pop rsi
+    stc
+    ret
+
+; is_num: rsi..rcx -> CF = 0 se il pezzo e' un numero senza unita'
+is_num:
+    push rsi
+    cmp rsi, rcx
+    jae .no
+    cmp byte [rsi], '-'
+    jne .l
+    inc rsi
+.l:
+    cmp rsi, rcx
+    jae .yes
+    mov al, [rsi]
+    cmp al, '.'
+    je .n
+    sub al, '0'
+    cmp al, 9
+    ja .no
+.n:
+    inc rsi
+    jmp .l
+.yes:
+    pop rsi
+    clc
+    ret
+.no:
+    pop rsi
+    stc
+    ret
+
+; line-height: normal, numero (fattore), px/em, %
+p_lh:
+    push rdi
+    call token
+    mov rdi, k_normal
+    call kw_eq
+    test eax, eax
+    jnz .normal
+    call is_num
+    jc .len
+    call css_num100
+    jc .ret
+    neg eax
+    jmp .set
+.len:
+    call css_len
+    jc .ret
+    cmp eax, AUTO
+    je .ret
+    test eax, PCT
+    jz .set
+    and eax, 0xFFFF
+    neg eax
+    jmp .set
+.normal:
+    xor eax, eax
+.set:
+    mov rdi, [rsp]
+    mov [rdi + S_LH], eax
+.ret:
+    pop rdi
+    ret
+
+; font: [stile] [peso] corpo[/altezza] famiglia (o una parola di sistema: si ignora)
+p_font:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rdx
+    mov byte [rbx + S_BOLD], 0
+    mov byte [rbx + S_ITALIC], 0
+    mov dword [rbx + S_LH], 0
+.l:
+    mov rdx, r12
+    call token
+    cmp rsi, rcx
+    jae .out
+    mov rdi, k_bold
+    call kw_eq
+    test eax, eax
+    jnz .bold
+    mov rdi, k_italic
+    call kw_eq
+    test eax, eax
+    jnz .ital
+    movzx eax, byte [rsi]
+    cmp al, '.'
+    je .size
+    sub al, '0'
+    cmp al, 9
+    ja .next
+    call is_num                 ; 100..900: peso
+    jc .size
+    cmp byte [rsi], '6'
+    jb .next
+.bold:
+    mov byte [rbx + S_BOLD], 1
+    jmp .next
+.ital:
+    mov byte [rbx + S_ITALIC], 1
+.next:
+    mov rsi, rcx
+    jmp .l
+.size:                          ; corpo, fino a '/' se c'e'
+    mov r8, rsi
+.sl:
+    cmp r8, rcx
+    jae .sd
+    cmp byte [r8], '/'
+    je .sd
+    inc r8
+    jmp .sl
+.sd:
+    push rcx
+    push r8
+    mov rdi, rbx
+    mov rdx, r8
+    movzx r9d, byte [rbx + S_SCALE]
+    call p_fontsize
+    pop r8
+    pop rcx
+    cmp r8, rcx
+    jae .out
+    lea rsi, [r8 + 1]
+    mov rdx, r12
+    mov rdi, rbx
+    call p_lh
+.out:
+    pop r12
+    pop rbx
+    ret
+
+p_minh:
+    push rdi
+    call token
+    call css_len
+    pop rdi
+    jc .ret
+    cmp eax, AUTO
+    jne .s
+    xor eax, eax
+.s:
+    mov [rdi + S_MINH], eax
+.ret:
+    ret
+
+%macro NUM100 2                 ; nome, campo: un numero x 100
+%1:
+    push rdi
+    call token
+    call css_num100
+    pop rdi
+    jc .ret
+    test eax, eax
+    jns .s
+    xor eax, eax
+.s:
+    mov [rdi + %2], eax
+.ret:
+    ret
+%endmacro
+NUM100 p_grow, S_GROW
+NUM100 p_shrink, S_SHRINK
+
+p_order:
+    push rdi
+    call token
+    call css_num100
+    pop rdi
+    jc .ret
+    cdq
+    mov ecx, 100
+    idiv ecx
+    mov [rdi + S_ORDER], eax
+.ret:
+    ret
+
+; flex: none | auto | crescita [restringimento] [base] | base
+p_flex:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rdx
+    call token
+    mov rdi, k_none
+    call kw_eq
+    test eax, eax
+    jnz .none
+    mov rdi, k_auto
+    call kw_eq
+    test eax, eax
+    jnz .auto
+    mov dword [rbx + S_GROW], 100
+    mov dword [rbx + S_SHRINK], 100
+    mov dword [rbx + S_BASIS], 0
+    xor r8d, r8d                ; numeri visti
+.l:
+    mov rdx, r12
+    call token
+    cmp rsi, rcx
+    jae .out
+    call is_num
+    jc .basis
+    call css_num100
+    jc .next
+    test eax, eax
+    jns .n1
+    xor eax, eax
+.n1:
+    inc r8d
+    cmp r8d, 1
+    jne .sh
+    mov [rbx + S_GROW], eax
+    jmp .next
+.sh:
+    cmp r8d, 2
+    jne .bz
+    mov [rbx + S_SHRINK], eax
+    jmp .next
+.bz:
+    mov dword [rbx + S_BASIS], 0  ; terzo numero: la base (0)
+    jmp .next
+.basis:
+    call css_len
+    jnc .b1
+    call len_kw
+    jc .next
+.b1:
+    mov [rbx + S_BASIS], eax
+.next:
+    mov rsi, rcx
+    jmp .l
+.none:
+    mov dword [rbx + S_GROW], 0
+    mov dword [rbx + S_SHRINK], 0
+    mov dword [rbx + S_BASIS], AUTO
+    jmp .out
+.auto:
+    mov dword [rbx + S_GROW], 100
+    mov dword [rbx + S_SHRINK], 100
+    mov dword [rbx + S_BASIS], AUTO
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; kw_table: rsi..rcx = parola, r10 = tabella (parola, 0, valore)... 0 -> eax = valore; CF se non c'e'
+kw_table:
+.l:
+    cmp byte [r10], 0
+    je .no
+    mov rdi, r10
+    call kw_eq
+    test eax, eax
+    jnz .yes
+.s:
+    inc r10
+    cmp byte [r10 - 1], 0
+    jne .s
+    inc r10
+    jmp .l
+.yes:
+    inc r10
+    cmp byte [r10 - 1], 0
+    jne .yes
+    movzx eax, byte [r10]
+    clc
+    ret
+.no:
+    stc
+    ret
+
+; kw_any: come kw_table, ma prova ogni parola del valore (rsi..rdx) finche' una e' nella tabella
+kw_any:
+    push r12
+    push r13
+    mov r12, r10
+    mov r13, rdx
+.l:
+    mov rdx, r13
+    call token
+    cmp rsi, rcx
+    jae .no
+    mov r10, r12
+    call kw_table
+    jnc .yes
+    mov rsi, rcx
+    jmp .l
+.yes:
+    mov rdx, r13
+    pop r13
+    pop r12
+    clc
+    ret
+.no:
+    mov rdx, r13
+    pop r13
+    pop r12
+    stc
+    ret
+
+p_justify:
+    push rdi
+    lea r10, [k_jc]
+    call kw_any
+    pop rdi
+    jc .r
+    mov [rdi + S_JUSTIFY], al
+.r:
+    ret
+p_aitems:
+    push rdi
+    lea r10, [k_al]
+    call kw_any
+    pop rdi
+    jc .r
+    mov [rdi + S_AITEMS], al
+.r:
+    ret
+p_aself:
+    push rdi
+    lea r10, [k_al]
+    call kw_any
+    pop rdi
+    jc .auto
+    inc eax
+    mov [rdi + S_ASELF], al
+    ret
+.auto:
+    mov byte [rdi + S_ASELF], 0
+    ret
+p_acontent:
+    push rdi
+    lea r10, [k_jc]
+    call kw_any
+    pop rdi
+    jc .r
+    mov [rdi + S_ACONTENT], al
+.r:
+    ret
+p_pitems:                       ; place-items: allineamento (justify-items non serve)
+    jmp p_aitems
+p_pcontent:                     ; place-content: align-content [justify-content]
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rdx
+    call token
+    lea r10, [k_jc]
+    call kw_table
+    jc .out
+    mov [rbx + S_ACONTENT], al
+    mov [rbx + S_JUSTIFY], al
+    mov rsi, rcx
+    mov rdx, r12
+    call token
+    lea r10, [k_jc]
+    call kw_table
+    jc .out
+    mov [rbx + S_JUSTIFY], al
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; gap: riga [colonna]
+p_gap:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rdx
+    call token
+    call css_len
+    jc .out
+    call .fix
+    mov [rbx + S_GAPR], eax
+    mov [rbx + S_GAPC], eax
+    mov rsi, rcx
+    mov rdx, r12
+    call token
+    call css_len
+    jc .out
+    call .fix
+    mov [rbx + S_GAPC], eax
+.out:
+    pop r12
+    pop rbx
+    ret
+.fix:
+    cmp eax, AUTO
+    je .z
+    test eax, eax
+    jns .r
+.z:
+    xor eax, eax
+.r:
+    ret
+p_rgap:
+    push rdi
+    call token
+    call css_len
+    pop rdi
+    jc .r
+    call p_gap.fix
+    mov [rdi + S_GAPR], eax
+.r:
+    ret
+p_cgap:
+    push rdi
+    call token
+    call css_len
+    pop rdi
+    jc .r
+    call p_gap.fix
+    mov [rdi + S_GAPC], eax
+.r:
+    ret
+
+p_boxs:
+    push rdi
+    call token
+    lea rdi, [k_borderbox]
+    call kw_eq
+    pop rdi
+    mov [rdi + S_BOXS], al
+    ret
+
+; overflow: visible = 0, il resto (hidden, auto, scroll, clip) taglia: bit 0 in x, bit 1 in y
+over_val:                       ; -> eax = 1 se non visibile
+    push rdi
+    call token
+    mov rdi, k_visible
+    call kw_eq
+    xor eax, 1
+    cmp rsi, rcx
+    jne .r
+    xor eax, eax
+.r:
+    pop rdi
+    ret
+p_over:
+    call over_val
+    imul eax, eax, 3
+    mov [rdi + S_OVER], al
+    ret
+p_overx:
+    call over_val
+    and byte [rdi + S_OVER], 2
+    or [rdi + S_OVER], al
+    ret
+p_overy:
+    call over_val
+    shl eax, 1
+    and byte [rdi + S_OVER], 1
+    or [rdi + S_OVER], al
+    ret
+
+p_radius:
+    push rdi
+    call token
+    call css_len
+    pop rdi
+    jc .r
+    cmp eax, AUTO
+    je .r
+    test eax, PCT
+    jz .s
+    and eax, 0xFFFF             ; 50% e oltre: tondo (si limita alla meta' del lato)
+    cmp eax, 50
+    jb .p
+    mov eax, 9999
+    jmp .s
+.p:
+    xor eax, eax
+.s:
+    test eax, eax
+    jns .s2
+    xor eax, eax
+.s2:
+    mov [rdi + S_RADIUS], eax
+.r:
+    ret
+
+p_gridcols:                     ; il testo resta: lo legge l'impaginazione
+    call skip_ws
+    mov [rdi + S_GRID], rsi
+    sub rdx, rsi
+    mov [rdi + S_GRIDL], edx
+    ret
+
+; grid_line: rsi..rcx = "n", "-n" o "span n" (span: rsi..rdx) -> eax (span: -n; auto: 0)
+grid_line:
+    push r12
+    mov r12, rdx
+    mov rdi, k_span
+    call kw_eq
+    test eax, eax
+    jz .num
+    mov rsi, rcx
+    mov rdx, r12
+    call token
+    call css_num100
+    jc .zero
+    cdq
+    mov ecx, 100
+    idiv ecx
+    neg eax
+    jmp .r
+.num:
+    call css_num100
+    jc .zero
+    cdq
+    mov ecx, 100
+    idiv ecx
+    test eax, eax               ; -1 = l'ultima linea: 1000 (si risolve dopo)
+    jns .r
+    add eax, 1001
+    jmp .r
+.zero:
+    xor eax, eax
+.r:
+    mov rdx, r12
+    pop r12
+    ret
+p_gcs:
+    push rdi
+    call token
+    call grid_line
+    pop rdi
+    mov [rdi + S_GCS], eax
+    ret
+p_gce:
+    push rdi
+    call token
+    call grid_line
+    pop rdi
+    mov [rdi + S_GCE], eax
+    ret
+p_gcol:                         ; grid-column: inizio [/ fine]
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rdx
+    call token
+    call grid_line
+    mov [rbx + S_GCS], eax
+    mov dword [rbx + S_GCE], 0
+    mov rsi, rcx
+.f:
+    cmp rsi, r12
+    jae .out
+    cmp byte [rsi], '/'
+    je .sl
+    inc rsi
+    jmp .f
+.sl:
+    inc rsi
+    mov rdx, r12
+    call token
+    call grid_line
+    mov [rbx + S_GCE], eax
+.out:
+    pop r12
+    pop rbx
+    ret
+
+p_inset_i:                      ; inset-inline: sinistra [destra]
+    push rbx
+    mov rbx, rdi
+    lea rdi, [rbx + S_LEFT]
+    lea r8, [rbx + S_RIGHT]
+    jmp inset2
+p_inset_b:
+    push rbx
+    mov rbx, rdi
+    lea rdi, [rbx + S_TOP]
+    lea r8, [rbx + S_BOTTOM]
+inset2:
+    push r12
+    push r13
+    mov r12, rdx
+    mov r13, rdi
+    push r8
+    call token
+    call css_len
+    pop r8
+    jc .out
+    mov [r13], eax
+    mov [r8], eax
+    mov rsi, rcx
+    mov rdx, r12
+    push r8
+    call token
+    call css_len
+    pop r8
+    jc .out
+    mov [r8], eax
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
 
 p_position:
     push rbx
@@ -3568,7 +5087,14 @@ p_display:
     jmp .set
 %%n:
 %endmacro
-    and dword [rbx + S_FLAGS], ~SF_FLEX
+    mov rdi, k_contents         ; display: contents: i figli al posto suo (in riga va quasi bene)
+    call kw_eq
+    test eax, eax
+    jz .nc
+    mov r8d, D_INLINE
+    jmp .set
+.nc:
+    and dword [rbx + S_FLAGS], ~(SF_FLEX | SF_GRIDC | SF_INLINE)
     mov rdi, k_flex
     call kw_eq
     test eax, eax
@@ -3576,7 +5102,15 @@ p_display:
     mov rdi, k_iflex
     call kw_eq
     test eax, eax
-    jnz .flex
+    jnz .iflex
+    mov rdi, k_grid
+    call kw_eq
+    test eax, eax
+    jnz .grid
+    mov rdi, k_igrid
+    call kw_eq
+    test eax, eax
+    jnz .igrid
     DISP k_none, D_NONE
     DISP k_inline, D_INLINE
     DISP k_iblock, D_INLINE
@@ -3588,34 +5122,42 @@ p_display:
     mov [rbx + S_DISPLAY], r8b
     pop rbx
     ret
+.iflex:
+    or dword [rbx + S_FLAGS], SF_INLINE
 .flex:
     or dword [rbx + S_FLAGS], SF_FLEX
-    mov rdi, rbx
-    pop rbx
-    jmp flex_disp
+    mov r8d, D_BLOCK
+    jmp .set
+.igrid:
+    or dword [rbx + S_FLAGS], SF_INLINE
+.grid:
+    or dword [rbx + S_FLAGS], SF_GRIDC
+    mov r8d, D_BLOCK
+    jmp .set
 
-; flex_disp: rdi = stile: flex in riga senza a capo = tabella (riga anonima), altrimenti blocco
+; flex_disp: (un tempo flex in riga diventava una tabella) ora flex e' un blocco con SF_FLEX
 flex_disp:
-    test dword [rdi + S_FLAGS], SF_FLEX
-    jz .r
-    mov byte [rdi + S_DISPLAY], D_TABLE
-    test dword [rdi + S_FLAGS], SF_FCOL | SF_FWRAP
-    jz .r
-    mov byte [rdi + S_DISPLAY], D_BLOCK
-.r:
     ret
 
 p_fdir:
-    and dword [rdi + S_FLAGS], ~SF_FCOL
+    and dword [rdi + S_FLAGS], ~(SF_FCOL | SF_FREV)
     push rdi
     call token
+    mov rdi, k_rowrev
+    call kw_eq
+    mov r9d, eax
     mov rdi, k_column
     call kw_eq
     mov r8d, eax
     mov rdi, k_colrev
     call kw_eq
     or r8d, eax
+    or r9d, eax
     pop rdi
+    test r9d, r9d
+    jz .nr
+    or dword [rdi + S_FLAGS], SF_FREV
+.nr:
     test r8d, r8d
     jz flex_disp
     or dword [rdi + S_FLAGS], SF_FCOL
@@ -3736,8 +5278,14 @@ style_node:
     mov r13, rax
     mov [rbx + N_STYLE], rax
     mov byte [r13 + S_DISPLAY], D_INLINE
-    mov byte [r13 + S_SCALE], 1
+    mov byte [r13 + S_SCALE], 16
     mov dword [r13 + S_BG], NOCOLOR
+    mov dword [r13 + S_LH], 0
+    mov dword [r13 + S_MINW], AUTO
+    mov dword [r13 + S_MINH], 0
+    mov dword [r13 + S_MAXH], AUTO
+    mov dword [r13 + S_SHRINK], 100
+    mov dword [r13 + S_BASIS], AUTO
     mov qword [r13 + S_BGIMG], 0    ; lo sfondo non si eredita (e salloc non azzera)
     mov qword [r13 + S_BGILEN], 0
     mov qword [r13 + S_BGPX], 0
@@ -3764,6 +5312,8 @@ style_node:
     mov eax, [r12 + S_COLOR]
     mov [r13 + S_COLOR], eax
     mov [r13 + S_BCOLOR], eax
+    mov eax, [r12 + S_LH]
+    mov [r13 + S_LH], eax
     mov eax, [r12 + S_FILL]         ; SVG: fill, stroke, stroke-width
     mov [r13 + S_FILL], eax
     mov eax, [r12 + S_STROKE]
@@ -3777,6 +5327,8 @@ style_node:
     mov al, [r12 + S_STROKECUR]
     mov [r13 + S_STROKECUR], al
 .ua:
+    movzx eax, byte [r13 + S_SCALE]
+    mov [css_pfs], eax
     mov eax, [r13 + S_COLOR]    ; per color: inherit (prima che il tag, es. <a>, lo cambi)
     mov [css_pcolor], eax
     mov eax, [rbx + N_TAG]      ; valori tipici del tag
@@ -3901,7 +5453,7 @@ style_node:
     jz .a4
     mov rsi, rax
     lea rcx, [rax + rdx]
-    mov r9d, 1
+    mov r9d, 16
     call css_len
     jc .a4
     mov [r13 + S_WIDTH], eax

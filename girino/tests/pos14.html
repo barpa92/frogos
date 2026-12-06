@@ -1,0 +1,24 @@
+<!-- flex: grow/shrink/basis, justify-content, align-items, gap, wrap, margini auto, order, colonna -->
+<style>
+body{margin:0;font-size:14px} .r{display:flex;background:#eee;margin-bottom:6px}
+.r>div{background:#9cf;border:1px solid #036}
+.g1{gap:10px}.g1>div:nth-child(2){flex:1}
+.jc{justify-content:space-between;align-items:center;height:40px}
+.jc2{justify-content:center;gap:4px}
+.w{flex-wrap:wrap;gap:4px 8px;width:300px}.w>div{width:90px}
+.ma>.l{margin-right:auto}
+.o>.a{order:2}.o>.b{order:1}
+.c{display:flex;flex-direction:column;height:120px;background:#fec;width:200px}
+.c>.f{flex:1;background:#c9f}.c>.x{align-self:center;background:#9f9}
+.sh>div{width:400px}
+.bb{box-sizing:border-box;width:200px;padding:20px;background:#fc9}
+</style>
+<div class="r g1"><div>sinistra</div><div>centro che cresce</div><div>destra</div></div>
+<div class="r jc"><div>logo</div><div style="height:30px">menu</div><div>account</div></div>
+<div class="r jc2"><div>a</div><div>b</div><div>c</div></div>
+<div class="r w"><div>1</div><div>2</div><div>3</div><div>4</div><div>5</div></div>
+<div class="r ma"><div class=l>a sinistra</div><div>uno</div><div>due</div></div>
+<div class="r o"><div class=a>secondo</div><div class=b>primo</div></div>
+<div class="r sh"><div>restringe 1</div><div>restringe 2</div><div>restringe 3</div></div>
+<div class=c><div>alto</div><div class=f>cresce</div><div class=x>centro</div></div>
+<div class=bb>border-box 200</div>
