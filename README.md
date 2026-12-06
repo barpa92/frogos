@@ -688,7 +688,8 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   preventDefault, createEvent; addEventListener con once, signal, oggetti handleEvent, senza doppioni;
   stopImmediatePropagation; proprieta' `onclick`... presenti e null sugli elementi), setTimeout/setInterval, location, history, document.currentScript,
   window.x per le variabili globali, matchMedia, performance.mark/measure/timing,
-  Intersection/Mutation/ResizeObserver (il primo dice sempre "visibile"). Ogni modifica reimpagina la pagina.
+  Intersection/ResizeObserver (il primo dice sempre "visibile"), MutationObserver vero, custom element e shadow DOM
+  (vedi sotto). Ogni modifica reimpagina la pagina.
 - **Audio**: `<audio>`/`<video>` con l'API HTMLMediaElement (play/pause con Promise, currentTime anche in
   scrittura, duration, loop, muted, autoplay, `<source>`, `new Audio()`, eventi). File WAV (PCM 8/16 bit),
   **MP3** (`mp3.asm`: minimp3, CC0, tradotto in assembly funzione per funzione e identico bit per bit al C;
@@ -811,6 +812,46 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
 Limiti: certificati senza revoca (CRL/OCSP), senza Certificate Transparency e senza name constraints; solo nomi SAN (non il CN); certificati firmati con RSA-PSS o Ed25519 non supportati; se l'orologio e' prima del 2023 le date non si controllano; cifrari TLS: ChaCha20-Poly1305, AES-128-GCM, AES-256-GCM (AES-NI e PCLMULQDQ se la CPU li ha, altrimenti software), niente TLS 1.0/1.1, CBC o scambio RSA statico, BigInt solo a 128 bit, regex con backtracking esponenziale fermate dopo un milione di passi (RangeError), array densi fino a 16 milioni di elementi (oltre: RangeError), regex (con i letterali /../flags), classi, getter/setter, etichette, Symbol, iteratori, generatori, Map/Set, Promise e async/await ci sono; fetch e XMLHttpRequest bloccano la pagina finche arriva la risposta.
 **Moduli ES**: `<script type=module>` (inline o `src`), `import`/`export` (default, nominati, `* as`, `export … from`, `export *`), `import()` dinamico, `import.meta.url`, top-level `await`; `new Function(...)`. Il grafo dei moduli si scarica e si trasforma prima di eseguirlo; il sorgente e' riscritto in una funzione: gli export (e le ri-esportazioni) sono accessori definiti prima degli import, cosi' i cicli funzionano; gli import nominati sono **binding vivi**: `__liveScope` mette sopra la funzione del modulo un ambiente di coppie marcate (bit 1 della chiave) che a ogni lettura valgono `esportazioni[nome]` (costanti: assegnarle da' TypeError). Gli errori dei moduli riportano il loro URL. In `export const a = 1, b = 2` si esporta solo il primo nome.
 DOM per i framework: DocumentFragment veri (nodeType 11, inseriti portano dentro i figli), `<template>.content`, `importNode`, i commenti restano nodi nei frammenti (`innerHTML`), `before/after` su un nodo senza genitore non fanno nulla, i descrittori di `Node.prototype` (`firstChild`...) sono accessori. Verificato con le build vere: React 18, Vue 3 (compilatore dei modelli compreso), Preact 10, jQuery 3.7 e Svelte 5 (moduli ES non impacchettati) si montano e reagiscono ai clic.
+
+**Web component e siti grandi** (YouTube, Instagram, Facebook, X, TikTok):
+- Interfacce del DOM come nei browser: `EventTarget`, `Node` (= il prototipo di tutti i nodi), `CharacterData`, `Text`,
+  `Comment`, `Element`, `HTMLElement`, `Document`/`HTMLDocument`, `DocumentFragment`, `ShadowRoot`, `Window`, `SVG*`,
+  ~60 `HTML*Element`. Ogni nodo ha il prototipo giusto (`__nodeProtos` in `jsdom.asm`: tabella nome del tag → prototipo).
+  `instanceof`, `constructor.name` e i polyfill che leggono `Element.prototype.matches` con
+  `getOwnPropertyDescriptor` funzionano.
+- Le proprieta' calcolate dell'assembly (`innerHTML`, `id`...) cedono a una proprieta' definita su un prototipo
+  sotto `Node.prototype`, cioe' sulla classe di un custom element.
+- **Custom element**: `customElements.define/get/getName/whenDefined/upgrade`, aggiornamento degli elementi
+  gia' nella pagina, costruttore con `new` e con `createElement`, anche compilato in ES5
+  (`Reflect.construct(HTMLElement, [], this.constructor)`). Callback `connected`, `disconnected` e
+  `attributeChanged` (con `observedAttributes`).
+- **Shadow DOM**: `attachShadow`, `shadowRoot`, `<slot>` (con `name`, `assignedNodes/Elements`, `assignedSlot`,
+  `slotchange`), eventi con `composedPath` attraverso le radici, `adoptedStyleSheets` e `CSSStyleSheet.replaceSync`.
+- Impaginazione dello shadow DOM: `page_layout_sh` (in `shadow.inc`) compone l'albero sul posto prima di
+  `page_layout` e lo rimette com'era dopo. Composto vuol dire:
+  - un host con `N_SHADOW` (nuovo campo del nodo) ha per figli quelli della sua radice ombra;
+  - ogni `<slot>` ha per figli i nodi assegnati, oppure il suo contenuto di riserva.
+
+  Le scritture sono annotate in un registro e annullate al contrario, quindi `css.asm` e `layout.asm` vedono
+  un albero normale.
+- Limite: i fogli di stile dentro una radice ombra valgono per tutta la pagina. Non c'e' ancora l'isolamento,
+  e mancano `:host` e `::slotted`.
+- **MutationObserver** vero: i record (childList, attributes, characterData, subtree, attributeFilter,
+  oldValue) arrivano in una micro-attivita'. Anche le proprieta' scritte dall'assembly (`id`, `className`,
+  `innerHTML`...) avvisano, tramite `__mutSet`.
+- Script con `src="data:..."`.
+- Canvas 2D finto (`getContext('2d')` accetta le chiamate senza disegnare; webgl: null). `CDATASection`.
+- Motore JavaScript:
+  - `super` nei metodi degli oggetti letterali;
+  - `{__proto__: x}` e `Object.prototype.__proto__`;
+  - `super()` adotta l'oggetto restituito dal genitore (anche nativo);
+  - `Reflect.construct` con il `new.target` vero;
+  - **buchi negli array** (`[1,,3]`, `Array(n)`): valore interno `V_HOLE`, saltato da forEach/map/filter...;
+  - `defineProperty` con `value` non chiama il setter che sostituisce.
+- Per il codice minificato:
+  - `GIRINO_COL=1` mette negli errori la colonna al posto della riga;
+  - "x is not a function" dice il tipo del valore;
+  - con `GIRINO_TRACE` lo stack esaurito stampa la catena delle chiamate.
 Mancano ancora: BigInt di precisione arbitraria (e BigInt64Array), `super` nei metodi degli oggetti letterali, ArrayBuffer ridimensionabili, `writable:false` (le scritture non si rifiutano), il testo sorgente in `Function.prototype.toString`, niente eventi da tastiera nelle pagine.
 `eval(...)` diretto gira nell'ambiente di chi chiama (var e funzioni nella funzione, let/const in un ambiente nuovo); `(0, eval)(...)` e gli alias restano globali. Generatori: `return()` esegue i `finally` (il generatore riprende lanciando un valore interno che i `catch` ignorano); `for-of` chiama `return()` dell'iteratore su break/return. `async function*` produce un vero iteratore asincrono (`__asyncGenRun`). Funzioni: `length` (parametri prima del primo predefinito/resto), nomi dedotti dai metodi e dai valori `{ k: function () {} }`, `bind` con `bound f`. `Symbol.toPrimitive`, `Symbol.hasInstance`, `Symbol.description`; `Object.freeze/seal/preventExtensions` (bit in O_FLAGS: scritture ignorate, `push` su array congelato da' TypeError) e chiavi non enumerabili via `defineProperty` (elenco nascosto `"\x01ne"`); i prototipi della libreria non hanno chiavi enumerabili (OF_ALLNE) e for-in elenca anche le chiavi dei prototipi dell'utente. API ES2022-2025: findLastIndex, toSorted/toReversed/toSpliced/with, copyWithin, Array.fromAsync, Object.hasOwn/groupBy, Map.groupBy, Promise.withResolvers/try, AggregateError, Error cause, Error.captureStackTrace/stack, metodi nuovi di Set, helper degli iteratori (Iterator.prototype.map/filter/take...), WeakRef, FinalizationRegistry (non avvisa mai), Atomics (un thread), JSON.rawJSON, isWellFormed.
 Regex: il modello si compila in funzioni JavaScript con backtracking; la stringa si converte una volta in un array di unita' UTF-16 (nativa `__codes`, in cache), le posizioni di partenza si saltano col primo atomo; flag `d` (indices), `u` (punti di codice), `v` (classi annidate, `--`, `&&`), `\p{...}` con categorie e scritture principali per intervalli (approssimate), lookbehind, gruppi con nome, `Symbol.replace/split/match/search`.
