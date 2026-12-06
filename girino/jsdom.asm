@@ -1423,6 +1423,8 @@ dom_hook_get:
     push r12
     mov rbx, rdi
     mov r12, rsi
+    cmp dword [rdi + O_CLASS], C_ELEMENT    ; Error, Date, generatori... non sono nodi
+    jne .no
     mov rax, [rdi + O_Y]
     cmp rax, 1
     je .style
@@ -1507,6 +1509,8 @@ dom_hook_set:
     mov rbx, rdi
     mov r12, rsi
     mov r13, rdx
+    cmp dword [rdi + O_CLASS], C_ELEMENT    ; Error, Date, generatori... non sono nodi
+    jne .no
     mov rax, [rdi + O_Y]
     cmp rax, 1
     je .style
@@ -1538,7 +1542,11 @@ dom_hook_set:
     mov rax, [rax + rcx + 8]
     mov rsi, rbx
     mov rdx, r13
+    push rbx                    ; (alcuni setter non conservano rbx e r12)
+    push r12
     call rax
+    pop r12
+    pop rbx
     cmp byte [mut_on], 0
     je .out
     push rax
