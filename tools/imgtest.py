@@ -89,8 +89,10 @@ def run_all(binary):
         ref = argb(Image.open(path))
         got = run(binary, path)
         ok = got is not None and got[:2] == ref[:2]
-        if ok:
-            mx = max(abs(a - b) for i, (a, b) in enumerate(zip(ref[2], got[2])) if i % 4 != 3 or tol == 0 and a != b)
+        if ok:                          # i pixel del tutto trasparenti valgono 0 (il colore non conta)
+            clr = lambda b: b"".join(b[i:i + 4] if b[i + 3] else bytes(4) for i in range(0, len(b), 4))
+            ref, got = (ref[0], ref[1], clr(ref[2])), (got[0], got[1], clr(got[2]))
+            mx = max(abs(a - b) for a, b in zip(ref[2], got[2]))
             ok = mx <= tol
         res.append((name, ok))
 
@@ -111,6 +113,41 @@ def run_all(binary):
     check("gray.jpg", im=smooth(50, 40).convert("L"), tol=3, quality=90)
     check("big.jpg", im=smooth(640, 480), tol=3, quality=80)
     check("c420.jpg", im=smooth(100, 75), tol=6, quality=90, subsampling=2)
+    # JPEG progressivo (scansioni DC/AC, raffinamenti, EOBRUN, restart)
+    check("p444.jpg", im=smooth(100, 75), tol=3, quality=90, subsampling=0, progressive=True)
+    check("pn.jpg", im=noise(rnd, 37, 23, "RGB"), tol=3, quality=95, subsampling=0, progressive=True)
+    check("p420.jpg", im=smooth(101, 77), tol=6, quality=85, subsampling=2, progressive=True)
+    check("pgray.jpg", im=smooth(50, 41).convert("L"), tol=3, quality=90, progressive=True)
+    check("pbig.jpg", im=smooth(640, 480), tol=6, quality=80, progressive=True, optimize=True)
+    check("pri.jpg", im=smooth(90, 60), tol=6, quality=85, progressive=True, restart_marker_blocks=3)
+    # GIF: tavolozze diverse, trasparenza, interlacciata, animata (si confronta il primo fotogramma)
+    check("pal.gif", im=smooth(60, 40).quantize(64))
+    check("noise.gif", im=noise(rnd, 37, 23, "RGB").quantize(256))
+    check("two.gif", im=noise(rnd, 17, 9, "L").convert("1"))
+    t = smooth(40, 30).quantize(16)
+    t.info["transparency"] = 3
+    check("trans.gif", im=t, transparency=3)
+    check("inter.gif", im=smooth(41, 37).quantize(32), interlace=True)
+    frames = [smooth(30, 20).quantize(8), noise(rnd, 30, 20, "RGB").quantize(8)]
+    check("anim.gif", im=frames[0], save_all=True, append_images=frames[1:], duration=100, loop=0)
+    # BMP e ICO
+    check("rgb.bmp", im=noise(rnd, 37, 23, "RGB"))
+    check("pal.bmp", im=smooth(33, 17).quantize(200))
+    check("p4.bmp", im=smooth(31, 7).quantize(16), bits=4)
+    check("one.bmp", im=noise(rnd, 35, 9, "L").convert("1"))
+    check("png.ico", im=noise(rnd, 48, 48, "RGBA"), sizes=[(48, 48)])
+    check("bmp.ico", im=noise(rnd, 32, 32, "RGBA"), sizes=[(32, 32)], bitmap_format="bmp")
+    # WebP senza perdita (trasformazioni, cache, tavolozza) e con perdita (VP8, alfa)
+    check("ll.webp", im=noise(rnd, 37, 23, "RGB"), lossless=True)
+    check("lla.webp", im=noise(rnd, 31, 17, "RGBA"), lossless=True, exact=True)
+    check("lls.webp", im=smooth(120, 80), lossless=True, method=6)
+    check("llp.webp", im=smooth(64, 48).quantize(12).convert("RGB"), lossless=True)
+    check("llbig.webp", im=smooth(400, 300), lossless=True, quality=100)
+    check("lossy.webp", im=smooth(100, 75), tol=3, quality=90)
+    check("lossyn.webp", im=noise(rnd, 33, 21, "RGB"), tol=3, quality=80)
+    a = smooth(60, 40).convert("RGBA")
+    a.putalpha(Image.linear_gradient("L").resize((60, 40)))
+    check("lossya.webp", im=a, tol=3, quality=90)
     return res
 
 

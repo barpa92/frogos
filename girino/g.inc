@@ -97,7 +97,16 @@ S_BGAX      equ 109             ; byte: background-position x: 0 = px (S_BGPX), 
 S_BGAY      equ 110             ; byte: lo stesso per y
 S_BGPX      equ 112             ; dword: posizione in px (anche negativa: sprite)
 S_BGPY      equ 116
-S_SIZEOF    equ 120
+S_FILL      equ 120             ; dword: fill dell'SVG (colore CSS, NOCOLOR = none), ereditato
+S_STROKE    equ 124             ; dword: stroke (NOCOLOR = none), ereditato
+S_SWP       equ 128             ; qword: testo di stroke-width (0 = 1), ereditato
+S_SWL       equ 136             ; dword: sua lunghezza
+S_FILLSET   equ 140             ; byte: fill scritto nel CSS di questo elemento
+S_FILLCUR   equ 141             ; byte: fill = currentColor (ereditato)
+S_STROKESET equ 142
+S_STROKECUR equ 143
+S_SWSET     equ 144
+S_SIZEOF    equ 152
 POS_STATIC  equ 0
 POS_RELATIVE equ 1
 POS_ABSOLUTE equ 2
@@ -121,7 +130,10 @@ SF_CENTER   equ 4               ; tabella da centrare
 SF_VHIDDEN  equ 8               ; visibility: hidden/collapse
 SF_OPAC0    equ 32              ; opacity: 0 (conta solo per absolute/fixed: livelli invisibili)
 SF_ANIM     equ 64              ; ha un'animation CSS (opacity: 0 iniziale di un'entrata animata)
-SF_CLIP0    equ 16              ; clip/clip-path che non lascia vedere nulla (testo per i lettori di schermo)
+SF_CLIP0    equ 16
+SF_FLEX     equ 128             ; display: flex (in riga e senza a capo: una riga di tabella anonima)
+SF_FCOL     equ 256             ; flex-direction: column (allora a blocco)
+SF_FWRAP    equ 512             ; flex-wrap: wrap (a blocco)              ; clip/clip-path che non lascia vedere nulla (testo per i lettori di schermo)
 
 ; --- elemento della lista di disegno -------------------------------------------------
 I_TYPE      equ 0               ; dword: IT_*

@@ -105,7 +105,9 @@ props:
     db "border", 0, "border-width", 0, "border-color", 0, "border-style", 0
     db "width", 0, "height", 0, "max-width", 0, "display", 0, "white-space", 0
     db "list-style", 0, "list-style-type", 0, "visibility", 0
-    db "position", 0, "top", 0, "right", 0, "bottom", 0, "left", 0, "inset", 0, "clip", 0, "clip-path", 0, "opacity", 0, 0
+    db "position", 0, "top", 0, "right", 0, "bottom", 0, "left", 0, "inset", 0, "clip", 0, "clip-path", 0, "opacity", 0
+    db "fill", 0, "stroke", 0, "stroke-width", 0
+    db "flex-direction", 0, "flex-wrap", 0, "flex-flow", 0, 0
 align 8
 handlers:
     dq p_color, p_bgcolor, p_bg, p_fontsize, p_weight
@@ -118,6 +120,8 @@ handlers:
     dq p_width, p_height, p_maxw, p_display, p_ws
     dq p_list, p_list, p_visib
     dq p_position, p_top, p_right, p_bottom, p_left, p_inset, p_clip, p_clippath, p_opacity
+    dq p_fill, p_stroke, p_swidth
+    dq p_fdir, p_fwrap, p_fflow
 colors:
 %macro COL 2
     db %1, 0
@@ -182,6 +186,11 @@ k_iblock:   db "inline-block", 0
 k_listitem: db "list-item", 0
 k_flex:     db "flex", 0
 k_grid:     db "grid", 0
+k_iflex:    db "inline-flex", 0
+k_column:   db "column", 0
+k_colrev:   db "column-reverse", 0
+k_wrap:     db "wrap", 0
+k_wraprev:  db "wrap-reverse", 0
 k_table:    db "table", 0
 k_trow:     db "table-row", 0
 k_tcell:    db "table-cell", 0
@@ -2608,12 +2617,44 @@ apply_decls:
     jmp .nt
 .v:
     inc r12
-    mov r8, r12                 ; valore fino a ';'
+    mov r8, r12                 ; valore fino a ';' (non dentro parentesi o virgolette: url(data:...;base64,...))
+    xor ecx, ecx                ; parentesi aperte
+    xor edx, edx                ; virgoletta aperta
 .ve:
     cmp r12, r13
     jae .vend
-    cmp byte [r12], ';'
+    movzx eax, byte [r12]
+    test edx, edx
+    jz .vq
+    cmp eax, edx
+    jne .vn
+    xor edx, edx
+    jmp .vn
+.vq:
+    cmp al, '"'
+    je .vqo
+    cmp al, "'"
+    je .vqo
+    cmp al, '('
+    je .vpo
+    cmp al, ')'
+    je .vpc
+    test ecx, ecx
+    jnz .vn
+    cmp al, ';'
     je .vend
+    jmp .vn
+.vqo:
+    mov edx, eax
+    jmp .vn
+.vpo:
+    inc ecx
+    jmp .vn
+.vpc:
+    test ecx, ecx
+    jz .vn
+    dec ecx
+.vn:
     inc r12
     jmp .ve
 .vend:
@@ -3255,6 +3296,72 @@ p_border:                       ; "1px solid #ccc", in qualunque ordine
     pop rbx
     ret
 
+; fill / stroke dell'SVG: colore, none, currentColor (url(#...) e altro: si lascia l'ereditato)
+p_fill:
+    push rdi
+    call paint
+    pop rdi
+    jc .ret
+    mov [rdi + S_FILL], eax
+    mov [rdi + S_FILLCUR], dl
+    mov byte [rdi + S_FILLSET], 1
+.ret:
+    ret
+p_stroke:
+    push rdi
+    call paint
+    pop rdi
+    jc .ret
+    mov [rdi + S_STROKE], eax
+    mov [rdi + S_STROKECUR], dl
+    mov byte [rdi + S_STROKESET], 1
+.ret:
+    ret
+; paint: rsi..rdx = valore -> eax = colore, dl = 1 se currentColor (CF = da ignorare)
+paint:
+    call token
+    mov rdi, k_curcol
+    call kw_eq
+    test eax, eax
+    jnz .cur
+    mov rdi, k_none
+    call kw_eq
+    test eax, eax
+    jnz .none
+    call css_color
+    jc .r
+    xor edx, edx
+    ret
+.cur:
+    xor eax, eax
+    mov edx, 1
+    clc
+    ret
+.none:
+    mov eax, NOCOLOR
+    xor edx, edx
+    clc
+.r:
+    ret
+p_swidth:                       ; il testo: lo legge svg.asm (unita' dell'SVG)
+    push rdi
+    call token
+    pop rdi
+.t:
+    cmp rsi, rdx
+    jae .ret
+    cmp byte [rdx - 1], ' '
+    ja .s
+    dec rdx
+    jmp .t
+.s:
+    mov [rdi + S_SWP], rsi
+    sub rdx, rsi
+    mov [rdi + S_SWL], edx
+    mov byte [rdi + S_SWSET], 1
+.ret:
+    ret
+
 p_bwidth:
     push rdi
     call token
@@ -3461,6 +3568,15 @@ p_display:
     jmp .set
 %%n:
 %endmacro
+    and dword [rbx + S_FLAGS], ~SF_FLEX
+    mov rdi, k_flex
+    call kw_eq
+    test eax, eax
+    jnz .flex
+    mov rdi, k_iflex
+    call kw_eq
+    test eax, eax
+    jnz .flex
     DISP k_none, D_NONE
     DISP k_inline, D_INLINE
     DISP k_iblock, D_INLINE
@@ -3468,10 +3584,90 @@ p_display:
     DISP k_table, D_TABLE
     DISP k_trow, D_ROW
     DISP k_tcell, D_CELL
-.set:                           ; block, flex, grid e il resto: a blocco
+.set:                           ; block, grid e il resto: a blocco
     mov [rbx + S_DISPLAY], r8b
     pop rbx
     ret
+.flex:
+    or dword [rbx + S_FLAGS], SF_FLEX
+    mov rdi, rbx
+    pop rbx
+    jmp flex_disp
+
+; flex_disp: rdi = stile: flex in riga senza a capo = tabella (riga anonima), altrimenti blocco
+flex_disp:
+    test dword [rdi + S_FLAGS], SF_FLEX
+    jz .r
+    mov byte [rdi + S_DISPLAY], D_TABLE
+    test dword [rdi + S_FLAGS], SF_FCOL | SF_FWRAP
+    jz .r
+    mov byte [rdi + S_DISPLAY], D_BLOCK
+.r:
+    ret
+
+p_fdir:
+    and dword [rdi + S_FLAGS], ~SF_FCOL
+    push rdi
+    call token
+    mov rdi, k_column
+    call kw_eq
+    mov r8d, eax
+    mov rdi, k_colrev
+    call kw_eq
+    or r8d, eax
+    pop rdi
+    test r8d, r8d
+    jz flex_disp
+    or dword [rdi + S_FLAGS], SF_FCOL
+    jmp flex_disp
+p_fwrap:
+    and dword [rdi + S_FLAGS], ~SF_FWRAP
+    push rdi
+    call token
+    mov rdi, k_wrap
+    call kw_eq
+    mov r8d, eax
+    mov rdi, k_wraprev
+    call kw_eq
+    or r8d, eax
+    pop rdi
+    test r8d, r8d
+    jz flex_disp
+    or dword [rdi + S_FLAGS], SF_FWRAP
+    jmp flex_disp
+p_fflow:                        ; flex-flow: direzione e/o a capo, in qualunque ordine
+    and dword [rdi + S_FLAGS], ~(SF_FCOL | SF_FWRAP)
+.l:
+    push rdi
+    call token
+    cmp rsi, rcx
+    jae .d
+    mov rdi, k_column
+    call kw_eq
+    mov r8d, eax
+    mov rdi, k_colrev
+    call kw_eq
+    or r8d, eax
+    mov rdi, k_wrap
+    call kw_eq
+    mov r9d, eax
+    mov rdi, k_wraprev
+    call kw_eq
+    or r9d, eax
+    pop rdi
+    test r8d, r8d
+    jz .w
+    or dword [rdi + S_FLAGS], SF_FCOL
+.w:
+    test r9d, r9d
+    jz .n
+    or dword [rdi + S_FLAGS], SF_FWRAP
+.n:
+    mov rsi, rcx
+    jmp .l
+.d:
+    pop rdi
+    jmp flex_disp
 
 ; visibility: hidden nasconde come display: none (lo spazio non resta
 ; riservato: menu a tendina). opacity: 0 no: spesso un'animazione la riporta a 1.
@@ -3548,6 +3744,12 @@ style_node:
     mov dword [r13 + S_WIDTH], AUTO
     mov dword [r13 + S_HEIGHT], AUTO
     mov dword [r13 + S_MAXW], AUTO
+    mov dword [r13 + S_FILL], 0     ; SVG: fill nero, niente stroke (ereditati piu' sotto)
+    mov dword [r13 + S_STROKE], NOCOLOR
+    mov qword [r13 + S_SWP], 0
+    mov dword [r13 + S_SWL], 0
+    mov dword [r13 + S_FILLSET], 0  ; FILLSET, FILLCUR, STROKESET, STROKECUR
+    mov byte [r13 + S_SWSET], 0
     mov dword [r13 + S_TOP], AUTO   ; position: static, offset automatici
     mov dword [r13 + S_RIGHT], AUTO
     mov dword [r13 + S_BOTTOM], AUTO
@@ -3562,6 +3764,18 @@ style_node:
     mov eax, [r12 + S_COLOR]
     mov [r13 + S_COLOR], eax
     mov [r13 + S_BCOLOR], eax
+    mov eax, [r12 + S_FILL]         ; SVG: fill, stroke, stroke-width
+    mov [r13 + S_FILL], eax
+    mov eax, [r12 + S_STROKE]
+    mov [r13 + S_STROKE], eax
+    mov rax, [r12 + S_SWP]
+    mov [r13 + S_SWP], rax
+    mov eax, [r12 + S_SWL]
+    mov [r13 + S_SWL], eax
+    mov al, [r12 + S_FILLCUR]
+    mov [r13 + S_FILLCUR], al
+    mov al, [r12 + S_STROKECUR]
+    mov [r13 + S_STROKECUR], al
 .ua:
     mov eax, [r13 + S_COLOR]    ; per color: inherit (prima che il tag, es. <a>, lo cambi)
     mov [css_pcolor], eax

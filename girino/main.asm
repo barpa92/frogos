@@ -8,7 +8,7 @@ bits 64
 extern rt_init, read_file, html_parse, out_str, out_cstr, out_char, out_num, out_flush, fatal
 extern js_page_init, js_lib_init, js_run_script, js_dom_init, dom_run_scripts, dom_fire_load, dom_root, timers_run, dom_dirty
 extern view_w, pf_page, nav_pending, nav_post_arm, pending_nav, req_method
-extern frame_main, gui_main, str_eq_c, cstr_len, parse_uint, css_collect, page_layout, page_h, page_bg
+extern frame_main, tab_main, gui_main, str_eq_c, cstr_len, parse_uint, css_collect, page_layout, page_h, page_bg
 
 section .rodata
 nl_char:    db 10
@@ -28,6 +28,7 @@ s_insenv:   db "GIRINO_INSECURE=1", 0
 s_procfont: db "/proc/font", 0
 o_run:      db "--run", 0
 o_frame:    db "--frame", 0
+o_tab:      db "--tab", 0
 s_page:     db "pagina altezza=", 0
 s_nav:      db "navigazione ", 0
 s_bg:       db " sfondo=", 0
@@ -110,6 +111,20 @@ _start:
     lea rsi, [r13 + r12*8 + 8]
     jmp frame_main
 .nofr:
+    mov rdi, [r13 + 8]
+    call cstr_len
+    mov rdx, rax
+    mov rdi, [r13 + 8]
+    mov rsi, o_tab
+    call str_eq_c
+    test eax, eax
+    jz .notab
+    cmp r12, 6                  ; --tab URL L A MODO (una scheda della finestra)
+    jb .usage
+    lea rdi, [r13 + 16]
+    lea rsi, [r13 + r12*8 + 8]
+    jmp tab_main
+.notab:
     mov rdi, [r13 + 8]
     call cstr_len
     mov rdx, rax

@@ -1,4 +1,13 @@
-global fetch
+; simboli di image.asm che la prova di inflate non usa
+global fetch, palloc, gif_decode, bmp_decode, ico_decode, anim_reset, webp_decode, svg_decode
 section .text
-fetch: xor eax, eax
- ret
+fetch:
+palloc:
+gif_decode:
+bmp_decode:
+ico_decode:
+webp_decode:
+svg_decode:
+    xor eax, eax
+anim_reset:
+    ret

@@ -12,7 +12,7 @@
 bits 64
 %include "g.inc"
 
-extern img_get, url_resolve, cur_url, adv_char, media_video, frame_get
+extern svg_render, svg_size, img_get, img_data, url_resolve, cur_url, adv_char, media_video, frame_get
 extern salloc, scratch_reset, get_attr, parse_uint, str_eq_c, style_tree, view_w, media_h
 
 TB_N        equ 0               ; colonne
@@ -641,7 +641,7 @@ atomic_info:
     cmp eax, T_IFRAME
     je .iframe
     cmp eax, T_SVG
-    je .frame
+    je .svg
     cmp eax, T_CANVAS
     je .frame
     cmp eax, T_VIDEO
@@ -720,6 +720,22 @@ atomic_info:
     xor edx, edx
     div dword [at_ih]
     mov r12d, eax
+    jmp .ifit
+.svg:                           ; SVG in linea: misure da CSS, attributi e viewBox; poi i pixel
+    mov rdi, rbx
+    mov esi, [lcw]
+    call svg_size
+    mov [at_iw], eax
+    mov [at_ih], edx
+    xor r12d, r12d
+    xor r13d, r13d
+    call css_size
+    test r12d, r12d
+    jnz .iw
+    test r13d, r13d
+    jnz .ih
+    mov r12d, [at_iw]
+    mov r13d, [at_ih]
 .ifit:
     test r13d, r13d
     jnz .if1
@@ -740,6 +756,18 @@ atomic_info:
     jnz .if2
     mov r13d, 1
 .if2:
+    cmp qword [at_img], 0       ; SVG: si disegna alla misura decisa
+    jne .if3
+    mov rdi, rbx
+    mov esi, r12d
+    mov edx, r13d
+    call svg_render
+    test rax, rax
+    jz .if3
+    mov [at_img], rax
+    mov [at_iw], r12d
+    mov [at_ih], r13d
+.if3:
     mov eax, r12d
     mov edx, r13d
     jmp .clamp
@@ -1050,21 +1078,19 @@ bg_fill:
     mov eax, [rdx]
     or eax, 0x20202020
     cmp eax, 'data'
-    je .out
-    mov eax, [rdx + rcx - 4]
-    or eax, 0x20202020
-    cmp eax, '.svg'
-    je .out
-    cmp eax, '.gif'
-    je .out
-    cmp eax, 'webp'
-    je .out
+    jne .bgu
+    mov rdi, rdx
+    mov esi, ecx
+    call img_data
+    jmp .bgd
+.bgu:
 .chk:
     mov rdi, rsp
     lea rsi, [cur_url]
     call url_resolve
     mov rdi, rsp
     call img_get
+.bgd:
     test rax, rax
     jz .out
     mov r12, rax                ; pixel
@@ -1302,6 +1328,17 @@ img_node:
     call get_attr
     test rax, rax
     jz .no
+    cmp rdx, 5
+    jb .url
+    mov ecx, [rax]
+    or ecx, 0x20202020
+    cmp ecx, 'data'
+    jne .url
+    mov rdi, rax
+    mov rsi, rdx
+    call img_data
+    jmp .out
+.url:
     mov rcx, rdx
     mov rdx, rax
     mov rdi, rsp
@@ -1632,7 +1669,11 @@ flow_children:
     jae .rel
 .blk:
     cmp eax, D_TABLE
-    je .table
+    jne .lb
+    call flex_as_block          ; flex con testo diretto: a blocco
+    jnc .table
+.lb:
+    mov rdi, rbx
     call layout_block
     jmp .n
 .rel:                           ; relative/sticky a blocco: al suo posto, poi spostato
@@ -1647,7 +1688,10 @@ flow_children:
 .blkcall:
     mov rdi, rbx
     cmp eax, D_TABLE
-    je layout_table
+    jne layout_block
+    call flex_as_block
+    mov rdi, rbx
+    jnc layout_table
     jmp layout_block
 .table:
     call layout_table
@@ -2220,10 +2264,15 @@ measure_children:               ; rdi = elemento
     cmp eax, D_IBLOCK
     je .inline
     cmp eax, D_TABLE
-    je .table
+    jne .mb
+    call flex_as_block
+    jnc .table
+.mb:
+    mov rdi, rbx
     call measure_block
     jmp .blk
 .table:
+    mov rdi, rbx
     call table_cols
     mov edx, [rax + TB_MAX]
     mov eax, [rax + TB_MIN]
@@ -2326,6 +2375,15 @@ measure_block:
 ; (le righe possono stare dentro thead, tbody, tfoot). Celle senza riga (div
 ; display:table con figli table-cell): il contenitore fa da riga anonima.
 next_row:
+    mov rax, [rsi + N_STYLE]    ; flex: la riga anonima e' il contenitore stesso
+    test dword [rax + S_FLAGS], SF_FLEX
+    jz .tab
+    xor eax, eax
+    test rdi, rdi
+    jnz .ret
+    mov rax, rsi
+    ret
+.tab:
     test rdi, rdi
     jnz .cont
     mov rax, [rsi + N_FIRST]
@@ -2394,10 +2452,51 @@ next_cell:
     jz .next
     cmp byte [rcx + S_DISPLAY], D_CELL
     je .ret
+    mov rdx, [rsi + N_STYLE]    ; in un flex ogni figlio visibile nel flusso e' una cella
+    test dword [rdx + S_FLAGS], SF_FLEX
+    jz .next
+    cmp byte [rcx + S_DISPLAY], D_NONE
+    je .next
+    cmp dword [rcx + S_POS], POS_ABSOLUTE
+    jae .next
+    test dword [rcx + S_FLAGS], SF_VHIDDEN
+    jz .ret
 .next:
     mov rax, [rax + N_NEXT]
     jmp .l
 .ret:
+    ret
+
+; flex_as_block: rbx = elemento D_TABLE -> CF = 1 se va impaginato a blocco (un flex con testo
+; non vuoto tra i figli diretti: le righe di tabella anonime perderebbero quel testo)
+flex_as_block:
+    mov rax, [rbx + N_STYLE]
+    test dword [rax + S_FLAGS], SF_FLEX
+    jz .no
+    mov rax, [rbx + N_FIRST]
+.l:
+    test rax, rax
+    jz .no
+    cmp dword [rax + N_TYPE], NT_TEXT
+    jne .n
+    mov rsi, [rax + N_TEXT]
+    mov rcx, [rax + N_TLEN]
+.c:
+    test rcx, rcx
+    jz .n
+    cmp byte [rsi], ' '
+    ja .yes
+    inc rsi
+    dec rcx
+    jmp .c
+.n:
+    mov rax, [rax + N_NEXT]
+    jmp .l
+.yes:
+    stc
+    ret
+.no:
+    clc
     ret
 
 colspan:                        ; rdi = cella -> eax = colonne occupate
@@ -2667,6 +2766,17 @@ layout_table:
     mov eax, r14d               ; gli avanzi dei conti: all'ultima colonna
     sub eax, r9d
     add [r8 + r15 * 4 - 4], eax
+    test dword [r12 + S_FLAGS], SF_FLEX ; flex senza larghezza: il riquadro occupa la riga,
+    jz .pos                     ; le colonne restano comode a sinistra
+    cmp dword [r12 + S_WIDTH], AUTO
+    jne .pos
+    mov eax, [lcw]
+    sub eax, T_BW
+    sub eax, T_BW
+    cmp eax, r14d
+    jle .pos
+    mov r14d, eax
+.pos:
     ; --- posizione ---
     mov eax, T_BW
     lea r14d, [r14 + rax * 2]   ; larghezza con la cornice

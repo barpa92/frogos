@@ -16,6 +16,7 @@ extern timers_run, timers_delay, nav_pending, pending_nav, dom_root, dom_dirty, 
 extern req_method, req_headers, req_body, req_blen
 extern img_reset, view_w, media_h, pf_page, media_reset, media_redraw
 extern fetch, url_resolve, copy_cstr, err_page, err_tail, err_mid, net_msg, final_url
+extern env_ptr, read_file, resp_hdr, resp_hlen, anim_find, an_cnt
 
 TOOL_H      equ 32
 SB_W        equ 10
@@ -89,6 +90,8 @@ tmp_url:    resb URL_MAX
 addr:       resb URL_MAX
 hover_url:  resb URL_MAX
 title_buf:  resb 256
+zbuf:       resq 1              ; pagina disegnata a parte per lo zoom
+zbuf_size:  resq 1
 hist:       resb HIST_MAX * URL_MAX
 sa:         resb 128
 ts:         resq 2
@@ -254,7 +257,7 @@ wl_read:
     test rax, rax
     jle .closed
     add [have], eax
-    cmp qword [rsp + 56], 16    ; descrittori ricevuti (la mappa xkb): non servono
+    cmp qword [rsp + 56], 16    ; descrittori ricevuti: in coda per gli eventi che li usano
     jb .msgs
     mov rcx, [rsp + 80]
     sub rcx, 16
@@ -263,10 +266,19 @@ wl_read:
 .fds:
     test rcx, rcx
     jz .msgs
+    mov eax, [rx_n]
+    cmp eax, 16
+    jae .fclose
+    mov edx, [r12]
+    mov [rx_fds + rax * 4], edx
+    inc dword [rx_n]
+    jmp .fn
+.fclose:
     push rcx
     mov edi, [r12]
     SYS 3
     pop rcx
+.fn:
     add r12, 4
     dec rcx
     jmp .fds
@@ -291,6 +303,19 @@ wl_read:
     add ebx, r12d
     jmp .m
 .done:
+    mov eax, [rx_pos]           ; i descrittori non presi si chiudono
+.fc:
+    cmp eax, [rx_n]
+    jae .fcd
+    push rax
+    mov edi, [rx_fds + rax * 4]
+    SYS 3
+    pop rax
+    inc eax
+    jmp .fc
+.fcd:
+    mov dword [rx_n], 0
+    mov dword [rx_pos], 0
     mov ecx, [have]
     sub ecx, ebx
     mov [have], ecx
@@ -309,6 +334,16 @@ wl_read:
 
 ; handle: edi = oggetto, esi = codice, rdx = argomenti
 handle:
+    cmp byte [host_mode], 0
+    je .h0
+    push rdi
+    push rsi
+    push rdx
+    call host_event
+    pop rdx
+    pop rsi
+    pop rdi
+.h0:
     cmp edi, REGISTRY
     je .reg
     cmp edi, DISPLAY
@@ -404,6 +439,8 @@ handle:
     call make_buffer
     call relayout
     mov byte [dirty], 1
+    cmp byte [host_mode], 0
+    jne tabs_resize
     ret
 .reg:
     test esi, esi
@@ -449,7 +486,18 @@ handle:
     mov r9d, SEAT
     test eax, eax
     jnz .bind
+    mov rdx, [rsp]
+    mov ecx, [rdx + 4]
+    dec ecx
+    lea rdi, [rdx + 8]
+    mov edx, ecx
+    mov rsi, s_ddm
+    call str_eq_c
     pop rdx
+    test eax, eax
+    jz .r
+    mov eax, [rdx]
+    mov [ddm_name], eax
     ret
 .bind:
     pop rdx
@@ -458,7 +506,7 @@ handle:
     ret
 .kbd:
     cmp esi, 0
-    je load_keymap
+    je .keymap
     cmp esi, 3
     je .key
     cmp esi, 4
@@ -482,7 +530,15 @@ handle:
     mov eax, [rdx + 4]
     mov [rep_delay], eax
     ret
+.keymap:
+    mov eax, [rx_pos]           ; il suo descrittore non serve (si legge /proc/keymap)
+    cmp eax, [rx_n]
+    jae load_keymap
+    inc dword [rx_pos]
+    jmp load_keymap
 .key:
+    mov eax, [rdx]
+    mov [serial], eax
     mov edi, [rdx + 8]
     cmp dword [rdx + 12], 0
     jne .down
@@ -510,11 +566,47 @@ handle:
 .ptr:
     cmp esi, 0
     je .penter
+    cmp esi, 1
+    je .pleave
     cmp esi, 2
     je .pmove
     cmp esi, 3
     je .pbutton
+    cmp esi, 4
+    je .paxis
     ret
+.pleave:
+    mov dword [ptr_y], -1
+    cmp byte [host_mode], 0
+    je pointer_moved
+    cmp byte [ptr_in], 0
+    je .r
+    mov byte [ptr_in], 0
+    mov esi, FM_LEAVE
+    xor edx, edx
+    xor ecx, ecx
+    xor r8d, r8d
+    jmp tab_cur_send
+.paxis:
+    cmp dword [rdx + 4], 0      ; solo verticale
+    jne .r
+    mov eax, [rdx + 8]          ; 10.0 (in 24.8) per scatto
+    cdq
+    mov ecx, 2560
+    idiv ecx
+    test eax, eax
+    jnz .ax
+    mov eax, 1
+    cmp dword [rdx + 8], 0
+    jg .ax
+    mov eax, -1
+    cmp dword [rdx + 8], 0
+    je .r
+.ax:
+    mov edi, eax
+    cmp byte [host_mode], 0
+    jne host_wheel
+    jmp wheel
 .penter:
     mov eax, [rdx + 8]
     sar eax, 8
@@ -532,12 +624,31 @@ handle:
     mov [ptr_y], eax
     jmp pointer_moved
 .pbutton:
-    cmp dword [rdx + 8], 272
+    mov eax, [rdx]
+    mov [serial], eax
+    mov eax, [rdx + 8]
+    xor ecx, ecx                ; 272 sinistro, 273 destro, 274 centrale
+    cmp eax, 272
+    je .pb
+    mov ecx, 2
+    cmp eax, 273
+    je .pb
+    mov ecx, 1
+    cmp eax, 274
     jne .r
-    cmp dword [rdx + 12], 0
-    jne pointer_down
-    mov byte [drag], 0
-    jmp frame_release
+.pb:
+    mov esi, [rdx + 12]
+    cmp byte [host_mode], 0
+    je .pb1
+    cmp esi, 0                  ; il pulsante del rilascio e' quello premuto
+    je host_button
+    mov [btn], ecx
+    jmp host_button
+.pb1:
+    test esi, esi
+    jz pointer_up
+    mov [btn], ecx
+    jmp pointer_down
 
 now_ms:                         ; -> rax millisecondi
     mov edi, 1
@@ -981,9 +1092,15 @@ text_c:
     pop rsi
     jmp draw_text
 
-view_h:                         ; -> eax altezza della pagina visibile
+view_h:                         ; -> eax altezza della pagina visibile (unita' della pagina, con lo zoom)
     mov eax, [win_h]
     sub eax, TOOL_H
+    cmp dword [zoom], 100
+    je .r
+    imul eax, eax, 100
+    cdq
+    idiv dword [zoom]
+.r:
     ret
 
 clamp_scroll:
@@ -1062,6 +1179,128 @@ ui_shot:
     ret
 
 draw_all:
+    cmp byte [host_mode], 0     ; la finestra con le schede: linguette e fotogramma della scheda
+    jne host_draw
+    cmp dword [zoom], 100
+    jne .zoomed
+    call draw_page
+    jmp .chrome
+.zoomed:
+    call draw_zoomed
+.chrome:
+    call draw_scrollbar
+    call draw_toolbar
+    jmp draw_overlays
+
+; draw_zoomed: la pagina disegnata a parte (larghezza dell'impaginazione) e ingrandita sullo schermo
+draw_zoomed:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    push rbp
+    call zoom_lw
+    mov r12d, eax
+    call view_h
+    mov r13d, eax
+    lea eax, [r13 + TOOL_H]
+    imul eax, r12d
+    shl rax, 2
+    cmp rax, [zbuf_size]
+    jbe .have
+    push rax
+    mov rdi, [zbuf]
+    test rdi, rdi
+    jz .new
+    mov rsi, [zbuf_size]
+    SYS 11
+.new:
+    mov rsi, [rsp]
+    xor edi, edi
+    mov edx, 3
+    mov r10d, 0x22
+    mov r8, -1
+    xor r9d, r9d
+    SYS 9
+    pop rcx
+    cmp rax, -4096
+    ja .out
+    mov [zbuf], rax
+    mov [zbuf_size], rcx
+.have:
+    push qword [pix]
+    push qword [win_w]          ; win_w e win_h insieme
+    mov rax, [zbuf]
+    mov [pix], rax
+    mov [win_w], r12d
+    lea eax, [r13 + TOOL_H]
+    mov [win_h], eax
+    call draw_page
+    pop qword [win_w]
+    pop qword [pix]
+    mov dword [clip_y0], TOOL_H
+    mov eax, [win_h]
+    mov [clip_y1], eax
+    mov eax, 100 << 16
+    xor edx, edx
+    div dword [zoom]
+    mov ebp, eax                ; passo (16.16) dallo schermo all'immagine
+    xor r14d, r14d              ; riga dello schermo (dalla pagina in giu')
+.row:
+    mov eax, [win_h]
+    sub eax, TOOL_H
+    cmp r14d, eax
+    jge .out
+    mov eax, r14d
+    imul rax, rbp
+    shr rax, 16
+    cmp eax, r13d
+    jl .sy
+    lea eax, [r13 - 1]
+.sy:
+    add eax, TOOL_H
+    imul eax, r12d
+    shl rax, 2
+    add rax, [zbuf]
+    mov rsi, rax                ; riga di partenza
+    lea eax, [r14 + TOOL_H]
+    imul eax, [win_w]
+    shl rax, 2
+    add rax, [pix]
+    mov rdi, rax
+    mov ecx, [win_w]
+    sub ecx, SB_W
+    xor r15d, r15d              ; x sullo schermo
+    xor r8, r8                  ; x nell'immagine (16.16)
+.col:
+    cmp r15d, ecx
+    jge .nr
+    mov rax, r8
+    shr rax, 16
+    cmp eax, r12d
+    jl .sx
+    lea eax, [r12 - 1]
+.sx:
+    mov eax, [rsi + rax * 4]
+    mov [rdi + r15 * 4], eax
+    add r8, rbp
+    inc r15d
+    jmp .col
+.nr:
+    inc r14d
+    jmp .row
+.out:
+    pop rbp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; draw_page: sfondo, elementi della lista di disegno e fuoco (coordinate della finestra, zoom 100)
+draw_page:
     push rbx
     push r12
     push r13
@@ -1107,6 +1346,7 @@ draw_all:
     mov r8d, eax
     call fill_rect
 .t1:
+    call text_marks             ; selezione e ricerca, dietro al testo
     mov eax, [rbx + I_FLAGS]
     mov ecx, eax
     shr ecx, 8
@@ -1198,8 +1438,6 @@ draw_all:
     jmp .item
 .bar:
     call draw_focus
-    call draw_scrollbar
-    call draw_toolbar
     pop r13
     pop r12
     pop rbx
@@ -1312,30 +1550,34 @@ draw_focus:
 
 draw_scrollbar:
     call view_h
+    mov r11d, eax               ; parte visibile (unita' della pagina)
     mov ecx, [page_h]
     cmp ecx, eax
     jle .ret
+    push r11
     mov edi, [win_w]
     sub edi, SB_W
     mov esi, TOOL_H
     mov edx, SB_W
-    mov ecx, eax
-    mov r8d, 0xE8E8E8
-    push rax
+    mov ecx, [win_h]
+    sub ecx, TOOL_H
+    mov r8d, 0xEDEDED
     call fill_rect
-    pop rax
-    ; pollice: altezza = vista * vista / pagina (almeno 20)
-    mov r9d, eax
-    imul eax, r9d
+    pop r11
+    ; pollice: altezza = schermo * vista / pagina (almeno 24)
+    mov eax, [win_h]
+    sub eax, TOOL_H
+    mov r9d, eax                ; altezza della guida
+    imul eax, r11d
     xor edx, edx
     div dword [page_h]
-    cmp eax, 20
+    cmp eax, 24
     jge .t1
-    mov eax, 20
+    mov eax, 24
 .t1:
     mov r10d, eax               ; altezza del pollice
     mov ecx, [page_h]
-    sub ecx, r9d                ; scorrimento massimo
+    sub ecx, r11d               ; scorrimento massimo
     mov eax, r9d
     sub eax, r10d
     imul eax, [scroll]
@@ -1345,116 +1587,15 @@ draw_scrollbar:
     mov esi, eax
     mov edi, [win_w]
     sub edi, SB_W
-    add edi, 1
-    mov edx, SB_W - 2
+    add edi, 2
+    mov edx, SB_W - 4
     mov ecx, r10d
-    mov r8d, 0x909090
+    mov r8d, 0xA0A0A0
+    cmp byte [drag], 0
+    je .c
+    mov r8d, 0x707070
+.c:
     call fill_rect
-.ret:
-    ret
-
-draw_toolbar:
-    mov dword [clip_y0], 0
-    xor edi, edi
-    xor esi, esi
-    mov edx, [win_w]
-    mov ecx, TOOL_H
-    mov r8d, 0xD8D8D8
-    call fill_rect
-    mov dword [g_scale], 1
-    mov dword [g_bold], 0
-    mov dword [g_color], 0x000000
-    ; pulsanti
-    mov edi, 4
-    mov esi, 4
-    mov edx, 24
-    mov ecx, 24
-    mov r8d, 0xF0F0F0
-    call fill_rect
-    mov edi, 32
-    mov esi, 4
-    mov edx, 24
-    mov ecx, 24
-    mov r8d, 0xF0F0F0
-    call fill_rect
-    mov rsi, s_back
-    mov edi, 12
-    mov r9d, 8
-    call text_c
-    mov rsi, s_reload
-    mov edi, 40
-    mov r9d, 8
-    call text_c
-    ; indirizzo
-    mov edi, 64
-    mov esi, 4
-    mov edx, [win_w]
-    sub edx, 68
-    mov ecx, 24
-    mov r8d, 0x808080
-    cmp byte [focus_addr], 0
-    je .b
-    mov r8d, 0x2060D0
-.b:
-    call fill_rect
-    mov edi, 65
-    mov esi, 5
-    mov edx, [win_w]
-    sub edx, 70
-    mov ecx, 22
-    mov r8d, 0xFFFFFF
-    call fill_rect
-    ; testo: se e' piu' lungo dello spazio si vede la fine
-    mov edx, [win_w]
-    sub edx, 84
-    shr edx, 3                  ; caratteri che ci stanno
-    lea rsi, [addr]
-    mov ecx, [addr_len]
-    mov eax, ecx
-    sub eax, edx
-    jle .full
-    add rsi, rax
-    mov ecx, edx
-.full:
-    mov edi, 69
-    mov r9d, 8
-    mov rdx, rcx
-    call draw_text
-    cmp byte [focus_addr], 0
-    je .hover
-    mov edi, [addr_len]
-    mov edx, [win_w]
-    sub edx, 84
-    shr edx, 3
-    cmp edi, edx
-    cmovg edi, edx
-    shl edi, 3
-    add edi, 69
-    mov esi, 7
-    mov edx, 1
-    mov ecx, 18
-    xor r8d, r8d
-    call fill_rect
-.hover:
-    cmp qword [hover_node], 0
-    je .ret
-    mov eax, [win_h]
-    sub eax, 16
-    mov [clip_y1], eax
-    mov dword [clip_y0], 0
-    mov dword [clip_y1], 100000
-    xor edi, edi
-    mov esi, [win_h]
-    sub esi, 16
-    mov edx, [win_w]
-    mov ecx, 16
-    mov r8d, 0xEEEEEE
-    call fill_rect
-    lea rsi, [hover_url]
-    mov edi, 4
-    mov r9d, [win_h]
-    sub r9d, 16
-    call text_c
 .ret:
     ret
 
@@ -1517,9 +1658,10 @@ redraw:
 relayout:
     cmp qword [root], 0
     je .ret
+    call zoom_lw
+    mov [view_w], eax
     mov rdi, [root]
-    mov esi, [win_w]
-    sub esi, SB_W
+    mov esi, eax
     call page_layout
     mov [items], rax
     call clamp_scroll
@@ -1614,13 +1756,14 @@ set_title:
     ret
 
 ; navigate: rdi = indirizzo completo (stringa C), esi = 1 se va ricordata la pagina attuale
+; (2 = iframe appena avviato: il referente e' gia' quello del padre)
 navigate:
     push rbx
     push r12
     push r13
     mov rbx, rdi
     mov r12d, esi
-    cmp r12d, 2                 ; 2 = iframe appena avviato: il referente e' gia' quello del padre
+    cmp r12d, 2
     je .load
     xor edi, edi                ; Referer: la pagina da cui si parte (link, script), non l'indirizzo scritto a mano
     test r12d, r12d
@@ -1632,20 +1775,16 @@ navigate:
     jz .load
     cmp byte [cur_url], 0
     je .load
-    mov eax, [hist_n]
-    cmp eax, HIST_MAX
-    jb .push
-    lea rdi, [hist]             ; troppo piena: via la piu' vecchia
-    lea rsi, [hist + URL_MAX]
-    mov ecx, (HIST_MAX - 1) * URL_MAX
-    rep movsb
-    mov eax, HIST_MAX - 1
-.push:
-    imul edi, eax, URL_MAX
-    lea rdi, [hist + rdi]
-    lea rsi, [cur_url]
-    call copy_cstr
-    inc dword [hist_n]
+    lea rdi, [cur_url]          ; la stessa pagina non si ripete nella cronologia
+    mov rsi, rbx
+    call fr_streq
+    test eax, eax
+    jnz .load
+    mov rdi, [hist_p]
+    lea rsi, [hist_n]
+    lea rdx, [cur_url]
+    call hpush
+    mov dword [fwd_n], 0        ; una pagina nuova cancella l'"avanti"
 .load:
     lea rdi, [cur_url]          ; l'indirizzo diventa quello attuale (se non e' gia' lui)
     cmp rdi, rbx
@@ -1653,13 +1792,21 @@ navigate:
     mov rsi, rbx
     call copy_cstr
 .got:
+    mov byte [sel_on], 0
+    mov byte [selecting], 0
+    mov byte [menu_on], 0
+    mov byte [anim], 0
+    mov qword [find_item], 0
+    mov byte [focus_addr], 0
+    mov edi, 1                  ; la scheda mostra il caricamento (e il pulsante di stop)
+    call tab_loading
     call frames_reset
     call page_reset
     call css_reset
     call img_reset
     call nav_post_arm           ; modulo inviato con POST: metodo e corpo per questa richiesta
     lea rdi, [cur_url]
-    call fetch
+    call page_fetch
     xor ecx, ecx
     mov [req_method], rcx
     mov [req_headers], rcx
@@ -1688,9 +1835,11 @@ navigate:
 .nomsg:
     mov rsi, err_tail
     call copy_cstr
-    mov rax, r13
+    mov rsi, r13
     mov rdx, rdi
     sub rdx, r13
+    call show_doc
+    jmp .out
 .parse:
     mov rsi, [final_url]        ; dopo i reindirizzamenti l'indirizzo e' un altro
     test rsi, rsi
@@ -1702,22 +1851,99 @@ navigate:
     pop rdx
     pop rax
 .noredir:
+    cmp byte [tab_mode], 0      ; scheda: file da scaricare e immagini
+    je .show
+    cmp dword [cur_url], 'http'
+    jne .show
     push rax
+    push rdx
+    call is_download
+    mov r13d, eax
+    pop rdx
+    pop rax
+    cmp r13d, 1
+    je .download
+    cmp r13d, 2
+    je .image
+.show:
+    mov rsi, rax
+    call show_doc
+    cmp byte [tab_mode], 0      ; nella cronologia su disco (non le pagine interne)
+    je .out
+    cmp dword [cur_url], 'abou'
+    je .out
+    lea rdi, [cur_url]
+    mov rsi, s_f_hist
+    call prof_append
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.download:                      ; si salva in Scaricati e lo si dice
+    push rax
+    push rdx
+    lea rdi, [cur_url]
+    call dl_name
+    pop rdx
+    pop rsi
+    call dl_write
+    call dl_note
+    mov rsi, pg_dl_t            ; una pagina col solo avviso
+    call pg_begin
+    mov rsi, pg_dl_b
+    call copy_cstr
+    lea rsi, [note_buf]
+    push rdi
+    lea rdi, [note_buf]
+    call cstr_len
+    mov rcx, rax
+    pop rdi
+    call pg_esc
+    mov rsi, pg_tail
+    call copy_cstr
+    jmp .gen
+.image:                         ; un'immagine da sola: una pagina che la mostra
+    mov rsi, pg_img_t
+    call pg_begin
+    mov rsi, pg_img_a
+    call copy_cstr
+    lea rsi, [cur_url]
+    push rdi
+    lea rdi, [cur_url]
+    call cstr_len
+    mov rcx, rax
+    pop rdi
+    call pg_esc
+    mov rsi, pg_img_b
+    call copy_cstr
+.gen:
+    mov rsi, rbx
+    mov rdx, rdi
+    sub rdx, rbx
+    call show_doc
+    jmp .out
+
+; show_doc: rsi = HTML, rdx = byte -> documento, stili, script, impaginazione, stato della scheda
+show_doc:
+    push rbx
+    push rsi
     push rdx
     call page_referrer
     pop rdx
-    pop rax
-    mov rsi, rax
+    pop rsi
     xor edi, edi
     call html_parse
     mov [root], rax
     mov [dom_root], rax
-    mov ecx, [win_w]            ; media query: l'area della pagina
-    sub ecx, SB_W
-    mov [view_w], ecx
-    mov ecx, [win_h]
-    sub ecx, TOOL_H
-    mov [media_h], ecx
+    call zoom_lw                ; media query: l'area della pagina
+    mov [view_w], eax
+    mov eax, [win_h]
+    sub eax, TOOL_H
+    imul eax, eax, 100
+    cdq
+    idiv dword [zoom]
+    mov [media_h], eax
     call media_reset            ; i suoni della pagina di prima si fermano
     mov rdi, [root]             ; fogli, script e immagini in parallelo
     call pf_page
@@ -1737,8 +1963,10 @@ navigate:
     lea rsi, [cur_url]
     call addr_from_cur
     mov byte [dirty], 1
-    pop r13
-    pop r12
+    xor edi, edi
+    call tab_loading
+    call star_check
+    call tab_publish
     pop rbx
     ret
 
@@ -1751,88 +1979,6 @@ addr_from_cur:
     mov [addr_len], edi
     ret
 
-go_back:
-    mov eax, [hist_n]
-    test eax, eax
-    jz .ret
-    dec eax
-    mov [hist_n], eax
-    imul edi, eax, URL_MAX
-    lea rdi, [hist + rdi]
-    xor esi, esi
-    jmp navigate
-.ret:
-    ret
-
-; open_typed: l'indirizzo scritto nella barra
-open_typed:
-    mov eax, [addr_len]
-    lea rsi, [addr]
-    mov byte [rsi + rax], 0
-    xor ecx, ecx                ; primo segmento: c'e' un punto? c'e' ':'?
-    xor r8d, r8d                ; punto
-    xor r9d, r9d                ; due punti
-.s:
-    mov dl, [rsi + rcx]
-    test dl, dl
-    jz .end
-    cmp dl, '/'
-    je .end
-    cmp dl, '.'
-    jne .c
-    mov r8d, 1
-.c:
-    cmp dl, ':'
-    jne .n
-    mov r9d, 1
-.n:
-    inc ecx
-    jmp .s
-.end:
-    cmp byte [rsi], '/'
-    je .rel
-    test r9d, r9d
-    jnz .rel
-    test r8d, r8d
-    jz .rel
-    ; "nome.estensione": htm/html/txt sono file, il resto e' un sito
-    mov ecx, eax
-    cmp ecx, 4
-    jb .site
-    mov edx, [rsi + rcx - 4]
-    or edx, 0x20202020
-    cmp edx, '.htm'
-    je .rel
-    cmp edx, '.txt'
-    je .rel
-    cmp ecx, 5
-    jb .site
-    mov edx, [rsi + rcx - 4]
-    or edx, 0x20202020
-    cmp edx, 'html'
-    jne .site
-    cmp byte [rsi + rcx - 5], '.'
-    je .rel
-.site:
-    lea rdi, [tmp_url]
-    push rsi
-    mov rsi, s_http
-    call copy_cstr
-    pop rsi
-    call copy_cstr
-    jmp .go
-.rel:
-    lea rdi, [tmp_url]
-    lea rsi, [cur_url]
-    lea rdx, [addr]
-    mov ecx, [addr_len]
-    call url_resolve
-.go:
-    lea rdi, [tmp_url]
-    mov esi, 1
-    jmp navigate
-
-; link_at: edi = x, esi = y nella pagina -> rax = elemento <a href> sotto il punto (0 se nessuno)
 link_at:
     push rbx
     push r12
@@ -1889,43 +2035,6 @@ link_at:
     pop rbx
     ret
 
-pointer_moved:
-    cmp byte [drag], 0
-    jne .drag
-    call frame_ptr              ; sopra un iframe: lo gestisce il figlio
-    test eax, eax
-    jnz .ret
-    jmp .hover
-.drag:
-    mov edi, [ptr_y]
-    jmp set_scroll_from_y
-.hover:
-    mov eax, [ptr_y]
-    cmp eax, TOOL_H
-    jl .none
-    mov edi, [ptr_x]
-    mov esi, eax
-    sub esi, TOOL_H
-    add esi, [scroll]
-    call link_at
-    cmp rax, [hover_node]
-    je .ret
-    mov [hover_node], rax
-    mov byte [dirty], 1
-    test rax, rax
-    jz .ret
-    mov rdi, rax
-    call resolve_link_to_hover
-    ret
-.none:
-    cmp qword [hover_node], 0
-    je .ret
-    mov qword [hover_node], 0
-    mov byte [dirty], 1
-.ret:
-    ret
-
-; resolve_link_to_hover: rdi = <a>: hover_url = indirizzo completo
 resolve_link_to_hover:
     mov rsi, a_href
     call get_attr
@@ -1937,108 +2046,29 @@ resolve_link_to_hover:
     ret
 
 set_scroll_from_y:              ; edi = y del mouse: pollice centrato su quel punto
-    call view_h
-    mov r8d, eax
+    mov eax, [win_h]
+    sub eax, TOOL_H
+    mov r8d, eax                ; altezza della guida
+    test r8d, r8d
+    jz .ret
     mov eax, edi
     sub eax, TOOL_H
     imul eax, [page_h]
-    xor edx, edx
-    test r8d, r8d
-    jz .ret
-    div r8d
-    mov ecx, r8d
+    cdq
+    idiv r8d
+    push rax
+    call view_h
+    mov ecx, eax
+    pop rax
     shr ecx, 1
     sub eax, ecx
     mov [scroll], eax
     call clamp_scroll
+    mov byte [anim], 0
     mov byte [dirty], 1
 .ret:
     ret
 
-pointer_down:
-    mov eax, [ptr_y]
-    cmp eax, TOOL_H
-    jge .page
-    mov ecx, [ptr_x]
-    cmp ecx, 64
-    jge .addr
-    cmp ecx, 28
-    jl .back
-    cmp ecx, 32
-    jl .ret
-    cmp ecx, 56
-    jge .ret
-    jmp reload
-.back:
-    cmp ecx, 4
-    jl .ret
-    jmp go_back
-.addr:
-    cmp byte [focus_addr], 0
-    jne .ret
-    mov byte [focus_addr], 1
-    mov byte [addr_fresh], 1
-    mov byte [dirty], 1
-.ret:
-    ret
-.page:
-    cmp byte [focus_addr], 0
-    je .nofocus
-    mov byte [focus_addr], 0
-    call addr_from_cur
-    mov byte [dirty], 1
-.nofocus:
-    call frame_click            ; dentro un iframe: al figlio
-    test eax, eax
-    jnz .ret
-    mov edi, [ptr_x]
-    mov eax, [win_w]
-    sub eax, SB_W
-    cmp edi, eax
-    jl .click
-    call view_h
-    cmp [page_h], eax
-    jle .ret
-    mov byte [drag], 1
-    mov edi, [ptr_y]
-    jmp set_scroll_from_y
-.click:
-    mov edi, [ptr_x]
-    mov esi, [ptr_y]
-    sub esi, TOOL_H
-    add esi, [scroll]
-    call node_at
-    test rax, rax
-    jz .nojs
-    mov rdi, rax
-    mov esi, [ptr_x]
-    mov edx, [ptr_y]
-    sub edx, TOOL_H
-    add edx, [scroll]
-    call dom_click
-    test eax, eax
-    jnz .ret
-.nojs:
-    mov edi, [ptr_x]
-    mov esi, [ptr_y]
-    sub esi, TOOL_H
-    add esi, [scroll]
-    call link_at
-    test rax, rax
-    jz .ret
-    mov rdi, rax
-    mov rsi, a_href
-    call get_attr
-    mov rcx, rdx
-    mov rdx, rax
-    lea rdi, [tmp_url]
-    lea rsi, [cur_url]
-    call url_resolve
-    lea rdi, [tmp_url]
-    mov esi, 1
-    jmp navigate
-
-; after_js: dopo script, timer ed eventi: navigazioni richieste e pagina cambiata
 after_js:
     cmp byte [media_redraw], 0  ; un video ha un fotogramma nuovo: solo ridisegno
     je .nr
@@ -2103,14 +2133,6 @@ node_at:
 .r:
     ret
 
-reload:
-    lea rdi, [tmp_url]
-    lea rsi, [cur_url]
-    call copy_cstr
-    lea rdi, [tmp_url]
-    xor esi, esi
-    jmp navigate
-
 ; ============================================================================
 ;  Tastiera
 ; ============================================================================
@@ -2142,227 +2164,6 @@ key_cp:
     ret
 .z:
     xor eax, eax
-    ret
-
-; key_up: edi = codice. Inoltra il rilascio alla pagina
-key_up:
-    push rdi
-    xor esi, esi
-    call frame_key
-    pop rdi
-    test eax, eax
-    jz .own
-    ret
-.own:
-    cmp byte [focus_addr], 0
-    jne .r
-    push rdi
-    xor esi, esi
-    mov edx, [mods]
-    mov ecx, 1
-    call dom_key
-    pop rdi
-.r:
-    ret
-
-key_press:                      ; edi = codice
-    push rdi
-    mov esi, 1
-    call frame_key              ; l'iframe col fuoco riceve i tasti
-    pop rdi
-    test eax, eax
-    jz .own
-    ret
-.own:
-    mov eax, [mods]
-    cmp edi, 38                 ; Ctrl+L
-    jne .k1
-    test al, 4
-    jz .k1
-    jmp focus_address
-.k1:
-    cmp edi, 64                 ; F6
-    je focus_address
-    cmp edi, 63                 ; F5
-    je reload
-    cmp edi, 105                ; Alt+freccia sinistra
-    jne .k2
-    test al, 8
-    jz .k2
-    jmp go_back
-.k2:
-    cmp byte [focus_addr], 0
-    jne .addr
-    push rdi                    ; la pagina vede il tasto prima del defaul (campi di testo, keydown)
-    call key_cp
-    mov esi, eax
-    mov edi, [rsp]
-    mov edx, [mods]
-    xor ecx, ecx
-    call dom_key
-    push rax
-    call after_js
-    pop rax
-    pop rdi
-    test eax, eax
-    jz .k3
-    ret
-.k3:
-    mov ecx, [scroll]
-    call view_h
-    lea edx, [rax - 32]
-    cmp edi, 103
-    je .up
-    cmp edi, 108
-    je .down
-    cmp edi, 104
-    je .pgup
-    cmp edi, 109
-    je .pgdn
-    cmp edi, 57
-    je .space
-    cmp edi, 102
-    je .home
-    cmp edi, 107
-    je .end
-    cmp edi, 14
-    je go_back
-    ret
-.up:
-    sub ecx, 48
-    jmp .set
-.down:
-    add ecx, 48
-    jmp .set
-.pgup:
-    sub ecx, edx
-    jmp .set
-.pgdn:
-    add ecx, edx
-    jmp .set
-.space:
-    test byte [mods], 1
-    jz .pgdn
-    jmp .pgup
-.home:
-    xor ecx, ecx
-    jmp .set
-.end:
-    mov ecx, [page_h]
-.set:
-    mov [scroll], ecx
-    call clamp_scroll
-    mov byte [dirty], 1
-    ret
-.addr:
-    cmp edi, 1
-    je .esc
-    cmp edi, 28
-    je .enter
-    cmp edi, 96
-    je .enter
-    cmp edi, 14
-    je .bs
-    cmp edi, 128
-    jae .ret
-    mov eax, [mods]
-    xor ecx, ecx
-    test al, 1
-    jz .l1
-    mov ecx, 1
-.l1:
-    test al, 0x80
-    jz .l2
-    or ecx, 2
-.l2:
-    shl ecx, 7
-    add ecx, edi
-    movzx eax, word [keytab + rcx*2]
-    cmp eax, 32
-    jb .ret
-    cmp eax, 127
-    je .ret
-    test byte [mods], 4
-    jnz .ret
-    cmp byte [addr_fresh], 0
-    je .app
-    mov dword [addr_len], 0
-    mov byte [addr_fresh], 0
-.app:
-    mov ecx, [addr_len]
-    cmp ecx, URL_MAX - 8
-    jae .ret
-    lea rdx, [addr + rcx]
-    cmp eax, 0x80
-    jb .a1
-    cmp eax, 0x800
-    jb .a2
-    mov ecx, eax
-    shr ecx, 12
-    or cl, 0xE0
-    mov [rdx], cl
-    mov ecx, eax
-    shr ecx, 6
-    and cl, 63
-    or cl, 0x80
-    mov [rdx + 1], cl
-    and al, 63
-    or al, 0x80
-    mov [rdx + 2], al
-    add dword [addr_len], 3
-    jmp .adone
-.a2:
-    mov ecx, eax
-    shr ecx, 6
-    or cl, 0xC0
-    mov [rdx], cl
-    and al, 63
-    or al, 0x80
-    mov [rdx + 1], al
-    add dword [addr_len], 2
-    jmp .adone
-.a1:
-    mov [rdx], al
-    inc dword [addr_len]
-.adone:
-    mov byte [dirty], 1
-.ret:
-    ret
-.bs:
-    cmp byte [addr_fresh], 0
-    je .bs1
-    mov dword [addr_len], 0
-    mov byte [addr_fresh], 0
-    mov byte [dirty], 1
-    ret
-.bs1:
-    mov ecx, [addr_len]
-.bs2:
-    test ecx, ecx
-    jz .bs3
-    dec ecx
-    mov al, [addr + rcx]
-    and al, 0xC0
-    cmp al, 0x80
-    je .bs2
-.bs3:
-    mov [addr_len], ecx
-    mov byte [dirty], 1
-    ret
-.esc:
-    mov byte [focus_addr], 0
-    call addr_from_cur
-    mov byte [dirty], 1
-    ret
-.enter:
-    mov byte [focus_addr], 0
-    mov byte [dirty], 1
-    jmp open_typed
-
-focus_address:
-    mov byte [focus_addr], 1
-    mov byte [addr_fresh], 1
-    mov byte [dirty], 1
     ret
 
 ; ============================================================================
@@ -2547,7 +2348,39 @@ gui_main:
     mov esi, 6
     call wl_req
     call wl_end
-    ; prima pagina
+    cmp dword [ddm_name], 0     ; appunti
+    je .noddm
+    mov edi, REGISTRY
+    xor esi, esi
+    call wl_req
+    mov edi, [ddm_name]
+    call wl_put
+    mov rsi, s_ddm
+    call wl_puts
+    mov edi, 3
+    call wl_put
+    mov edi, DDM
+    call wl_put
+    call wl_end
+    mov edi, DDM
+    mov esi, 1                  ; get_data_device(id, seat)
+    call wl_req
+    mov edi, DDEV
+    call wl_put
+    mov edi, SEAT
+    call wl_put
+    call wl_end
+.noddm:
+    ; prima scheda
+    pop rdi
+    test rdi, rdi
+    jnz .turl
+    mov rdi, s_aboutname
+.turl:
+    mov rsi, rdi
+    mov edx, 1
+    jmp host_main
+    ; (finestra senza schede: non piu' usata)
     pop rdi
     test rdi, rdi
     jnz .url
@@ -2791,3 +2624,5 @@ draw_image:
     ret
 
 %include "frame.inc"
+%include "chrome.inc"
+%include "tabs.inc"

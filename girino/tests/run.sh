@@ -32,4 +32,6 @@ done
 pix() { f=$1; shift; if GIRINO_FONT=girino/tests/font.bin timeout 30 "$G" --shot "$PWD/$f" 300 | python3 tools/pixcheck.py "$@"; then echo "ok   $f (pixel)"; else echo "DIFF $f (pixel)"; bad=1; fi; }
 pix girino/tests/pos6.html 20,177,ffff00 20,42,ff0000 20,67,00a000
 pix girino/tests/pos9.html 50,60,80007f 50,80,660000 50,100,7f8000 50,120,ff0000 50,140,000000
+# SVG in linea: rect (attributo e CSS), circle currentColor, contorni di line e path ereditati
+pix girino/tests/svg1.html 30,65,ff0000 30,40,0000ff 10,62,008000 5,92,ffff00 20,80,ff00ff 60,50,ffffff
 exit $bad
