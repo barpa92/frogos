@@ -361,6 +361,10 @@ line_flush:
     sar edx, 2
     sub ecx, edx
 .va9:
+    test ecx, ecx               ; line-height piu' piccola del corpo: il glifo (che riempie tutto
+    jns .va10                   ; il riquadro) non sale sopra la riga
+    xor ecx, ecx
+.va10:
     add ecx, [ly]
     mov [rax + I_Y], ecx
     cmp dword [rax + I_TYPE], IT_GROUP

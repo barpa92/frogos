@@ -1,4 +1,4 @@
-pagina altezza=342 sfondo=#ffffff
+pagina altezza=404 sfondo=#ffffff
 TESTO 8 21 218 32 #000000 513 "Titolo h1 (32px)"
 TESTO 8 74 166 24 #000000 1573377 "Titolo h2 (24px)"
 TESTO 8 118 75 19 #000000 1245441 "Titolo h3"
@@ -14,3 +14,4 @@ TESTO 8 321 28 13 #000000 852224 "small"
 TESTO 39 321 26 13 #000000 852224 "code"
 TESTO 69 318 9 16 #000000 256 "x"
 TESTO 78 321 7 13 #000000 852224 "2"
+TESTO 8 338 224 64 #000000 1025 "stretto"
