@@ -40,8 +40,10 @@ SE_NUM      equ 104             ; ordine di dichiarazione
 SE_SHNAME   equ 108             ; posizione del nome in .shstrtab
 SE_START    equ 112             ; -f bin: indirizzo di partenza
 SE_FOFF     equ 120             ; posizione nel file
-SE_RELIDX   equ 128             ; -f bin / elf: indice della .rela
-SE_SIZE     equ 136
+SE_RELIDX   equ 128             ; nome della .rela in .shstrtab
+SE_NLAB     equ 132             ; etichette definite qui (passata 1)
+SE_IMPL     equ 136             ; 1 = .text implicita, non ancora dichiarata
+SE_SIZE     equ 144
 
 SHF_WRITE   equ 1
 SHF_ALLOC   equ 2
@@ -232,6 +234,7 @@ set_label:
     test rsi, rsi
     jz .abs
     mov rdx, [rsi + SE_OFF]
+    inc dword [rsi + SE_NLAB]
     call sym_define
     jmp .out
 .abs:
@@ -364,3 +367,38 @@ sect_defaults:
     db 0
 e_redef:        db "simbolo ridefinito", 0
 e_toomanysect:  db "troppe sezioni", 0
+
+section .text
+; sect_tolast(rax = sezione): la sposta in fondo all'elenco (rax resta)
+sect_tolast:
+    mov ecx, [rax + SE_NUM]
+.l: lea rdx, [rcx + 1]
+    cmp rdx, [nsect]
+    jae .e
+    mov r8, [sections + rdx * 8]
+    mov [sections + rcx * 8], r8
+    mov [r8 + SE_NUM], ecx
+    inc rcx
+    jmp .l
+.e: mov [sections + rcx * 8], rax
+    mov [rax + SE_NUM], ecx
+    ret
+
+; sect_drop_unused: toglie la .text implicita mai usata (prima di scrivere)
+sect_drop_unused:
+    xor ecx, ecx
+.l: cmp rcx, [nsect]
+    jae .r
+    mov rax, [sections + rcx * 8]
+    cmp qword [rax + SE_IMPL], 0
+    je .n
+    cmp qword [rax + SE_OFF], 0
+    jne .n
+    cmp dword [rax + SE_NLAB], 0
+    jne .n
+    call sect_tolast
+    dec qword [nsect]
+    ret
+.n: inc rcx
+    jmp .l
+.r: ret

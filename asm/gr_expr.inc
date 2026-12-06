@@ -325,7 +325,7 @@ ex_prim:
     jne .sym
     cmp byte [rax + KW_P1], SP_SEG
     jne .sym
-    lea rax, [e_seg]            ; seg/wrt: non gestiti
+    lea rax, [e_segwrt]            ; seg/wrt: non gestiti
     mov [ex_err], rax
     jmp .out
 .reg:
@@ -335,10 +335,14 @@ ex_prim:
     mov byte [rbx + EV_NR], 1
     call lex_next
     jmp .out
+.sym:
+    mov rdi, [tk_p]
+    mov rsi, [tk_n]
+    jmp .sym2
 .sym1:
     inc rdi
     dec rsi
-.sym:
+.sym2:
     call sym_fullname
     call sym_get
     mov r12, rax
@@ -613,9 +617,11 @@ ev_binop:
     mov [rbx + EV_VAL], rax
     cmp byte [rbx + EV_NR], 0
     je .out
-    imul eax, [rbx + EV_M1], ecx
+    mov eax, [rbx + EV_M1]
+    imul eax, ecx
     mov [rbx + EV_M1], eax
-    imul eax, [rbx + EV_M2], ecx
+    mov eax, [rbx + EV_M2]
+    imul eax, ecx
     mov [rbx + EV_M2], eax
     mov byte [rbx + EV_H1], 1
     mov byte [rbx + EV_H2], 1
@@ -672,7 +678,7 @@ section .rodata
 e_notsimple:    db "espressione non semplice (rilocazione impossibile)", 0
 e_expr:         db "espressione attesa", 0
 e_paren:        db "manca )", 0
-e_seg:          db "seg e wrt non sono gestiti", 0
+e_segwrt:        db "seg e wrt non sono gestiti", 0
 e_undef:        db "simbolo non definito", 0
 e_div0:         db "divisione per zero", 0
 e_toomanyregs:  db "troppi registri nell'indirizzo", 0
