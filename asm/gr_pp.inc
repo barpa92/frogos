@@ -1320,11 +1320,12 @@ pd_xdefine:
     jc pd_bad
     ; parametri?
     mov qword [sm_npar], -1
-    cmp r12, r13
+    lea rax, [r14 + r15]        ; '(' attaccata al nome: parametri
+    cmp rax, r13
     jae .body
-    cmp byte [r12], '('
+    cmp byte [rax], '('
     jne .body
-    inc r12
+    lea r12, [rax + 1]
     mov qword [sm_npar], 0
 .pl: call directive.skipsp
     cmp r12, r13

@@ -10,6 +10,8 @@ OP_REG      equ 4               ; registro (word: classe << 8 | numero | flag)
 OP_SEGOV    equ 6               ; prefisso di segmento dentro [..]
 OP_EV       equ 8               ; valore (immediato o spiazzamento + registri)
 OP_SEGV     equ 48              ; far: il segmento
+OP_HREG     equ 56              ; suggerimento di NASM per la base (word)
+OP_HTYPE    equ 58
 OP_SIZEOF   equ 64
 
 OT_NONE     equ 0
@@ -83,6 +85,7 @@ parse_operand:
     push r12
     mov rbx, rdi
     mov qword [ex_err], 0
+    mov qword [hint_type], 0
 .pre:                           ; parole davanti: dimensione, strict, short, near, far
     cmp qword [tok], T_ID
     jne .body
@@ -220,6 +223,10 @@ parse_operand:
     call expr
     cmp qword [ex_err], 0
     jne .experr
+    mov rax, [hint_reg]
+    mov [rbx + OP_HREG], ax
+    mov rax, [hint_type]
+    mov [rbx + OP_HTYPE], al
     cmp qword [tok], ']'
     jne .nobr
     call lex_next

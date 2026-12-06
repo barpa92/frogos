@@ -288,30 +288,45 @@ e_mem:
     jz .regsok
     cmp ecx, 1
     je .one
-    ; due registri
-    mov eax, [rbx + OP_EV + EV_M1]
-    cmp eax, 1
-    jne .two_b
-    cmp byte [rbx + OP_EV + EV_H1], 0
-    jne .two_b
+    ; due registri: in ordine alfabetico del nome (come NASM), il primo con
+    ; moltiplicatore 1 e' la base; poi i suggerimenti possono scambiarli
     movzx r12d, word [rbx + OP_EV + EV_R1]
-    movzx r13d, word [rbx + OP_EV + EV_R2]
-    mov r14d, [rbx + OP_EV + EV_M2]
-    jmp .two_c
-.two_b:
-    mov eax, [rbx + OP_EV + EV_M2]
-    cmp eax, 1
-    jne .two_d
-    movzx r12d, word [rbx + OP_EV + EV_R2]
-    movzx r13d, word [rbx + OP_EV + EV_R1]
     mov r14d, [rbx + OP_EV + EV_M1]
-    jmp .two_c
-.two_d:
-    cmp dword [rbx + OP_EV + EV_M1], 1
-    jne .badea
-    movzx r12d, word [rbx + OP_EV + EV_R1]
     movzx r13d, word [rbx + OP_EV + EV_R2]
-    mov r14d, [rbx + OP_EV + EV_M2]
+    mov r8d, [rbx + OP_EV + EV_M2]
+    mov eax, r12d
+    call reg_rank
+    mov r9d, eax
+    mov eax, r13d
+    call reg_rank
+    cmp r9d, eax
+    jbe .ord
+    xchg r12d, r13d
+    xchg r14d, r8d
+.ord:                           ; (r12, r14) prima, (r13, r8) dopo
+    cmp r14d, 1
+    jne .first_idx
+    mov r14d, r8d               ; base = r12, indice = r13 * r8
+    jmp .hints
+.first_idx:
+    cmp r8d, 1
+    jne .badea
+    xchg r12d, r13d             ; base = il secondo, indice = il primo * r14
+.hints:
+    cmp r14d, 1
+    jne .two_c
+    movzx eax, word [rbx + OP_HREG]
+    movzx ecx, byte [rbx + OP_HTYPE]
+    cmp ecx, 2
+    jne .h1
+    cmp eax, r12d
+    je .hswap
+.h1: cmp ecx, 1
+    jne .two_c
+    cmp eax, r13d
+    jne .two_c
+.hswap:
+    xchg r12d, r13d
 .two_c:
     ; indice rsp con scala 1: si scambia
     mov eax, r13d
@@ -539,6 +554,18 @@ e_mem:
     pop rbx
     ret
 
+; reg_rank(eax = registro) -> eax: posizione del nome in ordine alfabetico
+reg_rank:
+    mov ecx, eax
+    shr ecx, 8
+    and eax, 15
+    cmp ecx, RC_R64
+    je .q
+    movzx eax, byte [rank32 + rax]
+    ret
+.q: movzx eax, byte [rank64 + rax]
+    ret
+
 ; e_out_bytes(rdi = dati, rsi = n): nella sezione corrente
 e_out_bytes:
     mov rax, [cur_sect]
@@ -644,17 +671,7 @@ e_emit:
     jz .p0
     mov [rbx + r12], al
     inc r12
-.p0:
-    cmp byte [pf_lock], 0
-    je .p1
-    mov byte [rbx + r12], 0xf0
-    inc r12
-.p1:
-    mov al, [pf_rep]
-    test al, al
-    jz .p2
-    mov [rbx + r12], al
-    inc r12
+.p0:                            ; ordine di NASM: seg 67 lock 66 rep
 .p2:
     mov al, [e_seg]
     test al, al
@@ -675,6 +692,11 @@ e_emit:
     mov byte [rbx + r12], 0x67
     inc r12
 .p4:
+    cmp byte [pf_lock], 0
+    je .p4l
+    mov byte [rbx + r12], 0xf0
+    inc r12
+.p4l:
     ; o16/o32/o64 scritti a mano
     movzx eax, byte [pf_osz]
     test eax, eax
@@ -698,6 +720,12 @@ e_emit:
     mov byte [rbx + r12], 0x66
     inc r12
 .p5:
+    mov al, [pf_rep]
+    test al, al
+    jz .p5r
+    mov [rbx + r12], al
+    inc r12
+.p5r:
     mov al, [e_mand]
     test al, al
     jz .p6
@@ -1061,6 +1089,8 @@ handlers:
     dq h_rrm0f, h_setcc, h_bswap, h_shxd, h_in, h_out, h_ret, h_int, h_sse, h_ssemov
     dq h_sseshift, h_cvti2f, h_cvtf2i, h_movq, h_movd, h_fpu, h_m0f, h_xadd, h_enter, h_gprxmm
     dq h_pinsrw, e_bad, e_bad, h_movnti, h_strsse
+rank64:     db 8, 11, 13, 10, 15, 9, 14, 12, 6, 7, 0, 1, 2, 3, 4, 5
+rank32:     db 0, 3, 5, 2, 7, 1, 6, 4, 14, 15, 8, 9, 10, 11, 12, 13
 regsize:    db 0, 1, 2, 4, 8, 2, 8, 8, 16, 32, 10, 8
 section .text
 
@@ -1848,6 +1878,11 @@ h_movx:
     lea rdi, [OPB]
     call is_rm
     jne e_bad
+    cmp byte [rbx + KW_P2], 0xbe
+    jne .gen
+    call movsx_acc              ; movsx eax, ax -> cwde (come NASM)
+    jnc e_emit
+.gen:
     lea rdi, [OPA]
     call op_size
     call e_opsize
@@ -1866,10 +1901,38 @@ h_movx:
     call e_rm
     jmp e_emit
 
+; movsx_acc: se la forma e' acc, acc della meta' -> prepara 98 (cbw/cwde/cdqe), CF = no
+movsx_acc:
+    cmp byte [OPA + OP_TYPE], OT_REG
+    jne .no
+    cmp byte [OPB + OP_TYPE], OT_REG
+    jne .no
+    cmp byte [OPA + OP_REG], 0
+    jne .no
+    cmp byte [OPB + OP_REG], 0
+    jne .no
+    lea rdi, [OPB]
+    call op_size
+    mov ecx, eax
+    lea rdi, [OPA]
+    call op_size
+    add ecx, ecx
+    cmp eax, ecx
+    jne .no
+    call e_opsize
+    mov eax, 0x98
+    call e_op1
+    clc
+    ret
+.no: stc
+    ret
+
 ; --- movsxd
 h_movsxd:
     cmp qword [nops], 2
     jne e_bad
+    call movsx_acc              ; movsxd rax, eax -> cdqe
+    jnc e_emit
     lea rdi, [OPA]
     call op_size
     call e_opsize

@@ -16,6 +16,7 @@ EV_M1       equ 24              ; moltiplicatori (dword)
 EV_M2       equ 28
 EV_H1       equ 32              ; 1 = registro moltiplicato esplicitamente (non base)
 EV_H2       equ 33
+EV_HS       equ 34              ; 1 = ha un termine semplice (numero o simbolo), come in NASM
 EV_SIZE     equ 40
 
 ; registri: classe nel byte alto
@@ -38,6 +39,8 @@ alignb 8
 ex_err:     resq 1              ; messaggio d'errore della valutazione (0 = nessuno)
 ex_noreg:   resq 1
 here_off:   resq 1              ; $ (posizione all'inizio della riga)
+hint_reg:   resq 1              ; NASM: il primo registro scritto diventa la base...
+hint_type:  resq 1              ; 0 nessuno, 1 base, 2 non base, 3 "sommato" (si perde)
 
 section .text
 
@@ -274,6 +277,7 @@ ex_prim:
     mov [ex_err], rax
     jmp .out
 .num:
+    mov byte [rbx + EV_HS], 1
     mov rax, [tk_v]
     mov [rbx + EV_VAL], rax
     call lex_next
@@ -291,6 +295,7 @@ ex_prim:
     mov [ex_err], rax
     jmp .out
 .here:
+    mov byte [rbx + EV_HS], 1
     mov rax, [here_off]
     mov [rbx + EV_VAL], rax
 .hsec:
@@ -303,6 +308,7 @@ ex_prim:
     call lex_next
     jmp .out
 .base:
+    mov byte [rbx + EV_HS], 1
     mov qword [rbx + EV_VAL], 0
     mov rax, [cur_sect]
     test rax, rax
@@ -331,6 +337,11 @@ ex_prim:
 .reg:
     movzx eax, word [rax + KW_P2]
     mov [rbx + EV_R1], ax
+    cmp qword [hint_type], 0
+    jne .reg2
+    mov qword [hint_type], 1
+    mov [hint_reg], rax
+.reg2:
     mov dword [rbx + EV_M1], 1
     mov byte [rbx + EV_NR], 1
     call lex_next
@@ -343,6 +354,7 @@ ex_prim:
     inc rdi
     dec rsi
 .sym2:
+    mov byte [rbx + EV_HS], 1
     call sym_fullname
     call sym_get
     mov r12, rax
@@ -551,6 +563,7 @@ ev_binop:
 .add:
     mov rax, [r12 + EV_VAL]
     add [rbx + EV_VAL], rax
+    call .summed
     movzx eax, byte [r12 + EV_SEGK]
     test eax, eax
     jz .addr
@@ -568,6 +581,7 @@ ev_binop:
 .sub:
     mov rax, [r12 + EV_VAL]
     sub [rbx + EV_VAL], rax
+    call .summed
     cmp byte [r12 + EV_NR], 0
     jne .bad
     movzx eax, byte [r12 + EV_SEGK]
@@ -617,6 +631,18 @@ ev_binop:
     mov [rbx + EV_VAL], rax
     cmp byte [rbx + EV_NR], 0
     je .out
+    cmp qword [hint_type], 1    ; il registro suggerito moltiplicato: non e' base
+    jne .mul3
+    mov rax, [hint_reg]
+    cmp [rbx + EV_R1], ax
+    je .mul4
+    cmp byte [rbx + EV_NR], 2
+    jne .mul3
+    cmp [rbx + EV_R2], ax
+    jne .mul3
+.mul4:
+    mov qword [hint_type], 2
+.mul3:
     mov eax, [rbx + EV_M1]
     imul eax, ecx
     mov [rbx + EV_M1], eax
@@ -635,6 +661,20 @@ ev_binop:
     pop r12
     pop rbx
     ret
+.summed:                        ; due termini semplici sommati (non zero): NASM perde il suggerimento
+    mov al, [r12 + EV_HS]
+    test al, al
+    jz .sm2
+    cmp byte [rbx + EV_HS], 0
+    je .sm1
+    cmp qword [rbx + EV_VAL], 0
+    je .sm0
+    mov qword [hint_type], 3
+    ret
+.sm0: mov byte [rbx + EV_HS], 0
+    ret
+.sm1: mov [rbx + EV_HS], al
+.sm2: ret
 
 ; ev_addregs(rdi = a, rsi = b): somma i registri di b in a
 ev_addregs:
@@ -656,6 +696,9 @@ ev_addregs:
     jmp .f
 .same:
     add [rdi + EV_M1 + r11 * 4], r9d
+    jz .same0
+    mov qword [hint_type], 3
+.same0:
     or [rdi + EV_H1 + r11], r10b
     jmp .n
 .new:
