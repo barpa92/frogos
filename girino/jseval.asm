@@ -4779,6 +4779,77 @@ ev_class:
     jmp ev_ret
 
 ; init_if_base: rdi = costruttore (puntatore), rsi = this: una classe base inizializza i campi subito
+; __newNT(F, argomenti, nt): new F(...argomenti) con new.target = nt (Reflect.construct)
+global nat_newnt
+nat_newnt:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, [rsi]              ; F
+    mov r12, [rsi + 8]          ; array degli argomenti
+    mov r13, [rsi + 16]         ; nt
+    mov rax, PTR_MASK
+    mov rdi, rbx
+    and rdi, rax
+    mov rax, r13
+    shr rax, 48
+    cmp eax, 0xFFFB
+    je .ntok
+    mov r13, rbx
+.ntok:
+    mov rdi, r13
+    mov rax, PTR_MASK
+    and rdi, rax
+    call fn_prototype           ; il prototipo viene da nt
+    mov rdi, rax
+    call obj_new
+    mov r15, OBJ_TAG
+    or r15, rax
+    mov rdi, rbx
+    mov rax, PTR_MASK
+    and rdi, rax
+    mov rsi, r15
+    call init_if_base
+    xor r14d, r14d              ; argomenti: puntatore e numero
+    xor ecx, ecx
+    mov rax, r12
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .call
+    mov rax, PTR_MASK
+    and r12, rax
+    cmp dword [r12 + O_CLASS], C_ARRAY
+    jne .call
+    mov r14, [r12 + O_X]
+    mov ecx, [r12 + O_LENGTH]
+.call:
+    mov rax, PTR_MASK
+    and rax, rbx
+    cmp dword [rax + O_CLASS], C_FUNCTION
+    jne .nont
+    mov [pending_nt], r13       ; new.target per la funzione JS chiamata
+.nont:
+    mov dword [new_flag], 1
+    mov rdi, rbx
+    mov rsi, r15
+    mov rdx, r14
+    call call_function
+    mov dword [new_flag], 0
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    je .out
+    mov rax, r15
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 init_if_base:
     cmp dword [rdi + O_CLASS], C_FUNCTION
     jne .r

@@ -71,3 +71,15 @@ console.log(Object.entries([7, , 8]));
 function f() { return arguments.length + ':' + arguments[1]; } console.log(f.apply(null, [1, , 3]), f(...[1, , 3]));
 console.log([, , 5].map(function (x) { return x; }), [1, , 2].flat(), [ , 2].find(function (x) { return x === undefined; }));
 })();
+// ---- Reflect.construct con new.target ----
+(function () {
+function A() { this.nt = new.target && new.target.name; this.p = Object.getPrototypeOf(this) === B.prototype; }
+function B() {}
+var r = Reflect.construct(A, [], B); console.log(r.nt, r.p, r instanceof B);
+class C { constructor(x) { this.x = x; this.t = new.target.name; } }
+class D extends C {}
+var s = Reflect.construct(C, [5], D); console.log(s.x, s.t, s instanceof D);
+var e = Reflect.construct(Error, ['m'], B); console.log(e instanceof B, e.message);
+var dd = Reflect.construct(Date, [0], B); console.log(dd instanceof B);
+function E() { return { own: 1 }; } console.log(Reflect.construct(E, [], B).own);
+})();

@@ -1,0 +1,15 @@
+<!-- custom element in stile ES5 (Reflect.construct con new.target, come l adattatore di YouTube); array con buchi -->
+<x-a id=p>ciao</x-a>
+<script>
+function XA() { var self = Reflect.construct(HTMLElement, [], this.constructor); self.made = 1; return self; }
+XA.prototype = Object.create(HTMLElement.prototype); XA.prototype.constructor = XA;
+XA.prototype.connectedCallback = function () { this.conn = (this.conn || 0) + 1; };
+Object.setPrototypeOf(XA, HTMLElement);
+customElements.define('x-a', XA);
+var p = document.getElementById('p');
+console.log('dom:', p instanceof XA, p.made, p.conn);
+var n = new XA(); document.body.appendChild(n);
+console.log('dom:', n.tagName, n instanceof XA, n.made, n.conn);
+var m = document.createElement('x-a'); console.log('dom:', m instanceof XA, m.made);
+</script>
+<script>var h = new Array(3).concat(["a"]).map(function (x) { return x + "!"; }); console.log("dom:", h.length, 0 in h, h[3], Element.prototype.hasOwnProperty("matches"), document.querySelector("x-a").matches("x-a"));</script>

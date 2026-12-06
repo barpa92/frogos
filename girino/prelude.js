@@ -2291,8 +2291,11 @@ Function.prototype = __F0.prototype;
     preventExtensions: function (o) { return true; },
     apply: function (f, t, a) { return Function.prototype.apply.call(f, t, a); },
     construct: function (F, a, nt) {
-      var r = new F(...a);
-      if (nt !== undefined && nt !== F) { var np = nt.prototype; if (isObj(np)) SP(r, np); }
+      if (typeof F !== 'function') throw new TypeError('Reflect.construct: target is not a constructor');
+      if (nt === undefined || nt === F) return new F(...a);
+      if (typeof nt !== 'function') throw new TypeError('Reflect.construct: newTarget is not a constructor');
+      var r = __newNT(F, Array.from(a), nt);
+      if (isObj(r) && Object.getPrototypeOf(r) === F.prototype) { var np = nt.prototype; if (isObj(np)) SP(r, np); }   // nativi
       return r;
     }
   };

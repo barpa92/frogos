@@ -19,6 +19,7 @@ extern str_empty, str_undefined, num_to_str, call_function, collect_keys, parse_
 extern keys_all, global_scope, scope_find
 extern ta_elsize, ta_rawload, ta_rawstore
 extern pow_d, fmod_d, fn_prototype, js_run_script, throw_type, make_error, js_throw
+extern nat_newnt
 extern has_property, live_scope, get_index, script_url_c, script_id, script_register
 extern num_is_int, str_to_num, js_typeof, get_member, arr_bad_len, arr_too_big
 
@@ -2561,6 +2562,7 @@ js_lib_init:
     DEF [global_obj], "__symkeys", nat_symkeys
     DEF [global_obj], "__hasOwn", nat_hasown
     DEF [global_obj], "__holes", nat_holes
+    DEF [global_obj], "__newNT", nat_newnt
     DEF [global_obj], "__join", nat_join
     DEF [global_obj], "__id", nat_id
     DEF [global_obj], "__jsonParse", nat_jsonparse
