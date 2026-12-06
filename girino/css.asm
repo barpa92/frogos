@@ -122,7 +122,7 @@ props:
     db "gap", 0, "grid-gap", 0, "row-gap", 0, "column-gap", 0, "grid-row-gap", 0, "grid-column-gap", 0
     db "order", 0, "box-sizing", 0, "overflow", 0, "overflow-x", 0, "overflow-y", 0
     db "border-radius", 0, "grid-template-columns", 0, "grid-column", 0, "grid-column-start", 0
-    db "grid-column-end", 0, "inset-inline", 0, "inset-block", 0, "vertical-align", 0, 0
+    db "grid-column-end", 0, "inset-inline", 0, "inset-block", 0, "vertical-align", 0, "z-index", 0, 0
 align 8
 handlers:
     dq p_color, p_bgcolor, p_bg, p_fontsize, p_weight
@@ -143,7 +143,7 @@ handlers:
     dq p_gap, p_gap, p_rgap, p_cgap, p_rgap, p_cgap
     dq p_order, p_boxs, p_over, p_overx, p_overy
     dq p_radius, p_gridcols, p_gcol, p_gcs
-    dq p_gce, p_inset_i, p_inset_b, p_valign
+    dq p_gce, p_inset_i, p_inset_b, p_valign, p_zindex
 colors:
 %macro COL 2
     db %1, 0
@@ -4642,6 +4642,48 @@ p_order:
 .ret:
     ret
 
+; z-index: intero, oppure auto (anche unset/initial/inherit: si torna ad auto)
+p_zindex:
+    push rdi
+    call token                  ; rsi..rcx = il valore
+    pop rdi
+    xor eax, eax
+    xor r8d, r8d                ; 1 = negativo
+    xor r9d, r9d                ; cifre
+    cmp rsi, rcx
+    jae .auto
+    cmp byte [rsi], '-'
+    jne .d
+    inc r8d
+    inc rsi
+.d:
+    cmp rsi, rcx
+    jae .e
+    movzx edx, byte [rsi]
+    sub edx, '0'
+    cmp edx, 9
+    ja .auto                    ; non un intero: auto
+    inc r9d
+    cmp eax, 100000000          ; oltre 10^9 si satura (2147483647 e simili)
+    jae .sat
+    imul eax, eax, 10
+    add eax, edx
+.sat:
+    inc rsi
+    jmp .d
+.e:
+    test r9d, r9d
+    jz .auto
+    test r8d, r8d
+    jz .st
+    neg eax
+.st:
+    mov [rdi + S_ZINDEX], eax
+    ret
+.auto:
+    mov dword [rdi + S_ZINDEX], AUTO
+    ret
+
 ; flex: none | auto | crescita [restringimento] [base] | base
 p_flex:
     push rbx
@@ -5437,6 +5479,7 @@ style_node:
     mov dword [r13 + S_MINH], 0
     mov dword [r13 + S_MAXH], AUTO
     mov dword [r13 + S_SHRINK], 100
+    mov dword [r13 + S_ZINDEX], AUTO
     mov dword [r13 + S_BASIS], AUTO
     mov qword [r13 + S_BGIMG], 0    ; lo sfondo non si eredita (e salloc non azzera)
     mov qword [r13 + S_BGILEN], 0

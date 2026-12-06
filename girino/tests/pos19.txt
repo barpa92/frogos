@@ -1,0 +1,12 @@
+pagina altezza=240 sfondo=#ffffff
+TESTO 0 16 108 16 #000000 256 "sotto il dialogo"
+RETT 10 210 100 30 #ffff00
+TESTO 10 210 40 16 #000000 256 "basso"
+RETT 0 200 100 30 #00ff00
+TESTO 0 200 29 16 #000000 256 "alto"
+RETT 0 0 800 600 #ffffff
+RETT 20 20 760 116 #eeeeee
+TESTO 30 30 124 16 #000000 256 "Dialogo dei cookie"
+RETT 30 46 740 80 #0000ff
+RETT 30 46 50 50 #ff0000
+TESTO 30 46 64 16 #ffffff 256 "contesto"

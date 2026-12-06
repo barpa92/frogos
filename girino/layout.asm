@@ -52,6 +52,14 @@ abs_node:   resq ABS_MAX        ; elementi absolute/fixed in attesa (fuori dal f
 abs_sx:     resd ABS_MAX        ; la loro posizione "statica" (dove sarebbero stati)
 abs_sy:     resd ABS_MAX
 abs_n:      resd 1
+po_n:       resd 1              ; paint_order: livelli (elementi posizionati + la radice)
+po_next:    resd 1              ; prossimo rango libero
+po_par:     resq 1              ; dword[n]: contesto di impilamento a cui appartiene il livello
+po_z:       resq 1              ; dword[n]: z-index (auto = 0)
+po_ctx:     resq 1              ; byte[n]: 1 = il livello e' un contesto di impilamento
+po_node:    resq 1              ; qword[n]: l'elemento del livello
+po_rbg:     resq 1              ; dword[n]: rango dello sfondo/cornice dell'elemento
+po_rk:      resq 1              ; dword[n]: rango del contenuto
 abs_maxy:   resd 1
 blk_bg:     resq 1              ; sfondo e cornice dell'ultimo blocco chiuso
 blk_border: resq 1
@@ -287,6 +295,10 @@ item_new:
     call salloc
     pop rdi
     mov [rax + I_TYPE], edi
+    mov qword [rax + I_NODE], 0
+    mov dword [rax + I_FIX], 0
+    mov dword [rax + I_CY0], OVF_MIN
+    mov dword [rax + I_CY1], OVF_MAX
     mov dword [rax + I_BG], NOCOLOR
     mov qword [rax + I_TLEN], 0     ; immagini: passo = larghezza (salloc non azzera)
     mov rcx, [items_tail]
@@ -2380,6 +2392,8 @@ layout_block:
     jns .hd2
     xor eax, eax
 .hd2:
+    cmp eax, AUTO               ; (altezza automatica: max-height non la rende definita)
+    je .hd3
     mov ecx, [r12 + S_MAXH]     ; max-height in px: l'altezza definita non la supera
     cmp ecx, AUTO
     je .hd3
@@ -2447,6 +2461,27 @@ layout_block:
     jns .h4
     xor eax, eax
 .h4:
+    mov ecx, [r12 + S_MAXH]     ; max-height in px: il riquadro non la supera (il contenuto deborda)
+    cmp ecx, AUTO
+    je .h4b
+    test ecx, PCT
+    jnz .h4b
+    test ecx, ecx
+    js .h4b
+    cmp byte [r12 + S_BOXS], 0
+    jne .h4a
+    add ecx, [r12 + S_PT]
+    add ecx, [r12 + S_PB]
+    add ecx, [r12 + S_BW]
+    add ecx, [r12 + S_BW]
+.h4a:
+    cmp eax, ecx
+    jle .h4b
+    mov eax, ecx
+    mov ecx, B_TOP
+    add ecx, eax
+    mov [ly], ecx
+.h4b:
     test r15, r15
     jz .h5
     mov [r15 + I_H], eax
@@ -2853,6 +2888,27 @@ measure_block:
     mov eax, r8d
     mov edx, r8d
 .sum:
+    mov r8d, [r12 + S_MAXW]     ; max-width in px: il contributo non la supera
+    cmp r8d, AUTO
+    je .sum2
+    test r8d, r8d
+    jle .sum2
+    test r8d, PCT
+    jnz .sum2
+    cmp byte [r12 + S_BOXS], 0
+    je .mx
+    sub r8d, [r12 + S_BW]
+    sub r8d, [r12 + S_BW]
+    sub r8d, [r12 + S_PL]
+    sub r8d, [r12 + S_PR]
+    jns .mx
+    xor r8d, r8d
+.mx:
+    cmp edx, r8d
+    cmovg edx, r8d
+    cmp eax, r8d
+    cmovg eax, r8d
+.sum2:
     add eax, ecx
     add edx, ecx
     pop rcx
@@ -3955,6 +4011,506 @@ lay_restore:
     mov [nowrap], al
     ret
 
+; ============================================================================
+;  Ordine di pittura (contesti di impilamento, z-index)
+; ============================================================================
+; Ogni elemento posizionato (relative, absolute, fixed, sticky) e' un livello; con z-index
+; diverso da auto (e sempre se fixed/sticky) e' anche un contesto di impilamento. Dentro un
+; contesto si dipinge: sfondo e cornice dell'elemento, i livelli figli con z < 0, il contenuto
+; nel flusso, poi i livelli con z >= 0 per z crescente e a parita' nell'ordine del documento.
+; Un livello senza z-index dipinge solo il suo contenuto: i suoi discendenti posizionati
+; appartengono al contesto di sopra (e vengono dopo di lui, nell'ordine del documento).
+; La lista di disegno, fatta nell'ordine dell'impaginazione, si riordina alla fine
+; (stabile: dentro lo stesso livello l'ordine resta quello di prima).
+
+; po_walk: rdi = radice, esi = 0 conta i livelli, 1 li riempie (S_LAYER/S_LCTX negli stili)
+po_walk:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov r13d, esi
+    mov dword [po_n], 1         ; il livello 0 e' la radice
+    mov rbx, [r12 + N_FIRST]
+    test rbx, rbx
+    jz .done
+.v:
+    cmp dword [rbx + N_TYPE], NT_ELEMENT
+    jne .next
+    mov r8, [rbx + N_STYLE]
+    test r8, r8
+    jz .next
+    xor r9d, r9d                ; livello e contesto del genitore
+    xor r10d, r10d
+    xor r11d, r11d              ; dentro un fixed?
+    cmp dword [r8 + S_POS], POS_FIXED
+    sete r11b
+    mov rax, [rbx + N_PARENT]
+    test rax, rax
+    jz .p0
+    cmp rax, r12
+    je .p0
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    jne .p0
+    mov rax, [rax + N_STYLE]
+    test rax, rax
+    jz .p0
+    mov r9d, [rax + S_LAYER]
+    mov r10d, [rax + S_LCTX]
+    or r11d, [rax + S_LFIX]
+.p0:
+    mov [r8 + S_LFIX], r11d
+    cmp dword [r8 + S_POS], POS_STATIC
+    jne .pos
+    mov [r8 + S_LAYER], r9d
+    mov [r8 + S_LCTX], r10d
+    jmp .kids
+.pos:
+    mov eax, [po_n]
+    inc dword [po_n]
+    test r13d, r13d
+    jz .cnt
+    mov rcx, [po_par]
+    mov [rcx + rax * 4], r10d
+    mov edx, [r8 + S_ZINDEX]
+    mov r11d, 1                 ; contesto?
+    cmp edx, AUTO
+    jne .zs
+    xor edx, edx
+    cmp dword [r8 + S_POS], POS_FIXED   ; fixed e sticky: sempre
+    jae .zs
+    xor r11d, r11d
+.zs:
+    mov rcx, [po_z]
+    mov [rcx + rax * 4], edx
+    mov rcx, [po_ctx]
+    mov [rcx + rax], r11b
+    mov rcx, [po_node]
+    mov [rcx + rax * 8], rbx
+    mov [r8 + S_LAYER], eax
+    test r11d, r11d
+    jz .nc
+    mov r10d, eax
+.nc:
+    mov [r8 + S_LCTX], r10d
+    jmp .kids
+.cnt:
+    xor eax, eax
+    mov [r8 + S_LAYER], eax
+    mov [r8 + S_LCTX], eax
+.kids:
+    cmp byte [r8 + S_DISPLAY], D_NONE   ; i figli di un elemento nascosto non hanno stile
+    je .next
+    mov rax, [rbx + N_FIRST]
+    test rax, rax
+    jz .next
+    mov rbx, rax
+    jmp .v
+.next:
+    mov rax, [rbx + N_NEXT]
+    test rax, rax
+    jnz .sib
+    mov rbx, [rbx + N_PARENT]
+    test rbx, rbx
+    jz .done
+    cmp rbx, r12
+    je .done
+    jmp .next
+.sib:
+    mov rbx, rax
+    jmp .v
+.done:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; po_rank: edi = contesto: assegna i ranghi al contesto e (ricorsivamente) ai suoi livelli
+po_rank:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov ebx, edi
+    xor r12d, r12d              ; quanti figli
+    mov r8, [po_par]
+    lea ecx, [rbx + 1]          ; i figli vengono dopo nell'ordine del documento
+.c1:
+    cmp ecx, [po_n]
+    jae .c1e
+    cmp [r8 + rcx * 4], ebx
+    jne .c1n
+    inc r12d
+.c1n:
+    inc ecx
+    jmp .c1
+.c1e:
+    lea edi, [r12 * 4 + 4]
+    call salloc
+    mov r13, rax
+    mov r8, [po_par]
+    xor r14d, r14d
+    lea ecx, [rbx + 1]
+.c2:
+    cmp ecx, [po_n]
+    jae .c2e
+    cmp [r8 + rcx * 4], ebx
+    jne .c2n
+    mov [r13 + r14 * 4], ecx
+    inc r14d
+.c2n:
+    inc ecx
+    jmp .c2
+.c2e:
+    mov r9, [po_z]              ; ordinamento per inserzione (stabile) secondo z
+    mov esi, 1
+.is:
+    cmp esi, r12d
+    jae .ise
+    mov eax, [r13 + rsi * 4]
+    mov r10d, [r9 + rax * 4]
+    mov edx, esi
+.isl:
+    test edx, edx
+    jz .isp
+    mov ecx, [r13 + rdx * 4 - 4]
+    cmp [r9 + rcx * 4], r10d
+    jle .isp
+    mov [r13 + rdx * 4], ecx
+    dec edx
+    jmp .isl
+.isp:
+    mov [r13 + rdx * 4], eax
+    inc esi
+    jmp .is
+.ise:
+    mov eax, [po_next]          ; sfondo del contesto
+    inc dword [po_next]
+    mov rcx, [po_rbg]
+    mov [rcx + rbx * 4], eax
+    xor r14d, r14d
+    xor r15d, r15d              ; 1 = contenuto gia' messo
+.em:
+    cmp r14d, r12d
+    jae .eme
+    mov edi, [r13 + r14 * 4]
+    test r15d, r15d
+    jnz .emc
+    mov rcx, [po_z]
+    cmp dword [rcx + rdi * 4], 0
+    jl .emc
+    call .self
+    mov edi, [r13 + r14 * 4]
+.emc:
+    mov rcx, [po_ctx]
+    cmp byte [rcx + rdi], 0
+    je .flat
+    call po_rank
+    jmp .emn
+.flat:
+    mov eax, [po_next]
+    inc dword [po_next]
+    mov rcx, [po_rbg]
+    mov [rcx + rdi * 4], eax
+    mov rcx, [po_rk]
+    mov [rcx + rdi * 4], eax
+.emn:
+    inc r14d
+    jmp .em
+.eme:
+    test r15d, r15d
+    jnz .ret
+    call .self
+.ret:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.self:
+    mov eax, [po_next]
+    inc dword [po_next]
+    mov rcx, [po_rk]
+    mov [rcx + rbx * 4], eax
+    mov r15d, 1
+    ret
+
+; paint_order: rdi = radice: riordina la lista di disegno
+paint_order:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    xor esi, esi
+    call po_walk                ; quanti livelli?
+    mov r12d, [po_n]
+    cmp r12d, 1
+    jbe .ret                    ; nessun elemento posizionato: l'ordine e' gia' quello
+    lea edi, [r12 * 4]
+    call salloc
+    mov [po_par], rax
+    lea edi, [r12 * 4]
+    call salloc
+    mov [po_z], rax
+    lea edi, [r12 + 8]
+    call salloc
+    mov [po_ctx], rax
+    lea edi, [r12 * 8]
+    call salloc
+    mov [po_node], rax
+    lea edi, [r12 * 4]
+    call salloc
+    mov [po_rbg], rax
+    lea edi, [r12 * 4]
+    call salloc
+    mov [po_rk], rax
+    mov rax, [po_par]           ; la radice
+    mov dword [rax], -1
+    mov rax, [po_z]
+    mov dword [rax], 0
+    mov rax, [po_ctx]
+    mov byte [rax], 1
+    mov rax, [po_node]
+    mov qword [rax], 0
+    mov rdi, rbx
+    mov esi, 1
+    call po_walk
+    mov dword [po_next], 0
+    xor edi, edi
+    call po_rank
+    mov r13d, [po_next]         ; ranghi: una lista (testa, coda) per rango
+    lea edi, [r13 * 8]
+    call salloc
+    mov r14, rax
+    lea edi, [r13 * 8]
+    call salloc
+    mov r15, rax
+    mov rdi, r14
+    mov ecx, r13d
+    xor eax, eax
+    rep stosq
+    mov rbx, [items_head]
+.it:
+    test rbx, rbx
+    jz .cat
+    mov r8, [rbx + I_NODE]
+    xor eax, eax                ; livello
+    test r8, r8
+    jz .lv
+    mov r9, r8
+    cmp dword [r9 + N_TYPE], NT_ELEMENT
+    je .el
+    mov r9, [r9 + N_PARENT]
+    test r9, r9
+    jz .lv
+    cmp dword [r9 + N_TYPE], NT_ELEMENT
+    jne .lv
+.el:
+    mov r9, [r9 + N_STYLE]
+    test r9, r9
+    jz .lv
+    cmp dword [r9 + S_LFIX], 0
+    je .nofix
+    mov dword [rbx + I_FIX], 1
+    mov ecx, [rbx + I_Y]
+    mov [rbx + I_FY], ecx
+.nofix:
+    mov eax, [r9 + S_LAYER]
+    cmp eax, r12d
+    jb .lv
+    xor eax, eax
+.lv:
+    mov rcx, [po_node]
+    cmp [rcx + rax * 8], r8
+    jne .cont
+    mov rcx, [po_rbg]           ; sfondo, cornice, immagine dell'elemento stesso
+    mov eax, [rcx + rax * 4]
+    jmp .rk
+.cont:
+    mov rcx, [po_rk]
+    mov eax, [rcx + rax * 4]
+.rk:
+    mov rdx, [rbx + I_NEXT]
+    mov qword [rbx + I_NEXT], 0
+    mov rcx, [r14 + rax * 8]
+    test rcx, rcx
+    jnz .app
+    mov [r14 + rax * 8], rbx
+    jmp .tl
+.app:
+    mov rcx, [r15 + rax * 8]
+    mov [rcx + I_NEXT], rbx
+.tl:
+    mov [r15 + rax * 8], rbx
+    mov rbx, rdx
+    jmp .it
+.cat:
+    xor r8d, r8d                ; testa
+    xor r9d, r9d                ; coda
+    xor ecx, ecx
+.cl:
+    cmp ecx, r13d
+    jae .cle
+    mov rax, [r14 + rcx * 8]
+    test rax, rax
+    jz .cn
+    test r9, r9
+    jz .c0
+    mov [r9 + I_NEXT], rax
+    jmp .c1
+.c0:
+    mov r8, rax
+.c1:
+    mov r9, [r15 + rcx * 8]
+.cn:
+    inc ecx
+    jmp .cl
+.cle:
+    mov [items_head], r8
+    mov [items_tail], r9
+.ret:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; clip_items: rdi = radice: gli elementi con overflow non visibile ritagliano (in verticale) i
+; discendenti; S_CC0/S_CC1 = il ritaglio per i figli, poi ogni elemento della lista prende quello
+; del genitore del suo nodo. html e body no (il loro overflow vale per la finestra).
+clip_items:
+    push rbx
+    push r12
+    mov r12, rdi
+    mov rbx, [r12 + N_FIRST]
+    test rbx, rbx
+    jz .items
+.v:
+    cmp dword [rbx + N_TYPE], NT_ELEMENT
+    jne .next
+    mov r8, [rbx + N_STYLE]
+    test r8, r8
+    jz .next
+    mov r9d, OVF_MIN
+    mov r10d, OVF_MAX
+    mov rax, [rbx + N_PARENT]
+    test rax, rax
+    jz .p0
+    cmp rax, r12
+    je .p0
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    jne .p0
+    mov rax, [rax + N_STYLE]
+    test rax, rax
+    jz .p0
+    mov r9d, [rax + S_CC0]
+    mov r10d, [rax + S_CC1]
+.p0:
+    cmp byte [r8 + S_OVER], 0
+    je .set
+    cmp byte [r8 + S_DISPLAY], D_INLINE
+    je .set
+    mov eax, [rbx + N_TAG]
+    cmp eax, T_HTML
+    je .set
+    cmp eax, T_BODY
+    je .set
+    cmp dword [rbx + N_H], 0
+    jle .set
+    mov eax, [rbx + N_Y]
+    add eax, [r8 + S_BW]
+    cmp eax, r9d
+    cmovg r9d, eax
+    mov eax, [rbx + N_Y]
+    add eax, [rbx + N_H]
+    sub eax, [r8 + S_BW]
+    cmp eax, r10d
+    cmovl r10d, eax
+.set:
+    mov [r8 + S_CC0], r9d
+    mov [r8 + S_CC1], r10d
+    cmp byte [r8 + S_DISPLAY], D_NONE
+    je .next
+    mov rax, [rbx + N_FIRST]
+    test rax, rax
+    jz .next
+    mov rbx, rax
+    jmp .v
+.next:
+    mov rax, [rbx + N_NEXT]
+    test rax, rax
+    jnz .sib
+    mov rbx, [rbx + N_PARENT]
+    test rbx, rbx
+    jz .items
+    cmp rbx, r12
+    je .items
+    jmp .next
+.sib:
+    mov rbx, rax
+    jmp .v
+.items:
+    mov rbx, [items_head]
+.it:
+    test rbx, rbx
+    jz .r
+    mov rax, [rbx + I_NODE]
+    test rax, rax
+    jz .in
+    mov rax, [rax + N_PARENT]
+    test rax, rax
+    jz .in
+    cmp rax, r12
+    je .in
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    jne .in
+    mov rax, [rax + N_STYLE]
+    test rax, rax
+    jz .in
+    mov ecx, [rax + S_CC0]
+    mov [rbx + I_CY0], ecx
+    mov ecx, [rax + S_CC1]
+    mov [rbx + I_CY1], ecx
+.in:
+    mov rbx, [rbx + I_NEXT]
+    jmp .it
+.r:
+    pop r12
+    pop rbx
+    ret
+
+; fix_items: rdi = lista di disegno, esi = scorrimento: gli elementi dentro un fixed restano fermi
+; nella finestra (I_Y in coordinate della pagina, per il disegno e per i clic)
+global fix_items
+fix_items:
+.l:
+    test rdi, rdi
+    jz .r
+    cmp dword [rdi + I_FIX], 0
+    je .n
+    mov eax, [rdi + I_FY]
+    add eax, esi
+    mov ecx, eax
+    sub ecx, [rdi + I_Y]        ; quanto si sposta: anche il ritaglio
+    mov [rdi + I_Y], eax
+    cmp dword [rdi + I_CY0], OVF_MIN
+    je .c1
+    add [rdi + I_CY0], ecx
+.c1:
+    cmp dword [rdi + I_CY1], OVF_MAX
+    je .n
+    add [rdi + I_CY1], ecx
+.n:
+    mov rdi, [rdi + I_NEXT]
+    jmp .l
+.r:
+    ret
+
 ; page_layout: rdi = documento, esi = larghezza -> rax = lista di disegno
 ; (page_h = altezza della pagina, page_bg = colore di fondo)
 page_layout:
@@ -4003,6 +4559,10 @@ page_layout:
     jle .ph
     mov [page_h], eax
 .ph:
+    mov rdi, rbx
+    call clip_items             ; ritaglio di overflow (prima: paint_order salva I_FY)
+    mov rdi, rbx
+    call paint_order            ; ordine di pittura: livelli e z-index
     mov rax, [items_head]
     pop r12
     pop rbx

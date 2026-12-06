@@ -1,0 +1,13 @@
+pagina altezza=720 sfondo=#ffffff
+RETT 60 600 680 52 #eeeeee
+TESTO 60 620 662 16 #000000 256 "Vuoi consentire l'uso dei cookie di Facebook su questo browser? testo lungo testo lungo testo"
+TESTO 60 636 377 16 #000000 256 "lungo testo lungo testo lungo testo lungo testo lungo"
+RETT 60 652 680 36 #eeeeee
+TESTO 60 672 111 16 #000000 256 "Vuoi consentire"
+RETT 60 688 680 16 #eeeeee
+TESTO 60 688 111 16 #000000 256 "Vuoi consentire"
+RETT 0 704 800 16 #dddddd
+TESTO 0 704 111 16 #000000 256 "Vuoi consentire"
+RETT 60 274 680 52 #eeeeee
+TESTO 60 294 662 16 #000000 256 "Vuoi consentire l'uso dei cookie di Facebook su questo browser? testo lungo testo lungo testo"
+TESTO 60 310 377 16 #000000 256 "lungo testo lungo testo lungo testo lungo testo lungo"

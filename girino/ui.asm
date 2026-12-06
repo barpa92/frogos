@@ -129,6 +129,7 @@ a_href:     db "href", 0
 s_back:     db 0x11, 0
 s_reload:   db "R", 0
 
+extern fix_items
 section .text
 global gui_main, cur_url, win_w, win_h, adv_char, font_adv_init, font_load
 
@@ -1617,6 +1618,9 @@ draw_page:
     sub ecx, TOOL_H
     mov r8d, [page_bg]
     call fill_rect
+    mov rdi, [items]
+    mov esi, [scroll]
+    call fix_items              ; fixed: fermi nella finestra
     mov rbx, [items]
     mov r12d, [scroll]
 .item:
@@ -1631,6 +1635,24 @@ draw_page:
     jle .next
     cmp r13d, [win_h]
     jge .next
+    mov eax, [rbx + I_CY0]      ; ritaglio di overflow, in coordinate dello schermo
+    sub eax, r12d
+    add eax, TOOL_H
+    cmp eax, TOOL_H
+    jge .cy0
+    mov eax, TOOL_H
+.cy0:
+    mov [clip_y0], eax
+    mov eax, [rbx + I_CY1]
+    sub eax, r12d
+    add eax, TOOL_H
+    cmp eax, [win_h]
+    jle .cy1
+    mov eax, [win_h]
+.cy1:
+    mov [clip_y1], eax
+    cmp eax, [clip_y0]
+    jle .next
     mov eax, [rbx + I_TYPE]
     cmp eax, IT_RECT
     je .rect
@@ -1745,6 +1767,9 @@ draw_page:
     mov rbx, [rbx + I_NEXT]
     jmp .item
 .bar:
+    mov dword [clip_y0], TOOL_H
+    mov eax, [win_h]
+    mov [clip_y1], eax
     call draw_focus
     pop r13
     pop r12

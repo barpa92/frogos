@@ -129,6 +129,12 @@ S_GRIDL     equ 216             ; dword: sua lunghezza
 S_GCS       equ 220             ; grid-column-start (0 = auto, <0 = span n)
 S_GCE       equ 224             ; grid-column-end (0 = auto, <0 = span n)
 S_VALIGN    equ 228             ; byte: vertical-align 0 baseline, 1 top, 2 middle, 3 bottom
+S_ZINDEX    equ 232             ; z-index (con segno; AUTO = auto)
+S_LAYER     equ 236             ; impaginazione: livello di pittura dell'elemento (paint_order)
+S_LCTX      equ 240             ; impaginazione: contesto di impilamento dei discendenti
+S_LFIX      equ 244             ; impaginazione: 1 = dentro un elemento fixed (resta fermo scorrendo)
+S_CC0       equ 248             ; impaginazione: ritaglio verticale per i figli (overflow), y minima...
+S_CC1       equ 252             ; ...e massima (pagina)
 S_SIZEOF    equ 256
 JC_START    equ 0
 JC_END      equ 1
@@ -188,7 +194,13 @@ I_NODE      equ 40              ; nodo da cui viene (per i clic)
 I_FLAGS     equ 48              ; testo: bit 0 grassetto, 1 corsivo, 2 sottolineato, 8.. scala; cornice: spessore
 I_BG        equ 52              ; testo: colore dietro (NOCOLOR = niente)
 I_NEXT      equ 56
-I_SIZEOF    equ 64
+I_FY        equ 64              ; fixed: y nella finestra (I_Y = I_FY + scorrimento, vedi fix_items)
+I_FIX       equ 68              ; 1 = dentro un elemento fixed
+I_CY0       equ 72              ; ritaglio verticale (overflow non visibile): da y...
+I_CY1       equ 76              ; ...a y (coordinate della pagina)
+I_SIZEOF    equ 80
+OVF_MIN    equ -0x40000000
+OVF_MAX    equ 0x3FFFFFFF
 IT_RECT     equ 1               ; rettangolo pieno
 IT_TEXT     equ 2
 IT_IMAGE    equ 4               ; immagine: I_TEXT = pixel ARGB, I_COLOR = larghezza e I_FLAGS = altezza dell'originale

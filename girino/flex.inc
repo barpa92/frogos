@@ -1239,7 +1239,22 @@ f_column:
     ; spazio libero (solo con un'altezza definita): flex-grow, margini auto, justify-content
     mov eax, [r15 + F_CBH]
     cmp eax, AUTO
-    je .end
+    jne .defh
+    mov rsi, [r15 + F_ST]       ; altezza automatica: conta min-height in px (min-height: 100vh)
+    mov eax, [rsi + S_MINH]
+    test eax, PCT
+    jnz .end
+    test eax, eax
+    jle .end
+    cmp byte [rsi + S_BOXS], 0
+    je .mh
+    sub eax, [rsi + S_PT]
+    sub eax, [rsi + S_PB]
+    sub eax, [rsi + S_BW]
+    sub eax, [rsi + S_BW]
+.mh:
+    mov [r15 + F_CBH], eax
+.defh:
     test eax, eax
     jle .end
     mov r12d, [r15 + F_LINEH]   ; inizio del contenuto

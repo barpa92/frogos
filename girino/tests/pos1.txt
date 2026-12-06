@@ -1,19 +1,19 @@
 pagina altezza=476 sfondo=#ffffff
-RETT 50 100 400 200 #eeeeee
-TESTO 50 100 44 16 #000000 256 "flusso"
-TESTO 30 321 64 16 #0000ff 256 "spostato"
 TESTO 0 348 32 16 #000000 256 "dopo"
 TESTO 36 348 28 16 #000000 256 "fine"
 TESTO 0 380 69 16 #000000 256 "etichetta"
 TESTO 73 380 126 16 #000000 256 "resta (animazioni)"
-RETT 0 412 800 16 #ffff00
-TESTO 0 412 158 16 #000000 256 "appiccicoso: nel flusso"
 TESTO 0 444 40 16 #000000 256 "sotto"
 RETT 0 0 800 16 #000080
 TESTO 0 0 96 16 #ffffff 256 "testata fissa"
+RETT 50 100 400 200 #eeeeee
+TESTO 50 100 44 16 #000000 256 "flusso"
 TESTO 70 110 91 16 #ff0000 256 "alto sinistra"
 TESTO 348 274 92 16 #00aa00 256 "basso destra"
 TESTO 150 150 61 16 #000000 256 "annidato"
+TESTO 155 155 48 16 #996600 256 "dentro"
+TESTO 30 321 64 16 #0000ff 256 "spostato"
 TESTO -9999 348 36 16 #000000 256 "fuori"
 TESTO 0 584 56 16 #800080 256 "in fondo"
-TESTO 155 155 48 16 #996600 256 "dentro"
+RETT 0 412 800 16 #ffff00
+TESTO 0 412 158 16 #000000 256 "appiccicoso: nel flusso"
