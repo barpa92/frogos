@@ -1,3 +1,4 @@
 build/
 *.png
 __pycache__/
+!rootfs/usr/share/girino/*.png
