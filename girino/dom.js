@@ -2014,6 +2014,36 @@ if (__traceOn()) window.addEventListener('load', function () {
   // Image e Audio restano fabbriche, ma con il prototipo giusto
   if (G.Image) G.Image.prototype = G.HTMLImageElement.prototype;
   var ATTR = G.Attr || iface('Attr', EP);
+  var Window = iface('Window', EventTarget.prototype);
+  Window.prototype.addEventListener = G.addEventListener; Window.prototype.removeEventListener = G.removeEventListener;
+  Window.prototype.dispatchEvent = G.dispatchEvent;
+  try { SP(G, Window.prototype); } catch (e) {}
+  iface('CDATASection', Text.prototype); iface('ProcessingInstruction', CharacterData.prototype);
+  iface('DocumentType', EP);
+  // <canvas>: niente disegno, ma un contesto 2D che accetta le chiamate (i siti lo usano per misurare
+  // testo, leggere colori, impronte); webgl non c'e' (null)
+  function CanvasRenderingContext2D() { illegal(); }
+  G.CanvasRenderingContext2D = CanvasRenderingContext2D;
+  var C2 = CanvasRenderingContext2D.prototype, noop = function () {};
+  ['fillRect', 'clearRect', 'strokeRect', 'beginPath', 'closePath', 'moveTo', 'lineTo', 'arc', 'arcTo', 'rect', 'ellipse',
+   'quadraticCurveTo', 'bezierCurveTo', 'fill', 'stroke', 'clip', 'save', 'restore', 'translate', 'rotate', 'scale',
+   'transform', 'setTransform', 'resetTransform', 'drawImage', 'fillText', 'strokeText', 'putImageData', 'setLineDash',
+   'roundRect', 'drawFocusIfNeeded'].forEach(function (m) { C2[m] = noop; });
+  C2.measureText = function (t) { var w = String(t).length * 8; return { width: w, actualBoundingBoxLeft: 0, actualBoundingBoxRight: w,
+    actualBoundingBoxAscent: 12, actualBoundingBoxDescent: 4, fontBoundingBoxAscent: 12, fontBoundingBoxDescent: 4 }; };
+  C2.getImageData = C2.createImageData = function (w, h) { if (typeof w === 'object') { h = w.height; w = w.width; } w = Math.max(1, w | 0); h = Math.max(1, h | 0); return { width: w, height: h, data: new Uint8ClampedArray(w * h * 4) }; };
+  C2.getLineDash = function () { return []; };
+  C2.isPointInPath = C2.isPointInStroke = function () { return false; };
+  C2.createLinearGradient = C2.createRadialGradient = C2.createConicGradient = C2.createPattern = function () { return { addColorStop: noop }; };
+  C2.getTransform = function () { return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 }; };
+  EP.getContext = function (t) {
+    if (this.tagName !== 'CANVAS' || t !== '2d') return null;
+    if (!this.__ctx) { var c = Object.create(C2); c.canvas = this; c.fillStyle = c.strokeStyle = '#000000'; c.font = '10px sans-serif';
+      c.lineWidth = 1; c.globalAlpha = 1; c.textAlign = 'start'; c.textBaseline = 'alphabetic'; c.globalCompositeOperation = 'source-over'; this.__ctx = c; }
+    return this.__ctx;
+  };
+  EP.toDataURL = function () { return 'data:,'; };
+  EP.toBlob = function (cb) { setTimeout(function () { cb(null); }, 0); };
   __nodeProtos(map, HTMLElement.prototype, Text.prototype, Comment.prototype, HTMLDocument.prototype, DocumentFragment.prototype, HTMLElement.prototype);
   SP(document, HTMLDocument.prototype);
   function DOMStringMap() { illegal(); }
