@@ -5113,7 +5113,7 @@ p_display:
     jnz .igrid
     DISP k_none, D_NONE
     DISP k_inline, D_INLINE
-    DISP k_iblock, D_INLINE
+    DISP k_iblock, D_IBLOCK
     DISP k_listitem, D_LISTITEM
     DISP k_table, D_TABLE
     DISP k_trow, D_ROW
@@ -5123,13 +5123,17 @@ p_display:
     pop rbx
     ret
 .iflex:
-    or dword [rbx + S_FLAGS], SF_INLINE
+    or dword [rbx + S_FLAGS], SF_INLINE | SF_FLEX
+    mov r8d, D_IBLOCK
+    jmp .set
 .flex:
     or dword [rbx + S_FLAGS], SF_FLEX
     mov r8d, D_BLOCK
     jmp .set
 .igrid:
-    or dword [rbx + S_FLAGS], SF_INLINE
+    or dword [rbx + S_FLAGS], SF_INLINE | SF_GRIDC
+    mov r8d, D_IBLOCK
+    jmp .set
 .grid:
     or dword [rbx + S_FLAGS], SF_GRIDC
     mov r8d, D_BLOCK

@@ -192,3 +192,4 @@ IT_TEXT     equ 2
 IT_IMAGE    equ 4               ; immagine: I_TEXT = pixel ARGB, I_COLOR = larghezza e I_FLAGS = altezza dell'originale
                                 ; (o del pezzo mostrato), I_TLEN = passo fra le righe in pixel (0 = I_COLOR)
 IT_BORDER   equ 3               ; cornice (spessore in I_FLAGS)
+IT_GROUP    equ 5               ; segnaposto di un inline-block nella riga aperta (I_TEXT..I_TLEN = i suoi pezzi)

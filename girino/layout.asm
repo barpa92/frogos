@@ -317,6 +317,7 @@ line_flush:
 .head:
     mov rax, [items_head]
 .go:
+    mov r9, [line_prev]         ; il pezzo prima (per i gruppi)
     xor r8d, r8d                ; spostamento per l'allineamento
     mov ecx, [lcw]
     sub ecx, [line_x]
@@ -345,7 +346,61 @@ line_flush:
     sub ecx, edx
     add ecx, [ly]
     mov [rax + I_Y], ecx
+    cmp dword [rax + I_TYPE], IT_GROUP
+    je .group
+    mov r9, rax
     mov rax, [rax + I_NEXT]
+    jmp .l
+.group:                         ; inline-block: i suoi pezzi (impaginati in 0,0) al posto del segnaposto
+    push r8
+    push r10
+    mov r10, rax
+    mov edx, [r10 + I_X]
+    mov ecx, [r10 + I_Y]
+    mov rax, [r10 + I_TEXT]
+.gs:
+    test rax, rax
+    jz .gs2
+    add [rax + I_X], edx
+    add [rax + I_Y], ecx
+    cmp rax, [r10 + I_TLEN]
+    je .gs2
+    mov rax, [rax + I_NEXT]
+    jmp .gs
+.gs2:
+    push r9
+    mov rdi, [r10 + I_NODE]
+    call shift_boxes
+    pop r9
+    mov rax, [r10 + I_TEXT]     ; primo pezzo del gruppo (o, se vuoto, il seguente)
+    mov rcx, [r10 + I_NEXT]
+    test rax, rax
+    jz .gempty
+    mov rdx, [r10 + I_TLEN]
+    mov [rdx + I_NEXT], rcx
+    jmp .glink
+.gempty:
+    mov rax, rcx
+    mov rdx, r9                 ; l'ultimo e' quello prima
+.glink:
+    test r9, r9
+    jz .ghead
+    mov [r9 + I_NEXT], rax
+    jmp .gt
+.ghead:
+    mov [items_head], rax
+.gt:
+    cmp [items_tail], r10
+    jne .gn
+    mov [items_tail], rdx
+    test rdx, rdx
+    jnz .gn
+    mov [items_tail], r9
+.gn:
+    mov r9, rdx
+    mov rax, rcx
+    pop r10
+    pop r8
     jmp .l
 .done:
     mov eax, [line_h]
@@ -1657,6 +1712,170 @@ flow_atomic:
     jmp .out
 
 ; ============================================================================
+;  inline-block: il contenuto si impagina a blocco (larghezza: width o quella del
+;  contenuto, al massimo la riga) in 0,0 e in una catena a parte; nella riga va un
+;  segnaposto IT_GROUP che line_flush sostituisce con quei pezzi spostati al loro posto.
+; ============================================================================
+; flow_iblock: rdi = elemento (rbx nel chiamante), r13 = suo stile
+flow_iblock:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    mov r12, r13
+    mov eax, [r12 + S_WIDTH]    ; larghezza esterna (margini compresi)
+    mov ecx, [lcw]
+    mov rsi, r12
+    call f_bbox
+    cmp eax, AUTO
+    je .fit
+    add eax, [r12 + S_ML]
+    add eax, [r12 + S_MR]
+    jmp .w
+.fit:
+    mov rdi, rbx
+    call measure_block          ; eax = minimo, edx = comodo
+    cmp edx, [lcw]
+    jle .f1
+    mov edx, [lcw]
+.f1:
+    cmp edx, eax
+    jge .f2
+    mov edx, eax
+.f2:
+    mov eax, edx
+.w:
+    cmp eax, 1
+    jge .w1
+    mov eax, 1
+.w1:
+    mov r14d, eax
+    ; stato dell'impaginazione da parte
+    sub rsp, 96
+    mov rax, [items_head]
+    mov [rsp], rax
+    mov rax, [items_tail]
+    mov [rsp + 8], rax
+    mov rax, [line_prev]
+    mov [rsp + 16], rax
+    mov eax, [lcx]
+    mov [rsp + 24], eax
+    mov eax, [lcw]
+    mov [rsp + 28], eax
+    mov eax, [ly]
+    mov [rsp + 32], eax
+    mov eax, [lpend]
+    mov [rsp + 36], eax
+    mov eax, [line_x]
+    mov [rsp + 40], eax
+    mov eax, [line_h]
+    mov [rsp + 44], eax
+    mov al, [line_open]
+    mov [rsp + 48], al
+    mov al, [line_space]
+    mov [rsp + 49], al
+    mov al, [lalign]
+    mov [rsp + 50], al
+    mov al, [nowrap]
+    mov [rsp + 51], al
+    mov rax, [r12 + S_WIDTH]    ; width e height
+    mov [rsp + 56], rax
+    mov rax, [r12 + S_MAXW]     ; max-width e flags
+    mov [rsp + 64], rax
+    mov eax, [r12 + S_POS]
+    mov [rsp + 72], eax
+    xor eax, eax
+    mov [items_head], rax
+    mov [items_tail], rax
+    mov [line_prev], rax
+    mov [lcx], eax
+    mov [lcw], r14d
+    mov [ly], eax
+    mov [lpend], eax
+    mov [line_x], eax
+    mov [line_h], eax
+    mov [line_open], al
+    mov [line_space], al
+    mov [nowrap], al
+    mov byte [force_w], 0
+    mov dword [r12 + S_WIDTH], AUTO
+    mov dword [r12 + S_MAXW], AUTO
+    and dword [r12 + S_FLAGS], ~(SF_MLAUTO | SF_MRAUTO)
+    cmp dword [r12 + S_POS], POS_RELATIVE
+    jb .lay
+    mov dword [r12 + S_POS], POS_STATIC
+.lay:
+    mov rdi, rbx
+    call layout_block
+    mov eax, [ly]
+    add eax, [lpend]
+    mov r15d, eax               ; altezza esterna
+    mov rbp, [items_head]       ; la catena del gruppo
+    mov r13, [items_tail]
+    mov rax, [rsp + 56]
+    mov [r12 + S_WIDTH], rax
+    mov rax, [rsp + 64]
+    mov [r12 + S_MAXW], rax
+    mov eax, [rsp + 72]
+    mov [r12 + S_POS], eax
+    mov rax, [rsp]
+    mov [items_head], rax
+    mov rax, [rsp + 8]
+    mov [items_tail], rax
+    mov rax, [rsp + 16]
+    mov [line_prev], rax
+    mov eax, [rsp + 24]
+    mov [lcx], eax
+    mov eax, [rsp + 28]
+    mov [lcw], eax
+    mov eax, [rsp + 32]
+    mov [ly], eax
+    mov eax, [rsp + 36]
+    mov [lpend], eax
+    mov eax, [rsp + 40]
+    mov [line_x], eax
+    mov eax, [rsp + 44]
+    mov [line_h], eax
+    mov al, [rsp + 48]
+    mov [line_open], al
+    mov al, [rsp + 49]
+    mov [line_space], al
+    mov al, [rsp + 50]
+    mov [lalign], al
+    mov al, [rsp + 51]
+    mov [nowrap], al
+    add rsp, 96
+    test rbp, rbp
+    jnz .some
+    xor r13d, r13d
+.some:
+    mov eax, r14d               ; il segnaposto nella riga
+    mov edx, r15d
+    mov ecx, 4
+    call line_fit
+    push rax
+    mov edi, IT_GROUP
+    call item_new
+    pop rcx
+    mov [rax + I_X], ecx
+    mov dword [rax + I_Y], 0
+    mov [rax + I_W], r14d
+    mov [rax + I_H], r15d
+    mov [rax + I_TEXT], rbp
+    mov [rax + I_TLEN], r13
+    mov [rax + I_NODE], rbx
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; ============================================================================
 ;  Il flusso: i figli di un elemento, uno dopo l'altro
 ; ============================================================================
 flow_children:
@@ -1709,7 +1928,10 @@ flow_children:
     cmp eax, D_INLINE
     je .inline
     cmp eax, D_IBLOCK
-    je .inline
+    jne .noib
+    call flow_iblock            ; inline-block: un riquadro a blocco dentro la riga
+    jmp .n
+.noib:
     cmp dword [r13 + S_POS], POS_RELATIVE
     jae .rel
 .blk:
@@ -2216,6 +2438,18 @@ m_break:
     mov byte [m_space], 0
     ret
 
+; m_add_wide: come m_add ma senza toccare il minimo (eax = larghezza comoda)
+m_add_wide:
+    cmp byte [m_space], 0
+    je .b
+    cmp dword [m_cur], 0
+    je .b
+    add [m_cur], ecx
+.b:
+    add [m_cur], eax
+    mov byte [m_space], 0
+    ret
+
 ; m_add: eax = larghezza di un pezzo che non si spezza, ecx = spazio prima
 m_add:
     cmp eax, [m_min]
@@ -2358,7 +2592,18 @@ measure_children:               ; rdi = elemento
     cmp eax, D_INLINE
     je .inline
     cmp eax, D_IBLOCK
-    je .inline
+    jne .noib
+    call measure_block          ; inline-block: un pezzo che non si spezza (il minimo resta il suo)
+    push rax
+    mov eax, edx
+    mov ecx, 4
+    call m_add_wide
+    pop rax
+    cmp eax, [m_min]
+    jle .n
+    mov [m_min], eax
+    jmp .n
+.noib:
     cmp eax, D_TABLE
     jne .mb
     call flex_as_block
