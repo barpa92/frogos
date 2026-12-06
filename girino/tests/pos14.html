@@ -1,0 +1,10 @@
+<!-- shadow DOM: si disegna l'albero composto (ombra, nodi assegnati agli slot, riserva degli slot vuoti); "luce" non e' assegnato -->
+<div id=h1>luce<span slot=a>ASSEGNATO</span><b slot=zz>nessuno</b></div>
+<div id=h2><i>predefinito</i></div>
+<script>
+document.getElementById('h1').attachShadow({ mode: 'closed' }).innerHTML = '<p>ombra <slot name=a>riserva-a</slot> <slot name=b>riserva-b</slot></p>';
+var s2 = document.getElementById('h2').attachShadow({ mode: 'open' });
+s2.innerHTML = '<div>[<slot></slot>]</div>';
+var inner = document.createElement('em'); inner.textContent = 'annidato'; inner.attachShadow({ mode: 'open' }).innerHTML = '<u>dentro</u><slot></slot>';
+s2.appendChild(inner);
+</script>

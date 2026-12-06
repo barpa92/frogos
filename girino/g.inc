@@ -28,7 +28,8 @@ N_W         equ 128
 N_H         equ 132
 N_HANDLERS  equ 136             ; ascoltatori di eventi (JavaScript)
 N_NFLAGS    equ 144             ; dword: 1 = script gia' eseguito (o in corso)
-N_SIZEOF    equ 152
+N_SHADOW    equ 152             ; host: nodo della sua shadow root (shadow.inc)
+N_SIZEOF    equ 160
 
 NT_ELEMENT  equ 1
 NT_TEXT     equ 3

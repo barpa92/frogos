@@ -1,0 +1,38 @@
+<!-- custom elements, shadow DOM (albero composto: "luce" non assegnato non si disegna), MutationObserver, classi del DOM -->
+<div id=host>luce<span slot=a>A</span></div>
+<my-el id=pre x=1>prima</my-el>
+<script>
+var out = [];
+function log() { out.push(Array.prototype.join.call(arguments, ' ')); }
+log(typeof DOMException, typeof queueMicrotask, typeof CSS, typeof CSS.escape);
+log(document.createElement('div') instanceof HTMLDivElement, document.createElement('div') instanceof HTMLSpanElement,
+    document.createTextNode('x') instanceof Element, document.createTextNode('x') instanceof Text, document instanceof Document,
+    document.body instanceof HTMLBodyElement, HTMLElement === window.HTMLElement, Object.prototype.toString.call(document.createElement('p')));
+class MyEl extends HTMLElement {
+  static get observedAttributes() { return ['x']; }
+  constructor() { super(); this.n = 0; log('ctor', this.id || '(nuovo)'); }
+  connectedCallback() { log('conn', this.id); }
+  disconnectedCallback() { log('disc', this.id); }
+  attributeChangedCallback(a, o, v) { log('attr', this.id, a, o, v); }
+  get title() { return 'mio titolo'; }
+  hello() { return 'ciao ' + this.tagName; }
+}
+customElements.define('my-el', MyEl);
+var pre = document.getElementById('pre');
+log(pre instanceof MyEl, pre.hello(), pre.title, pre.n);
+var e = document.createElement('my-el'); e.id = 'dyn';
+log(e instanceof MyEl, e.isConnected);
+document.body.appendChild(e);
+e.setAttribute('x', '2'); e.setAttribute('y', '3');
+e.remove();
+var e2 = new MyEl(); log(e2.tagName, e2 instanceof HTMLElement);
+var h = document.getElementById('host'), sr = h.attachShadow({ mode: 'open' });
+sr.innerHTML = '<b>ombra</b><slot name=a></slot><i>fine</i>';
+log(h.shadowRoot === sr, sr.host === h, sr instanceof ShadowRoot, sr.querySelector('slot').assignedNodes().length, h.querySelector('span').assignedSlot.tagName);
+log(sr.querySelector('b').getRootNode() === sr, sr.querySelector('b').isConnected);
+var mo = new MutationObserver(function (recs) { recs.forEach(function (r) { log('mut', r.type, r.target.id || r.target.tagName, r.addedNodes.length, r.removedNodes.length, r.attributeName, r.oldValue); }); });
+mo.observe(document.body, { childList: true, subtree: true, attributes: true, attributeOldValue: true });
+var d = document.createElement('div'); d.id = 'nuovo'; document.body.appendChild(d); d.setAttribute('data-k', 'v'); d.className = 'c'; d.innerHTML = '<p>x</p>';
+customElements.whenDefined('my-el').then(function (c) { log('definito', c === MyEl); });
+setTimeout(function () { out.forEach(function (l) { console.log('dom: ' + l); }); }, 10);
+</script>

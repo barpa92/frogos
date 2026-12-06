@@ -1,0 +1,20 @@
+dom: function function object function
+dom: true false false true true true true [object HTMLParagraphElement]
+dom: ctor pre
+dom: attr pre x  1
+dom: conn pre
+dom: true ciao MY-EL mio titolo 0
+dom: ctor (nuovo)
+dom: true false
+dom: conn dyn
+dom: attr dyn x  2
+dom: disc dyn
+dom: ctor (nuovo)
+dom: MY-EL true
+dom: true true true 1 SLOT
+dom: true true
+dom: mut childList BODY 1 0  
+dom: mut attributes nuovo 0 0 data-k 
+dom: mut attributes nuovo 0 0 class 
+dom: mut childList nuovo 1 0  
+dom: definito true

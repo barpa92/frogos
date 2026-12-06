@@ -1918,3 +1918,485 @@ if (__traceOn()) window.addEventListener('load', function () {
   } });
   globalThis.DocumentFragment = function DocumentFragment() { return document.createDocumentFragment(); };
 })();
+// ---- classi del DOM, custom elements, shadow DOM, MutationObserver (6/12) ----
+// Ogni nodo ha il prototipo della sua interfaccia (HTMLDivElement.prototype -> HTMLElement.prototype ->
+// Element.prototype -> Node.prototype = __EP -> EventTarget.prototype): __nodeProtos li consegna a wrap_node.
+// I metodi restano su __EP. Le proprieta' calcolate (id, title, value...) le da' l'assembly, salvo quando la
+// classe di un custom element le ridefinisce (hook_skip, fino a HTMLElement.prototype).
+(function () {
+  var G = globalThis, EP = __EP, SP = Object.setPrototypeOf, DP = Object.defineProperty;
+  var AC = EP.appendChild, IB = EP.insertBefore, RC = EP.removeChild, RM = EP.remove,
+      SA = EP.setAttribute, RA = EP.removeAttribute, CE = EP.createElement;
+  function illegal() { throw new TypeError('Illegal constructor'); }
+  function iface(name, parentProto, ctor) {
+    var C = ctor || function () { illegal(); };
+    DP(C, 'name', { value: name, configurable: true });
+    var p = Object.create(parentProto);
+    DP(p, 'constructor', { value: C, writable: true, configurable: true, enumerable: false });
+    if (typeof Symbol === 'function' && Symbol.toStringTag) DP(p, Symbol.toStringTag, { value: name, configurable: true });
+    C.prototype = p;
+    G[name] = C;
+    return C;
+  }
+  // EventTarget: anche oggetti JavaScript qualsiasi (class X extends EventTarget)
+  function EventTarget() { if (!new.target) throw new TypeError("Failed to construct 'EventTarget': Please use the 'new' operator"); }
+  DP(EventTarget, 'name', { value: 'EventTarget' });
+  EventTarget.prototype.addEventListener = EP.addEventListener;
+  EventTarget.prototype.removeEventListener = EP.removeEventListener;
+  EventTarget.prototype.dispatchEvent = function (ev) {
+    if (this.nodeType) return __dispatch(this, ev);
+    ev.target = this; __callHandlers(this, ev); return !ev.defaultPrevented;
+  };
+  G.EventTarget = EventTarget;
+  SP(EP, EventTarget.prototype);
+  function Node() { illegal(); }
+  Node.prototype = EP;
+  DP(EP, 'constructor', { value: Node, writable: true, configurable: true, enumerable: false });
+  Node.ELEMENT_NODE = 1; Node.ATTRIBUTE_NODE = 2; Node.TEXT_NODE = 3; Node.CDATA_SECTION_NODE = 4; Node.PROCESSING_INSTRUCTION_NODE = 7;
+  Node.COMMENT_NODE = 8; Node.DOCUMENT_NODE = 9; Node.DOCUMENT_TYPE_NODE = 10; Node.DOCUMENT_FRAGMENT_NODE = 11;
+  Node.DOCUMENT_POSITION_DISCONNECTED = 1; Node.DOCUMENT_POSITION_PRECEDING = 2; Node.DOCUMENT_POSITION_FOLLOWING = 4;
+  Node.DOCUMENT_POSITION_CONTAINS = 8; Node.DOCUMENT_POSITION_CONTAINED_BY = 16;
+  G.Node = Node;
+  var CharacterData = iface('CharacterData', EP), Text = iface('Text', CharacterData.prototype, function Text(d) {
+    if (!new.target) illegal(); return document.createTextNode(d === undefined ? '' : String(d)); });
+  var Comment = iface('Comment', CharacterData.prototype, function Comment(d) {
+    if (!new.target) illegal(); return document.createComment(d === undefined ? '' : String(d)); });
+  var Element = iface('Element', EP), Document = iface('Document', EP), HTMLDocument = iface('HTMLDocument', Document.prototype);
+  var DocumentFragment = iface('DocumentFragment', EP, function DocumentFragment() { if (!new.target) illegal(); return document.createDocumentFragment(); });
+  var ShadowRoot = iface('ShadowRoot', DocumentFragment.prototype);
+  var SVGElement = iface('SVGElement', Element.prototype), SVGGraphicsElement = iface('SVGGraphicsElement', SVGElement.prototype);
+  iface('SVGSVGElement', SVGGraphicsElement.prototype);
+  iface('MathMLElement', Element.prototype);
+  // HTMLElement: costruibile solo per un custom element definito (new o aggiornamento)
+  var defs = {}, byCtor = new Map(), upgrading = [], pending = {};
+  var HTMLElement = iface('HTMLElement', Element.prototype, function HTMLElement() {
+    var nt = new.target, d, el;
+    if (!nt) throw new TypeError("Failed to construct 'HTMLElement': Please use the 'new' operator");
+    d = byCtor.get(nt);
+    if (!d) throw new TypeError("Failed to construct 'HTMLElement': Illegal constructor");
+    if (upgrading.length) el = upgrading[upgrading.length - 1];
+    else { el = CE.call(document, d.ext || d.name); if (d.ext) SA.call(el, 'is', d.name); el.__ce = 2; el.__ced = d; }
+    SP(el, nt.prototype);
+    return el;
+  });
+  var tagIf = {
+    HTMLAnchorElement: 'a', HTMLAreaElement: 'area', HTMLAudioElement: 'audio', HTMLBRElement: 'br', HTMLBaseElement: 'base',
+    HTMLBodyElement: 'body', HTMLButtonElement: 'button', HTMLCanvasElement: 'canvas', HTMLDListElement: 'dl',
+    HTMLDataListElement: 'datalist', HTMLDetailsElement: 'details', HTMLDialogElement: 'dialog', HTMLDivElement: 'div',
+    HTMLEmbedElement: 'embed', HTMLFieldSetElement: 'fieldset', HTMLFormElement: 'form', HTMLHRElement: 'hr',
+    HTMLHeadElement: 'head', HTMLHeadingElement: 'h1 h2 h3 h4 h5 h6', HTMLHtmlElement: 'html', HTMLIFrameElement: 'iframe',
+    HTMLImageElement: 'img', HTMLInputElement: 'input', HTMLLIElement: 'li', HTMLLabelElement: 'label', HTMLLegendElement: 'legend',
+    HTMLLinkElement: 'link', HTMLMapElement: 'map', HTMLMetaElement: 'meta', HTMLMeterElement: 'meter', HTMLModElement: 'del ins',
+    HTMLOListElement: 'ol', HTMLObjectElement: 'object', HTMLOptGroupElement: 'optgroup', HTMLOptionElement: 'option',
+    HTMLOutputElement: 'output', HTMLParagraphElement: 'p', HTMLParamElement: 'param', HTMLPictureElement: 'picture',
+    HTMLPreElement: 'pre', HTMLProgressElement: 'progress', HTMLQuoteElement: 'blockquote q', HTMLScriptElement: 'script',
+    HTMLSelectElement: 'select', HTMLSlotElement: 'slot', HTMLSourceElement: 'source', HTMLSpanElement: 'span',
+    HTMLStyleElement: 'style', HTMLTableCaptionElement: 'caption', HTMLTableCellElement: 'td th', HTMLTableColElement: 'col colgroup',
+    HTMLTableElement: 'table', HTMLTableRowElement: 'tr', HTMLTableSectionElement: 'tbody thead tfoot',
+    HTMLTemplateElement: 'template', HTMLTextAreaElement: 'textarea', HTMLTimeElement: 'time', HTMLTitleElement: 'title',
+    HTMLTrackElement: 'track', HTMLUListElement: 'ul', HTMLVideoElement: 'video', HTMLMenuElement: 'menu',
+    HTMLFontElement: 'font', HTMLDataElement: 'data', HTMLUnknownElement: ''
+  };
+  var map = {}, k, i, tl, C;
+  var HTMLMediaElement = iface('HTMLMediaElement', HTMLElement.prototype);
+  for (k in tagIf) {
+    C = iface(k, (k === 'HTMLAudioElement' || k === 'HTMLVideoElement' ? HTMLMediaElement : HTMLElement).prototype, function () {
+      var nt = new.target, d = nt && byCtor.get(nt);   // custom element "personalizzato" (extends: 'button')
+      if (!d) illegal();
+      return Reflect.construct(HTMLElement, [], nt);
+    });
+    tl = tagIf[k] ? tagIf[k].split(' ') : [];
+    for (i = 0; i < tl.length; i++) map[tl[i]] = C.prototype;
+  }
+  ['svg', 'g', 'path', 'circle', 'rect', 'line', 'polyline', 'polygon', 'ellipse', 'use', 'symbol', 'defs', 'text', 'tspan',
+   'lineargradient', 'radialgradient', 'stop', 'clippath', 'mask', 'pattern', 'image', 'foreignobject', 'marker', 'filter']
+    .forEach(function (t) { map[t] = t === 'svg' ? G.SVGSVGElement.prototype : SVGGraphicsElement.prototype; });
+  // Image e Audio restano fabbriche, ma con il prototipo giusto
+  if (G.Image) G.Image.prototype = G.HTMLImageElement.prototype;
+  var ATTR = G.Attr || iface('Attr', EP);
+  __nodeProtos(map, HTMLElement.prototype, Text.prototype, Comment.prototype, HTMLDocument.prototype, DocumentFragment.prototype, HTMLElement.prototype);
+  SP(document, HTMLDocument.prototype);
+  function DOMStringMap() { illegal(); }
+  G.DOMStringMap = DOMStringMap;
+  try { var ds = document.createElement('div').dataset; if (ds && typeof ds === 'object') SP(ds, DOMStringMap.prototype); } catch (e) {}
+  // ---- utilita' composte (shadow DOM) ----
+  function isSR(n) { return n !== null && typeof n === 'object' && n.__host !== undefined && n.nodeType === 11; }
+  function connected(n) {
+    while (n) {
+      if (n === document) return true;
+      if (n.nodeType === 9) return n === document;
+      n = n.parentNode || (isSR(n) ? n.__host : null);
+    }
+    return false;
+  }
+  var svgTags = { svg: 1, g: 1, path: 1, circle: 1, rect: 1, line: 1, polyline: 1, polygon: 1, ellipse: 1, use: 1, symbol: 1, defs: 1, text: 1, tspan: 1, stop: 1, lineargradient: 1, radialgradient: 1, clippath: 1, mask: 1, pattern: 1 };
+  DP(EP, 'localName', { configurable: true, get: function () { return this.nodeType === 1 ? this.tagName.toLowerCase() : null; } });
+  DP(EP, 'namespaceURI', { configurable: true, get: function () {
+    if (this.nodeType !== 1) return null;
+    return svgTags[this.localName] ? 'http://www.w3.org/2000/svg' : 'http://www.w3.org/1999/xhtml'; } });
+  EP.prefix = null;
+  DP(EP, 'isConnected', { configurable: true, get: function () { return connected(this); } });
+  EP.getRootNode = function (o) {
+    var n = this;
+    while (true) {
+      if (n.parentNode) { n = n.parentNode; continue; }
+      if (isSR(n) && o && o.composed) { n = n.__host; continue; }
+      return n;
+    }
+  };
+  EP.compareDocumentPosition = function (o) {
+    if (o === this) return 0;
+    if (this.contains(o)) return 20;
+    if (o.contains(this)) return 10;
+    var a = [], b = [], n, i;
+    for (n = this; n; n = n.parentNode) a.unshift(n);
+    for (n = o; n; n = n.parentNode) b.unshift(n);
+    if (a[0] !== b[0]) return 1 | 32 | 2;
+    for (i = 0; a[i] === b[i]; i++);
+    for (n = a[i]; n; n = n.nextSibling) if (n === b[i]) return 4;
+    return 2;
+  };
+  // eventi: dalla shadow root si prosegue verso l'host
+  __dispatch = function (target, type, x, y) {
+    var ev = typeof type === 'object' ? type : __mkEvent(type, target, x, y), n = target;
+    ev.target = target;
+    while (n) {
+      __callHandlers(n, ev);
+      if (ev._stop || !ev.bubbles) break;
+      n = n.parentNode || (n === document ? window : (isSR(n) && ev.composed !== false ? n.__host : null));
+    }
+    if (ev.type === 'click' && !ev.defaultPrevented && target !== window && target !== document) __clickDefault(target);
+    return !ev.defaultPrevented;
+  };
+  Event.prototype.composedPath = function () {
+    var p = [], n = this.target;
+    while (n) { p.push(n); n = n.parentNode || (isSR(n) ? n.__host : (n === document ? window : null)); }
+    return p;
+  };
+  // ---- shadow DOM ----
+  EP.attachShadow = function (o) {
+    if (this.nodeType !== 1) throw new TypeError('attachShadow: non e\' un elemento');
+    if (this.__sr) throw new DOMException("Failed to execute 'attachShadow' on 'Element': Shadow root cannot be created on a host which already hosts a shadow tree.", 'NotSupportedError');
+    var sr = CE.call(document, '#document-fragment');
+    SP(sr, ShadowRoot.prototype);
+    sr.__host = this; sr.mode = o && o.mode === 'closed' ? 'closed' : 'open';
+    sr.delegatesFocus = !!(o && o.delegatesFocus); sr.slotAssignment = o && o.slotAssignment || 'named';
+    this.__sr = sr;
+    __setShadow(this, sr);
+    return sr;
+  };
+  DP(EP, 'shadowRoot', { configurable: true, get: function () { var s = this.__sr; return s && s.mode === 'open' ? s : null; } });
+  DP(ShadowRoot.prototype, 'host', { configurable: true, get: function () { return this.__host; } });
+  DP(ShadowRoot.prototype, 'activeElement', { configurable: true, get: function () { return null; } });
+  ShadowRoot.prototype.getElementById = function (id) { return this.querySelector('#' + CSS.escape(id)); };
+  DP(ShadowRoot.prototype, 'adoptedStyleSheets', { configurable: true,
+    get: function () { return this.__ass || (this.__ass = []); },
+    set: function (l) { this.__ass = Array.from(l); adopt(this); } });
+  DP(Document.prototype, 'adoptedStyleSheets', { configurable: true,
+    get: function () { return this.__ass || (this.__ass = []); },
+    set: function (l) { this.__ass = Array.from(l); adopt(this); } });
+  // fogli costruibili (Lit): il testo diventa un <style> staccato le cui regole si aggiungono alla pagina
+  function adopt(root) {
+    var l = root.__ass, i, s;
+    if (root !== document && !connected(root.__host)) { root.__assPending = true; return; }
+    for (i = 0; i < l.length; i++) {
+      s = l[i];
+      if (!s || s.__added) continue;
+      s.__added = true;
+      var st = CE.call(document, 'style'); st.textContent = s.__text || '';
+      __addSheet(st);
+    }
+  }
+  function CSSStyleSheet(o) {
+    if (!new.target) throw new TypeError("Failed to construct 'CSSStyleSheet': Please use the 'new' operator");
+    this.__text = ''; this.media = o && o.media || ''; this.disabled = !!(o && o.disabled); this.cssRules = []; this.ownerRule = null;
+  }
+  CSSStyleSheet.prototype.replaceSync = function (t) { this.__text = String(t); this.__added = false; this.cssRules = rules(this.__text); };
+  CSSStyleSheet.prototype.replace = function (t) { this.replaceSync(t); return Promise.resolve(this); };
+  CSSStyleSheet.prototype.insertRule = function (r, i) { i = i || 0; this.cssRules.splice(i, 0, { cssText: String(r) }); this.__text += '\n' + r; this.__added = false; return i; };
+  CSSStyleSheet.prototype.deleteRule = function (i) { this.cssRules.splice(i, 1); };
+  function rules(t) { var r = [], d = 0, s = 0, i; for (i = 0; i < t.length; i++) { if (t[i] === '{') d++; else if (t[i] === '}' && --d === 0) { r.push({ cssText: t.slice(s, i + 1).trim() }); s = i + 1; } } return r; }
+  if (!G.CSSStyleSheet || !G.CSSStyleSheet.prototype.replaceSync) G.CSSStyleSheet = CSSStyleSheet;
+  // slot
+  function slotName(n) { return n.nodeType === 1 ? (n.getAttribute('slot') || '') : (n.nodeType === 3 ? '' : null); }
+  function assigned(slot) {
+    var sr = slot.getRootNode(), h, r = [], c, nm;
+    if (!isSR(sr)) return r;
+    h = sr.__host; nm = slot.getAttribute('name') || '';
+    var all = sr.querySelectorAll('slot'), first = null, i;
+    for (i = 0; i < all.length; i++) if ((all[i].getAttribute('name') || '') === nm) { first = all[i]; break; }
+    if (first !== slot) return r;
+    for (c = h.firstChild; c; c = c.nextSibling) if (slotName(c) === nm) r.push(c);
+    return r;
+  }
+  EP.assignedNodes = function (o) {
+    if (this.tagName !== 'SLOT') return [];
+    var r = assigned(this), out = [], i;
+    if (!(o && o.flatten)) return r;
+    if (!r.length) r = Array.from(this.childNodes);
+    for (i = 0; i < r.length; i++) { if (r[i].tagName === 'SLOT' && isSR(r[i].getRootNode())) out.push.apply(out, r[i].assignedNodes(o)); else out.push(r[i]); }
+    return out;
+  };
+  EP.assignedElements = function (o) { return this.assignedNodes(o).filter(function (n) { return n.nodeType === 1; }); };
+  EP.assign = function () {};
+  DP(EP, 'assignedSlot', { configurable: true, get: function () {
+    var p = this.parentNode, sr, l, i, nm;
+    if (!p || !p.__sr || p.__sr.mode !== 'open') return null;
+    sr = p.__sr; nm = slotName(this); l = sr.querySelectorAll('slot');
+    for (i = 0; i < l.length; i++) if ((l[i].getAttribute('name') || '') === nm) return l[i];
+    return null;
+  } });
+  DP(EP, 'slot', { configurable: true, get: function () { return this.nodeType === 1 ? this.getAttribute('slot') || '' : undefined; },
+    set: function (v) { this.setAttribute('slot', v); } });
+  // slotchange: dopo le modifiche ai figli di un host, agli slot della sua shadow root
+  var scQ = [], scT = false;
+  function slotChange(host) {
+    var sr = host && host.__sr; if (!sr) return;
+    if (scQ.indexOf(sr) < 0) scQ.push(sr);
+    if (!scT) { scT = true; queueMicrotask(function () {
+      var l = scQ; scQ = []; scT = false;
+      l.forEach(function (sr) { var s = sr.querySelectorAll('slot'), i; for (i = 0; i < s.length; i++) s[i].dispatchEvent(new Event('slotchange', { bubbles: true })); });
+    }); }
+  }
+  // ---- custom elements ----
+  var nameRe = /^[a-z][.0-9_a-z·À-￿-]*-[.0-9_a-z·À-￿-]*$/, reserved = ['annotation-xml', 'color-profile',
+    'font-face', 'font-face-src', 'font-face-uri', 'font-face-format', 'font-face-name', 'missing-glyph'];
+  var anyDef = false;
+  function defOf(el) {
+    if (el.nodeType !== 1) return null;
+    var n = el.localName, d = defs[n];
+    if (d && !d.ext) return d;
+    var is = el.getAttribute('is');
+    d = is && defs[is];
+    return d && d.ext === n ? d : null;
+  }
+  function report(e) { if (G.__reportError) __reportError(e); else console.error('Uncaught', e); }
+  function call(el, cb, args) { var f = el.__ced && el.__ced[cb]; if (!f) return; try { f.apply(el, args || []); } catch (e) { report(e); } }
+  function upgrade(el) {
+    var d, i, a, v;
+    if (el.__ce) return;
+    d = defOf(el); if (!d) return;
+    el.__ce = 1; el.__ced = d;
+    SP(el, d.ctor.prototype);
+    upgrading.push(el);
+    try {
+      var r = new d.ctor();
+      if (r !== el) throw new TypeError('Custom element constructor returned a wrong element');
+    } catch (e) { el.__ce = -1; upgrading.pop(); report(e); return; }
+    upgrading.pop();
+    el.__ce = 2;
+    if (d.attributeChangedCallback) for (i = 0; i < d.observed.length; i++) {
+      a = d.observed[i]; v = el.getAttribute(a);
+      if (v !== null) call(el, 'attributeChangedCallback', [a, null, v, null]);
+    }
+    if (connected(el)) { el.__conn = true; call(el, 'connectedCallback'); }
+  }
+  // tutti gli elementi di un albero, shadow root comprese, in ordine
+  function walk(root, f, inclRoot) {
+    if (inclRoot && root.nodeType === 1) f(root);
+    if (root.__sr) walk(root.__sr, f, false);
+    for (var c = root.firstChild; c; c = c.nextSibling) {
+      if (c.nodeType !== 1) continue;
+      f(c);
+      if (c.__sr) walk(c.__sr, f, false);
+      if (c.firstChild) walk(c, f, false);
+    }
+  }
+  function onConnect(n) {
+    walk(n, function (el) {
+      if (!el.__ce) { if (anyDef) upgrade(el); return; }
+      if (el.__ce === 2 && !el.__conn) { el.__conn = true; call(el, 'connectedCallback'); }
+      if (el.__sr && el.__sr.__assPending) { el.__sr.__assPending = false; adopt(el.__sr); }
+    }, true);
+  }
+  function onDisconnect(n) {
+    walk(n, function (el) { if (el.__ce === 2 && el.__conn) { el.__conn = false; call(el, 'disconnectedCallback'); } }, true);
+  }
+  var customElements = {
+    define: function (name, ctor, o) {
+      name = String(name);
+      if (typeof ctor !== 'function') throw new TypeError("Failed to execute 'define' on 'CustomElementRegistry': The provided value is not of type 'Function'.");
+      if (!nameRe.test(name) || reserved.indexOf(name) >= 0) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': \"" + name + "\" is not a valid custom element name", 'SyntaxError');
+      if (defs[name]) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': the name \"" + name + "\" has already been used with this registry", 'NotSupportedError');
+      if (byCtor.has(ctor)) throw new DOMException("Failed to execute 'define' on 'CustomElementRegistry': this constructor has already been used with this registry", 'NotSupportedError');
+      var P = ctor.prototype, d = { name: name, ctor: ctor, ext: o && o.extends ? String(o.extends).toLowerCase() : null, observed: [] };
+      ['connectedCallback', 'disconnectedCallback', 'adoptedCallback', 'attributeChangedCallback', 'formAssociatedCallback',
+       'formResetCallback', 'formDisabledCallback'].forEach(function (c) { if (typeof P[c] === 'function') d[c] = P[c]; });
+      if (d.attributeChangedCallback) { var oa = ctor.observedAttributes; if (oa) d.observed = Array.from(oa, String); }
+      defs[name] = d; byCtor.set(ctor, d); anyDef = true; hooks();
+      walk(document, function (el) { if (!el.__ce && defOf(el) === d) upgrade(el); }, false);
+      if (pending[name]) { pending[name].res(ctor); delete pending[name]; }
+    },
+    get: function (n) { var d = defs[n]; return d ? d.ctor : undefined; },
+    getName: function (c) { var d = byCtor.get(c); return d ? d.name : null; },
+    whenDefined: function (n) {
+      n = String(n);
+      if (!nameRe.test(n)) return Promise.reject(new DOMException('"' + n + '" is not a valid custom element name', 'SyntaxError'));
+      if (defs[n]) return Promise.resolve(defs[n].ctor);
+      if (!pending[n]) { var r, p = new Promise(function (res) { r = res; }); pending[n] = { p: p, res: r }; }
+      return pending[n].p;
+    },
+    upgrade: function (root) { if (anyDef) walk(root, upgrade, true); }
+  };
+  function CustomElementRegistry() { illegal(); }
+  CustomElementRegistry.prototype = Object.getPrototypeOf(customElements);
+  SP(customElements, CustomElementRegistry.prototype = { constructor: CustomElementRegistry });
+  for (k in customElements) if (Object.prototype.hasOwnProperty.call(customElements, k)) CustomElementRegistry.prototype[k] = customElements[k];
+  G.CustomElementRegistry = CustomElementRegistry;
+  G.customElements = customElements;
+  // elementi creati da script: subito aggiornati se il nome e' definito
+  EP.createElement = function (n, o) {
+    var el = CE.call(this, n), is = o && (typeof o === 'string' ? o : o.is);
+    if (is) SA.call(el, 'is', is);
+    if (anyDef && n.indexOf('-') > 0 || is) upgrade(el);
+    return el;
+  };
+  document.createElementNS = function (ns, t) { var i = t.indexOf(':'); return document.createElement(i >= 0 ? t.slice(i + 1) : t); };
+  // ---- MutationObserver ----
+  var observers = [], mq = [], mqT = false;
+  function MutationObserver(cb) {
+    if (!new.target) throw new TypeError("Failed to construct 'MutationObserver': Please use the 'new' operator");
+    if (typeof cb !== 'function') throw new TypeError("Failed to construct 'MutationObserver': parameter 1 is not of type 'Function'.");
+    this.__cb = cb; this.__t = []; this.__q = [];
+  }
+  MutationObserver.prototype.observe = function (target, o) {
+    o = o || {};
+    var opt = { childList: !!o.childList, attributes: !!(o.attributes || o.attributeFilter || o.attributeOldValue),
+      characterData: !!(o.characterData || o.characterDataOldValue), subtree: !!o.subtree, attributeOldValue: !!o.attributeOldValue,
+      characterDataOldValue: !!o.characterDataOldValue, attributeFilter: o.attributeFilter ? Array.from(o.attributeFilter) : null };
+    if (!opt.childList && !opt.attributes && !opt.characterData) throw new TypeError("Failed to execute 'observe' on 'MutationObserver': The options object must set at least one of 'attributes', 'characterData', or 'childList' to true.");
+    for (var i = 0; i < this.__t.length; i++) if (this.__t[i].n === target) { this.__t[i].o = opt; return; }
+    this.__t.push({ n: target, o: opt });
+    if (observers.indexOf(this) < 0) observers.push(this);
+    hooks();
+  };
+  MutationObserver.prototype.disconnect = function () { this.__t = []; this.__q = []; var k = observers.indexOf(this); if (k >= 0) observers.splice(k, 1); };
+  MutationObserver.prototype.takeRecords = function () { var q = this.__q; this.__q = []; return q; };
+  G.MutationObserver = G.WebKitMutationObserver = MutationObserver;
+  function MutationRecord() { illegal(); }
+  G.MutationRecord = MutationRecord;
+  function record(type, target, extra) {
+    if (!observers.length) return;
+    var i, j, ob, t, o, n, rec = null, an = extra && extra.attributeName;
+    for (i = 0; i < observers.length; i++) {
+      ob = observers[i];
+      for (j = 0; j < ob.__t.length; j++) {
+        t = ob.__t[j]; o = t.o;
+        if (type === 'childList' && !o.childList || type === 'attributes' && !o.attributes || type === 'characterData' && !o.characterData) continue;
+        if (t.n !== target) {
+          if (!o.subtree) continue;
+          for (n = target; n && n !== t.n; n = n.parentNode);
+          if (!n) continue;
+        }
+        if (type === 'attributes' && o.attributeFilter && o.attributeFilter.indexOf(an) < 0) continue;
+        rec = { type: type, target: target, addedNodes: extra && extra.added || [], removedNodes: extra && extra.removed || [],
+          previousSibling: extra && extra.prev || null, nextSibling: extra && extra.next || null, attributeName: an || null,
+          attributeNamespace: null, oldValue: null };
+        if (type === 'attributes' && o.attributeOldValue || type === 'characterData' && o.characterDataOldValue) rec.oldValue = extra ? extra.old : null;
+        SP(rec, MutationRecord.prototype);
+        ob.__q.push(rec);
+        if (mq.indexOf(ob) < 0) mq.push(ob);
+        break;
+      }
+    }
+    if (mq.length && !mqT) { mqT = true; queueMicrotask(deliver); }
+  }
+  function deliver() {
+    var l = mq, i, q; mq = []; mqT = false;
+    for (i = 0; i < l.length; i++) {
+      q = l[i].takeRecords();
+      if (q.length) try { l[i].__cb.call(l[i], q, l[i]); } catch (e) { report(e); }
+    }
+  }
+  // ---- agganci alle modifiche (attivi solo con osservatori o custom elements) ----
+  var hooked = false;
+  function kids(n) { var r = [], c; for (c = n.firstChild; c; c = c.nextSibling) r.push(c); return r; }
+  function inserted(parent, nodes, prev, next) {
+    if (!nodes.length) return;
+    record('childList', parent, { added: nodes, prev: prev, next: next });
+    if (parent.__sr) slotChange(parent);
+    if (connected(parent)) {
+      var root = parent.getRootNode();
+      for (var i = 0; i < nodes.length; i++) {
+        if (nodes[i].nodeType !== 1) continue;
+        if (isSR(root) && (nodes[i].tagName === 'STYLE' || nodes[i].tagName === 'LINK' || nodes[i].querySelector('style,link'))) __addSheet(nodes[i]);
+        onConnect(nodes[i]);
+      }
+    }
+  }
+  function removed(parent, n, wasConn, prev, next) {
+    record('childList', parent, { removed: [n], prev: prev, next: next });
+    if (parent.__sr) slotChange(parent);
+    if (wasConn && n.nodeType === 1) onDisconnect(n);
+  }
+  function hooks() {
+    if (hooked) return;
+    hooked = true;
+    __mutOn(true);
+    var ac = EP.appendChild, ib = EP.insertBefore, rc = EP.removeChild, rm = EP.remove, sa = EP.setAttribute, ra = EP.removeAttribute;
+    function detach(n) {      // un nodo spostato lascia il vecchio genitore
+      var p = n.parentNode;
+      if (p && n.nodeType !== 11) { var pv = n.previousSibling, nx = n.nextSibling, c = connected(p); rc.call(p, n); removed(p, n, c, pv, nx); }
+    }
+    EP.appendChild = function (n) {
+      if (n === null || typeof n !== 'object') return ac.call(this, n);
+      var list = n.nodeType === 11 ? kids(n) : [n], prev = this.lastChild;
+      if (n.nodeType === 11 && list.length) record('childList', n, { removed: list });
+      if (n.nodeType !== 11) detach(n);
+      var r = ac.call(this, n);
+      inserted(this, list, prev, null);
+      return r;
+    };
+    EP.insertBefore = function (n, ref) {
+      if (ref === undefined) ref = null;
+      if (n === null || typeof n !== 'object') return ib.call(this, n, ref);
+      if (n === ref) return n;
+      var list = n.nodeType === 11 ? kids(n) : [n];
+      if (n.nodeType === 11 && list.length) record('childList', n, { removed: list });
+      if (n.nodeType !== 11) detach(n);
+      var prev = ref ? ref.previousSibling : this.lastChild;
+      var r = ib.call(this, n, ref);
+      inserted(this, list, prev, ref);
+      return r;
+    };
+    EP.removeChild = function (n) {
+      var c = connected(this), pv = n && n.previousSibling, nx = n && n.nextSibling, r = rc.call(this, n);
+      removed(this, n, c, pv, nx);
+      return r;
+    };
+    EP.remove = function () { var p = this.parentNode; if (p) p.removeChild(this); };
+    function attrChanged(el, name, old, val) {
+      record('attributes', el, { attributeName: name, old: old });
+      var d = el.__ced;
+      if (el.__ce === 2 && d && d.attributeChangedCallback && d.observed.indexOf(name) >= 0) call(el, 'attributeChangedCallback', [name, old, val, null]);
+      if (name === 'slot' && el.parentNode && el.parentNode.__sr) slotChange(el.parentNode);
+    }
+    EP.setAttribute = function (n, v) {
+      n = String(n).toLowerCase();
+      var old = this.getAttribute(n);
+      sa.call(this, n, v);
+      attrChanged(this, n, old, this.getAttribute(n));
+    };
+    EP.removeAttribute = function (n) {
+      n = String(n).toLowerCase();
+      var old = this.getAttribute(n);
+      if (old === null) return;
+      ra.call(this, n);
+      attrChanged(this, n, old, null);
+    };
+    // proprieta' scritte dall'assembly (innerHTML, textContent, id, className...)
+    var attrKeys = { id: 'id', className: 'class', href: 'href', src: 'src', type: 'type', name: 'name', title: 'title', alt: 'alt',
+      placeholder: 'placeholder', checked: 'checked', disabled: 'disabled', value: 'value', style: 'style' };
+    __mutSet = function (el, k) {
+      if (k === 'innerHTML' || k === 'textContent' || k === 'innerText') {
+        if (el.nodeType === 3 || el.nodeType === 8) { record('characterData', el, {}); return; }
+        var l = kids(el);
+        inserted(el, l, null, null);
+        if (!l.length) record('childList', el, {});
+      } else if (k === 'data' || k === 'nodeValue') record('characterData', el, {});
+      else if (attrKeys[k]) attrChanged(el, attrKeys[k], null, el.getAttribute(attrKeys[k]));
+    };
+  }
+  G.__mutSet = function () {};
+  // gli elementi gia' nella pagina con un nome definito piu' tardi si aggiornano in define()
+})();

@@ -10,7 +10,7 @@ bits 64
 
 extern set_referrer, page_referrer, dump_items, out_flush
 extern rt_init, palloc, page_reset, cstr_len, str_eq_c, utf8_next, memcpy_
-extern html_parse, get_attr, css_reset, css_collect, page_layout, page_h, page_bg, items_head
+extern html_parse, get_attr, css_reset, css_collect, page_layout_sh, page_layout, page_h, page_bg, items_head
 extern js_page_init, js_lib_init, js_dom_init, dom_run_scripts, dom_fire_load, dom_click, dom_key, focus_node, focus_col, focus_line
 extern timers_run, timers_delay, nav_pending, pending_nav, dom_root, dom_dirty, nav_post_arm
 extern req_method, req_headers, req_body, req_blen
@@ -1970,7 +1970,7 @@ relayout:
     mov [view_w], eax
     mov rdi, [root]
     mov esi, eax
-    call page_layout
+    call page_layout_sh
     mov [items], rax
     call clamp_scroll
 .ret:

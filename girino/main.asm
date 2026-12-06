@@ -8,7 +8,7 @@ bits 64
 extern rt_init, read_file, html_parse, out_str, out_cstr, out_char, out_num, out_flush, fatal
 extern js_page_init, js_lib_init, js_run_script, js_dom_init, dom_run_scripts, dom_fire_load, dom_root, timers_run, dom_dirty
 extern view_w, pf_page, nav_pending, nav_post_arm, pending_nav, req_method
-extern frame_main, tab_main, gui_main, str_eq_c, cstr_len, parse_uint, css_collect, page_layout, page_h, page_bg
+extern frame_main, tab_main, gui_main, str_eq_c, cstr_len, parse_uint, css_collect, page_layout_sh, page_layout, page_h, page_bg
 
 section .rodata
 nl_char:    db 10
@@ -423,7 +423,7 @@ _start:
 .nojs:
     mov rdi, rbx
     mov esi, r15d
-    call page_layout
+    call page_layout_sh
     mov rbx, rax
     cmp r14d, 3
     jne .noshot

@@ -16,6 +16,10 @@ extern script_url_c, script_register, script_id, js_trace
 global env_ptr
 section .bss
 env_ptr: resq 1
+proto_map: resq 1               ; __nodeProtos: mappa e 5 prototipi, poi la fermata (in quest'ordine)
+proto_slots: resq 5
+stop_proto: resq 1
+mut_on: resb 1
 section .text
 extern js_run_script, global_obj, proto_object, str_empty, hook_get, hook_set, throw_type
 extern node_new, node_append, node_remove, get_attr, set_attr, tag_lookup, text_node_new, html_parse
@@ -25,7 +29,7 @@ extern media_ok, nat_cookie
 extern nat_media_open, nat_media_info, nat_media_play, nat_media_stop, nat_media_done, nat_video_frame, nat_sb_new, nat_sb_append, nat_sb_info, nat_ms_attach, nat_media_pump
 extern req_method, req_headers, req_body, req_blen, resp_status, resp_hdr, resp_hlen, final_url
 extern doc_ref, report_prefixed, trace_calls, css_collect
-extern data_decode
+extern data_decode, intern_bytes
 extern fetch, url_resolve, copy_cstr, cur_url, win_w, win_h, page_h, num_to_str, js_typeof
 
 %macro DEFN 3
@@ -40,6 +44,7 @@ section .text
 
 section .rodata
 c_proto_element: db "__proto_element", 0
+c_mutset: db "__mutSet", 0
 c_document: db "document", 0
 c_dispatch: db "__dispatch", 0
 c_keyevent: db "__keyEvent", 0
@@ -135,7 +140,8 @@ wrap_node:
     test rax, rax
     jnz .have
     push rdi
-    mov rdi, [proto_element]
+    call pick_proto
+    mov rdi, rax
     call obj_new
     mov dword [rax + O_CLASS], C_ELEMENT
     pop rdi
@@ -145,6 +151,124 @@ wrap_node:
     mov rcx, OBJ_TAG
     or rax, rcx
     ret
+
+; pick_proto: rdi = nodo -> rax = prototipo del suo oggetto JavaScript (HTMLDivElement.prototype,
+; Text.prototype...: tabelle date da dom.js con __nodeProtos; senza, __proto_element)
+pick_proto:
+    push rbx
+    mov rbx, rdi
+    mov eax, [rbx + N_TYPE]
+    mov rcx, [proto_slots + 8]
+    cmp eax, NT_TEXT
+    je .slot
+    mov rcx, [proto_slots + 16]
+    cmp eax, NT_COMMENT
+    je .slot
+    mov rcx, [proto_slots + 24]
+    cmp eax, NT_DOCUMENT
+    je .slot
+    mov rcx, [proto_slots + 32]
+    mov rdx, [rbx + N_TEXT]
+    cmp qword [rbx + N_TLEN], 0
+    je .el
+    cmp byte [rdx], '#'
+    je .slot
+.el:
+    mov rdi, [proto_map]
+    test rdi, rdi
+    jz .def
+    mov rdi, [rbx + N_TEXT]
+    mov rsi, [rbx + N_TLEN]
+    call intern_bytes
+    mov rsi, rax
+    mov rdi, [proto_map]
+    call obj_find
+    test rax, rax
+    jz .def
+    mov rcx, [rax + 8]
+    mov rax, rcx
+    shr rax, 48
+    cmp eax, 0xFFFB
+    jne .def
+    mov rax, PTR_MASK
+    and rcx, rax
+    jmp .slot
+.def:
+    mov rcx, [proto_slots]
+.slot:
+    mov rax, rcx
+    test rax, rax
+    jnz .r
+    mov rax, [proto_element]
+.r:
+    pop rbx
+    ret
+
+; __nodeProtos(mappa, elemento, testo, commento, documento, frammento, fermata): i prototipi dei nodi
+; (mappa: nome del tag minuscolo -> prototipo); fermata = HTMLElement.prototype (vedi hook_skip)
+nat_nodeprotos:
+    xor ecx, ecx
+.l:
+    cmp ecx, 7
+    jae .d
+    xor eax, eax
+    cmp rcx, rdx
+    jae .put
+    mov rax, [rsi + rcx * 8]
+    mov r8, rax
+    shr r8, 48
+    cmp r8d, 0xFFFB
+    jne .zero
+    mov r8, PTR_MASK
+    and rax, r8
+    jmp .put
+.zero:
+    xor eax, eax
+.put:
+    lea r8, [proto_map]
+    mov [r8 + rcx * 8], rax
+    inc ecx
+    jmp .l
+.d:
+    mov rax, V_UNDEF
+    ret
+
+; hook_skip: rdi = oggetto, rsi = chiave -> eax = 1 se un prototipo tra l'oggetto e HTMLElement.prototype
+; (la classe di un custom element) definisce la chiave: allora vale quella, non la proprieta' del nodo
+hook_skip:
+    mov rdi, [rdi + O_PROTO]
+.l:
+    test rdi, rdi
+    jz .no
+    cmp rdi, [proto_element]
+    je .no
+    cmp rdi, [stop_proto]
+    je .no
+    push rdi
+    push rsi
+    call obj_find
+    pop rsi
+    pop rdi
+    test rax, rax
+    jnz .yes
+    mov rdi, [rdi + O_PROTO]
+    jmp .l
+.yes:
+    mov eax, 1
+    ret
+.no:
+    xor eax, eax
+    ret
+
+; __mutOn(b): dopo ogni proprieta' del nodo scritta (innerHTML, id...) si chiama __mutSet(el, chiave)
+nat_muton:
+    mov rdi, [rsi]
+    call to_bool
+    mov [mut_on], al
+    mov rax, V_UNDEF
+    ret
+
+%include "shadow.inc"
 
 ; unwrap: rdi = valore -> rax = nodo, 0 se non e' un elemento
 unwrap:
@@ -1316,6 +1440,14 @@ dom_hook_get:
     inc ecx
     jmp .s
 .found:
+    push rcx
+    mov rdi, rbx
+    mov rsi, r12
+    call hook_skip
+    pop rcx
+    test eax, eax
+    jnz .no
+    mov rdi, [rbx + O_X]
     shl ecx, 4
     lea rax, [getter_tab]
     mov rax, [rax + rcx + 8]
@@ -1392,12 +1524,29 @@ dom_hook_set:
     inc ecx
     jmp .s
 .found:
+    push rcx
+    mov rdi, rbx
+    mov rsi, r12
+    call hook_skip
+    pop rcx
+    test eax, eax
+    jnz .no
+    mov rdi, [rbx + O_X]
     shl ecx, 4
     lea rax, [setter_tab]
     mov rax, [rax + rcx + 8]
     mov rsi, rbx
     mov rdx, r13
     call rax
+    cmp byte [mut_on], 0
+    je .out
+    push rax
+    push rax
+    mov rdi, rbx                ; MutationObserver e custom elements: __mutSet(el, chiave)
+    mov rsi, r12
+    call mut_notify
+    pop rax
+    pop rax
     jmp .out
 .no:
     xor eax, eax
@@ -1446,6 +1595,33 @@ dom_hook_set:
     mov byte [nav_flag], 1
     mov eax, 1
     jmp .out
+
+; mut_notify: rdi = oggetto dell'elemento, rsi = chiave (stringa interna)
+mut_notify:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rsi
+    lea rdi, [c_mutset]
+    call find_global
+    test edx, edx
+    jz .r
+    mov rcx, STR_TAG
+    or r12, rcx
+    mov rcx, OBJ_TAG
+    or rbx, rcx
+    push r12
+    push rbx
+    mov rdi, rax
+    mov rsi, V_UNDEF
+    mov rdx, rsp
+    mov ecx, 2
+    call js_call_safe
+    add rsp, 16
+.r:
+    pop r12
+    pop rbx
+    ret
 
 ; ---------------------------------------------------------------------------------
 ;  Metodi
@@ -1816,6 +1992,7 @@ clone_node:
     mov [r13 + N_JS], rax
     mov [r13 + N_STYLE], rax
     mov [r13 + N_HANDLERS], rax
+    mov [r13 + N_SHADOW], rax
     mov [r13 + N_ATTRS], rax
     lea r14, [r13 + N_ATTRS]
     mov rax, [rbx + N_ATTRS]
@@ -3296,6 +3473,9 @@ js_dom_init:
     DEFN [global_obj], "__runScriptEl", nat_runscriptel
     DEFN [global_obj], "__scriptStarted", nat_scriptstarted
     DEFN [global_obj], "__utf8enc", nat_utf8enc
+    DEFN [global_obj], "__nodeProtos", nat_nodeprotos
+    DEFN [global_obj], "__setShadow", nat_setshadow
+    DEFN [global_obj], "__mutOn", nat_muton
     ; document
     mov rdi, [dom_root]
     test rdi, rdi
