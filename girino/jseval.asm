@@ -1131,6 +1131,7 @@ call_function:
     push r13
     push r14
     push r15
+    mov [cf_callee], rdi        ; (per il messaggio d'errore)
     mov rax, rdi
     shr rax, 48
     cmp eax, 0xFFFB
@@ -1415,9 +1416,14 @@ call_function:
     call px_call
     add rsp, 24
     jmp .out
-.notfn:
-    lea rdi, [m_notfunc]
-    call throw_type
+.notfn:                         ; "undefined is not a function" (il tipo del valore: non c'e' un nome)
+    mov rdi, [cf_callee]
+    call js_typeof
+    mov rdi, rax
+    mov rcx, PTR_MASK
+    and rdi, rcx
+    add rdi, JS_DATA
+    call throw_not_function_str
 .out:
     pop r15
     pop r14
@@ -1829,6 +1835,7 @@ gen_starting: resd 2
 gen_result: resq 1
 parent_kw:  resq 1
 home_kw:    resq 1
+cf_callee:  resq 1
 protok_kw:  resq 1
 class_kw:   resq 1
 cs_kw:      resq 1

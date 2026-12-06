@@ -13,7 +13,8 @@ bits 64
 extern tpl_expr_end
 extern palloc, str_new, intern_c, intern_bytes, str_escape
 extern next_token, lex_set, throw_syntax, script_id
-extern lx_pos, lx_end, tok_type, tok_nl, tok_val, tok_len, lx_line
+extern lx_pos, lx_end, tok_type, tok_nl, tok_val, tok_len, lx_line, lx_beg, tok_start
+global col_mode
 
 %assign kwi 0
 %macro KW 1
@@ -87,7 +88,8 @@ decl_count:     resq 1
 catch_name:     resq 1
 func_count:     resq 1
 uses_args:      resq 1
-saw_super:      resq 1          ; un 'super' nell'oggetto letterale che si sta leggendo
+saw_super:      resq 1
+col_mode:       resb 8          ; GIRINO_COL          ; un 'super' nell'oggetto letterale che si sta leggendo
 in_gen:         resq 1
 in_strict:      resq 1          ; dentro codice strict ("use strict", classi)
 in_async:       resq 1
@@ -135,12 +137,29 @@ node_new:                       ; edi = tipo -> rax
     pop rdi
     mov [rax], edi
     mov rcx, [lx_line]
+    cmp byte [col_mode], 0
+    jne .col
+.ln:
     and ecx, 0xFFFFF
     mov edi, [script_id]        ; script nei 12 bit alti (per i messaggi d'errore)
     shl edi, 20
     or ecx, edi
     mov [rax + JN_LINE], ecx
     ret
+.col:                           ; colonna del token (1 = primo carattere della riga): per il codice minificato
+    mov rdx, [tok_start]
+    mov rcx, rdx
+.cl:
+    cmp rcx, [lx_beg]
+    jbe .cd
+    cmp byte [rcx - 1], 10
+    je .cd
+    dec rcx
+    jmp .cl
+.cd:
+    sub rdx, rcx
+    lea rcx, [rdx + 1]
+    jmp .ln
 
 ; macro: salta a LBL se il token non e' la punteggiatura C
 %macro IFNP 2

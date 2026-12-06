@@ -8,6 +8,7 @@ bits 64
 extern rt_init, read_file, html_parse, out_str, out_cstr, out_char, out_num, out_flush, fatal
 extern js_page_init, js_lib_init, js_run_script, js_dom_init, dom_run_scripts, dom_fire_load, dom_root, timers_run, dom_dirty
 extern view_w, pf_page, nav_pending, nav_post_arm, pending_nav, req_method
+extern col_mode
 extern frame_main, tab_main, gui_main, str_eq_c, cstr_len, parse_uint, css_collect, page_layout_sh, page_layout, page_h, page_bg
 
 section .rodata
@@ -23,6 +24,7 @@ o_pcm:      db "--pcm", 0
 o_shot:     db "--shot", 0
 s_fontenv:  db "GIRINO_FONT="
 s_traceenv: db "GIRINO_TRACE="
+s_colenv:   db "GIRINO_COL="
 s_caenv:    db "GIRINO_CA="
 s_insenv:   db "GIRINO_INSECURE=1", 0
 s_procfont: db "/proc/font", 0
@@ -83,6 +85,13 @@ _start:
     jne .tnext
     mov byte [js_trace], 1
 .tnext:
+    mov rdi, [rbx]                  ; GIRINO_COL=1: negli errori la colonna al posto della riga
+    lea rsi, [s_colenv]
+    mov ecx, 11
+    repe cmpsb
+    jne .tnext2
+    mov byte [col_mode], 1
+.tnext2:
     add rbx, 8
     jmp .tenv
 .tdone:
