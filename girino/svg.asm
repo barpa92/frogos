@@ -108,6 +108,9 @@ a_x1:       db "x1", 0
 a_href:     db "href", 0
 a_stopc:    db "stop-color", 0
 a_style:    db "style", 0
+a_display:  db "display", 0
+k_fill:     db "fill", 0
+k_stroke:   db "stroke", 0
 a_xhref:    db "xlink:href", 0
 a_y1:       db "y1", 0
 a_x2:       db "x2", 0
@@ -797,6 +800,7 @@ svg_el:
     rep movsb
     mov rdi, rbx
     call paint_update
+    jc .restore                 ; style="display:none"
     call svg_transform
     TAGIS "g"
     jz .group
@@ -1031,10 +1035,16 @@ paint_update:
 .so:
     lea rsi, [a_sop]
     call .mul
-    jc .out
+    jc .sty
     mulsd xmm0, [st_sop]
     movsd [st_sop], xmm0
+.sty:
+    mov rdi, rbx
+    call style_decls
+    jmp .r
 .out:
+    clc
+.r:
     pop r12
     pop rbx
     ret
@@ -1065,13 +1075,206 @@ paint_update:
     stc
     ret
 
+; style_decls: rdi = rbx = elemento: le proprieta' dell'SVG scritte in style="..." (come le salva
+; Inkscape: fill:url(#...), opacity, display:none). Il CSS della pagina le ha gia' viste, ma senza
+; url() e per un SVG usato come immagine non c'e' CSS. -> CF = 1 se display:none
+style_decls:
+    push r12
+    push r13
+    push r14
+    push r15
+    lea rsi, [a_style]
+    call get_attr
+    test rax, rax
+    jz .no
+    mov r12, rax                ; cursore
+    lea r13, [rax + rdx]        ; fine
+.decl:
+    cmp r12, r13
+    jae .no
+    cmp byte [r12], ' '
+    ja .nm
+    inc r12
+    jmp .decl
+.nm:
+    mov r14, r12                ; nome
+.n1:
+    cmp r12, r13
+    jae .no
+    cmp byte [r12], ':'
+    je .n2
+    cmp byte [r12], ';'
+    je .skip
+    inc r12
+    jmp .n1
+.n2:
+    mov r15, r12
+    sub r15, r14                ; lunghezza del nome
+    inc r12
+.v0:
+    cmp r12, r13
+    jae .no
+    cmp byte [r12], ' '
+    ja .v1
+    inc r12
+    jmp .v0
+.v1:
+    mov rsi, r12                ; valore fino a ';'
+.v2:
+    cmp r12, r13
+    jae .v3
+    cmp byte [r12], ';'
+    je .v3
+    inc r12
+    jmp .v2
+.v3:
+    mov rdx, r12
+.vt:                            ; spazi in coda
+    cmp rdx, rsi
+    jbe .v4
+    cmp byte [rdx - 1], ' '
+    ja .v4
+    dec rdx
+    jmp .vt
+.v4:
+    sub rdx, rsi
+    push rsi
+    push rdx
+    lea rdi, [k_fill]
+    call .name
+    jne .p1
+    pop rdx
+    pop rsi
+    call paint_val
+    jc .next
+    mov [st_fill], eax
+    mov [st_fcur], dl
+    jmp .next
+.p1:
+    lea rdi, [k_stroke]
+    call .name
+    jne .p2
+    pop rdx
+    pop rsi
+    call paint_val
+    jc .next
+    mov [st_stroke], eax
+    mov [st_scur], dl
+    jmp .next
+.p2:
+    lea rdi, [a_sw]
+    call .name
+    jne .p3
+    pop rdx
+    pop rsi
+    add rdx, rsi
+    call svg_num
+    jc .next
+    movsd [st_sw], xmm0
+    jmp .next
+.p3:
+    lea rdi, [a_display]
+    call .name
+    jne .p4
+    pop rdx
+    pop rsi
+    cmp rdx, 4
+    jne .next
+    lea rdi, [k_none]
+    mov ecx, 4
+    call eq_ci
+    jne .next
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    stc
+    ret
+.p4:
+    lea rdi, [a_op]             ; opacity, fill-opacity, stroke-opacity
+    call .name
+    mov r8d, 3
+    je .op
+    lea rdi, [a_fop]
+    call .name
+    mov r8d, 1
+    je .op
+    lea rdi, [a_sop]
+    call .name
+    mov r8d, 2
+    je .op
+    pop rdx
+    pop rsi
+    jmp .next
+.op:
+    pop rdx
+    pop rsi
+    add rdx, rsi
+    push r8
+    call svg_num
+    pop r8
+    jc .next
+    xorpd xmm1, xmm1
+    maxsd xmm0, xmm1
+    minsd xmm0, [d_one]
+    test r8d, 1
+    jz .o2
+    movsd xmm1, [st_fop]
+    mulsd xmm1, xmm0
+    movsd [st_fop], xmm1
+.o2:
+    test r8d, 2
+    jz .next
+    movsd xmm1, [st_sop]
+    mulsd xmm1, xmm0
+    movsd [st_sop], xmm1
+.next:
+.skip:
+    cmp r12, r13
+    jae .no
+    cmp byte [r12], ';'
+    je .sk1
+    inc r12
+    jmp .skip
+.sk1:
+    inc r12
+    jmp .decl
+.no:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    clc
+    ret
+; .name: rdi = nome (C, minuscolo) -> ZF = 1 se e' il nome della dichiarazione (r14, r15)
+.name:
+    xor ecx, ecx
+.nl:
+    cmp rcx, r15
+    jae .ne
+    movzx eax, byte [r14 + rcx]
+    or eax, 0x20
+    cmp al, [rdi + rcx]
+    jne .r
+    inc rcx
+    jmp .nl
+.ne:
+    cmp byte [rdi + rcx], 0
+.r:
+    ret
+
 ; attr_paint: rbx = elemento, rsi = nome -> eax = colore, dl = currentColor (CF = non c'e' / non si sa)
 attr_paint:
     mov rdi, rbx
     call get_attr
     test rax, rax
-    jz .no
+    jnz .v
+    stc
+    ret
+.v:
     mov rsi, rax
+; paint_val: rsi = valore, rdx = byte, rbx = elemento -> come attr_paint
+paint_val:
 .t:                             ; spazi in testa
     test rdx, rdx
     jz .no
@@ -1160,6 +1363,7 @@ grad_color:
     call svg_find_id
     test rax, rax
     jz .no
+.chain:
     xor ecx, ecx                ; fermate
     mov rdx, [rax + N_FIRST]
     mov r8, rdx
@@ -1174,7 +1378,47 @@ grad_color:
     jmp .cnt
 .cd:
     test ecx, ecx
+    jnz .stops
+    inc r13d                    ; senza fermate: quelle del gradiente collegato (al massimo 4 salti)
+    cmp r13d, 0x40000004
+    jae .no
+    cmp r13d, 0x40000000
+    jae .ch1
+    mov r13d, 0x40000000
+.ch1:
+    push rax
+    mov rdi, rax
+    lea rsi, [a_xhref]
+    call get_attr
+    pop rdi
+    test rax, rax
+    jnz .ch2
+    push rdi
+    lea rsi, [a_href]
+    call get_attr
+    pop rdi
+    test rax, rax
     jz .no
+.ch2:
+    cmp rdx, 2
+    jb .no
+    cmp byte [rax], '#'
+    jne .no
+    lea rsi, [rax + 1]
+    dec rdx
+    mov rdi, rbx
+.up2:
+    mov rax, [rdi + N_PARENT]
+    test rax, rax
+    jz .top2
+    mov rdi, rax
+    jmp .up2
+.top2:
+    call svg_find_id
+    test rax, rax
+    jz .no
+    jmp .chain
+.stops:
     shr ecx, 1                  ; quella di mezzo
 .pick:
     cmp dword [r8 + N_TYPE], NT_ELEMENT
