@@ -73,7 +73,7 @@ s_http:     db "http://", 0
 s_https:    db "https://", 0
 r_get:      db "GET ", 0
 r_mid:      db " HTTP/1.1", 13, 10, "Host: ", 0
-r_tail:     db 13, 10, "User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0 Girino/0.2", 13, 10
+r_tail:     db 13, 10, "User-Agent: Girino/0.2 (FrogOS; x86_64)", 13, 10
             db "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8", 13, 10
             db "Accept-Language: it-IT,it;q=0.9,en-US;q=0.6,en;q=0.4", 13, 10
             db "Accept-Encoding: gzip, deflate, br", 13, 10

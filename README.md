@@ -755,7 +755,7 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   Mancano `contentWindow`/`postMessage` tra padre e figlio.
 - **Rete**: HTTP/1.1 con DNS, redirect, chunked, gzip/deflate e **Brotli** (`brotli.asm`, RFC 7932: dizionario
   statico e trasformazioni generati dal testo dell'RFC con `tools/brotligen.py`, CRC controllati; prova contro node:
-  `python3 girino/tests/brotli.py`); intestazioni da Firefox 140 (`User-Agent` con `Girino/0.2`, `Accept-Language: it-IT`); la lettura si ferma
+  `python3 girino/tests/brotli.py`); intestazioni come Firefox 140 ma `User-Agent: Girino/0.2 (FrogOS; x86_64)` (girino si presenta per quello che e'), `Accept-Language: it-IT`; la lettura si ferma
   a Content-Length o all'ultimo pezzo anche se il server non chiude; **keep-alive**: dopo una risposta HTTP/1.1
   di lunghezza nota (e senza `Connection: close`) la connessione, anche TLS, resta aperta e la richiesta
   successiva allo stesso server la riusa (se il server l'ha chiusa nel frattempo si riparte con una nuova;

@@ -187,7 +187,7 @@ for path, atteso in casi:
     male += not ok
     print("%s %-16s %5.1f s  %7d byte  %s" % ("ok  " if ok else "MALE", path, dt, len(r.stdout), r.stderr.decode(errors="replace").strip()[:70]))
 r = subprocess.run([G, "--get", "http://127.0.0.1:%d/eco-intestazioni" % port], capture_output=True, env=env, timeout=60)
-ok = b"Accept-Encoding: gzip, deflate, br" in r.stdout and b"Accept-Language: it" in r.stdout and b"Firefox/140" in r.stdout
+ok = b"Accept-Encoding: gzip, deflate, br" in r.stdout and b"Accept-Language: it" in r.stdout and b"User-Agent: Girino/0.2" in r.stdout
 male += not ok
 print("%s %-16s %s" % ("ok  " if ok else "MALE", "intestazioni", r.stdout.decode(errors="replace").split("\r\n")[2:6]))
 r = subprocess.run([G, "--run", "http://127.0.0.1:%d/ck/js" % port, "800"], capture_output=True, env=env, timeout=60)
