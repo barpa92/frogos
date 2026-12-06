@@ -1889,7 +1889,7 @@ if (__traceOn()) window.addEventListener('load', function () {
   }
   Object.getOwnPropertyDescriptor = function (o, k) {
     var d = GOPD(o, k);
-    if (d === undefined && o === __EP && G.indexOf(k) >= 0) d = cache[k] || (cache[k] = mk(k));
+    if (d === undefined && (o === __EP || globalThis.__domProtos && __domProtos.indexOf(o) >= 0) && G.indexOf(k) >= 0) d = cache[k] || (cache[k] = mk(k));
     return d;
   };
 })();
@@ -2049,6 +2049,37 @@ if (__traceOn()) window.addEventListener('load', function () {
   function DOMStringMap() { illegal(); }
   G.DOMStringMap = DOMStringMap;
   try { var ds = document.createElement('div').dataset; if (ds && typeof ds === 'object') SP(ds, DOMStringMap.prototype); } catch (e) {}
+  // i metodi stanno tutti su __EP (Node.prototype); i polyfill (webcomponents, ShadyDOM) cercano le
+  // proprieta' "proprie" dell'interfaccia giusta (Element.prototype.matches...): copie con lo stesso valore
+  var ELM = ['getAttribute', 'setAttribute', 'removeAttribute', 'hasAttribute', 'hasAttributes', 'toggleAttribute',
+    'getAttributeNames', 'getAttributeNS', 'setAttributeNS', 'removeAttributeNS', 'hasAttributeNS', 'matches', 'closest',
+    'querySelector', 'querySelectorAll', 'getElementsByTagName', 'getElementsByClassName', 'append', 'prepend', 'before',
+    'after', 'replaceWith', 'remove', 'insertAdjacentHTML', 'insertAdjacentElement', 'insertAdjacentText',
+    'getBoundingClientRect', 'getClientRects', 'scrollIntoView', 'scrollTo', 'scrollBy', 'animate', 'getAnimations',
+    'setPointerCapture', 'releasePointerCapture', 'hasPointerCapture', 'requestFullscreen', 'checkVisibility',
+    'webkitMatchesSelector'];
+  var HEM = ['click', 'focus', 'blur'], NDM = ['appendChild', 'insertBefore', 'removeChild', 'replaceChild', 'cloneNode',
+    'contains', 'hasChildNodes', 'normalize', 'isEqualNode', 'isSameNode'];
+  if (!EP.webkitMatchesSelector) EP.webkitMatchesSelector = EP.matches;
+  if (!EP.isSameNode) EP.isSameNode = function (o) { return this === o; };
+  if (!EP.normalize) EP.normalize = function () {};
+  if (!EP.isEqualNode) EP.isEqualNode = function (o) { return !!o && this.nodeType === o.nodeType && (this.nodeType === 1 ? this.outerHTML === o.outerHTML : this.nodeValue === o.nodeValue); };
+  if (!EP.insertAdjacentElement) EP.insertAdjacentElement = function (w, el) {
+    w = String(w).toLowerCase();
+    if (w === 'beforebegin') { if (!this.parentNode) return null; this.parentNode.insertBefore(el, this); }
+    else if (w === 'afterbegin') this.insertBefore(el, this.firstChild);
+    else if (w === 'beforeend') this.appendChild(el);
+    else if (w === 'afterend') { if (!this.parentNode) return null; this.parentNode.insertBefore(el, this.nextSibling); }
+    return el;
+  };
+  if (!EP.insertAdjacentText) EP.insertAdjacentText = function (w, t) { this.insertAdjacentElement(w, document.createTextNode(t)); };
+  if (!EP.scrollTo) EP.scrollTo = EP.scrollBy = function () {};
+  G.__domProtos = [Element.prototype, HTMLElement.prototype, Document.prototype];
+  var copies = [];
+  function own(P, names) { names.forEach(function (n) { if (typeof EP[n] === 'function') { P[n] = EP[n]; copies.push([P, n]); } }); }
+  own(Element.prototype, ELM); own(HTMLElement.prototype, HEM); own(CharacterData.prototype, ['before', 'after', 'replaceWith', 'remove']);
+  // EP stesso resta con tutto; setM aggiorna anche le copie (agganci di MutationObserver)
+  function setM(n, f) { EP[n] = f; for (var i = 0; i < copies.length; i++) if (copies[i][1] === n) copies[i][0][n] = f; }
   // ---- utilita' composte (shadow DOM) ----
   function isSR(n) { return n !== null && typeof n === 'object' && n.__host !== undefined && n.nodeType === 11; }
   function connected(n) {
@@ -2394,26 +2425,26 @@ if (__traceOn()) window.addEventListener('load', function () {
       removed(this, n, c, pv, nx);
       return r;
     };
-    EP.remove = function () { var p = this.parentNode; if (p) p.removeChild(this); };
+    setM('remove', function () { var p = this.parentNode; if (p) p.removeChild(this); });
     function attrChanged(el, name, old, val) {
       record('attributes', el, { attributeName: name, old: old });
       var d = el.__ced;
       if (el.__ce === 2 && d && d.attributeChangedCallback && d.observed.indexOf(name) >= 0) call(el, 'attributeChangedCallback', [name, old, val, null]);
       if (name === 'slot' && el.parentNode && el.parentNode.__sr) slotChange(el.parentNode);
     }
-    EP.setAttribute = function (n, v) {
+    setM('setAttribute', function (n, v) {
       n = String(n).toLowerCase();
       var old = this.getAttribute(n);
       sa.call(this, n, v);
       attrChanged(this, n, old, this.getAttribute(n));
-    };
-    EP.removeAttribute = function (n) {
+    });
+    setM('removeAttribute', function (n) {
       n = String(n).toLowerCase();
       var old = this.getAttribute(n);
       if (old === null) return;
       ra.call(this, n);
       attrChanged(this, n, old, null);
-    };
+    });
     // proprieta' scritte dall'assembly (innerHTML, textContent, id, className...)
     var attrKeys = { id: 'id', className: 'class', href: 'href', src: 'src', type: 'type', name: 'name', title: 'title', alt: 'alt',
       placeholder: 'placeholder', checked: 'checked', disabled: 'disabled', value: 'value', style: 'style' };
