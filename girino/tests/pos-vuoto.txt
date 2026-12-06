@@ -1,0 +1,3 @@
+pagina altezza=68 sfondo=#ffffff
+TESTO 8 16 47 10 #000000 655616 "ciao mondo"
+TESTO 8 42 56 10 #000000 655616 "seconda riga"

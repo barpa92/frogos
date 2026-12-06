@@ -3619,6 +3619,15 @@ apply_decls:
     mov r8, rsi
     mov r9, rdx
 .nosub:
+    mov rsi, r8                 ; valore vuoto ("opacity:;"): dichiarazione non valida, ignorata
+.emp:
+    cmp rsi, r9
+    jae .unknown
+    cmp byte [rsi], ' '
+    ja .nemp
+    inc rsi
+    jmp .emp
+.nemp:
     mov r10, props
     xor r11d, r11d
 .find:
