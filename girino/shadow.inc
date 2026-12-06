@@ -20,7 +20,7 @@ sh_log:     resq 2 * SH_MAX         ; (indirizzo, valore vecchio)
 sh_n:       resq 1
 sh_tmp:     resq SH_TMAX
 sh_tn:      resq 1
-sh_on:      resb 1                  ; e' mai stata creata una shadow root?
+sh_on:      resq 1                  ; e' mai stata creata una shadow root?
 
 section .rodata
 c_slot_s:   db "slot", 0

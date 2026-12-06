@@ -19,7 +19,7 @@ env_ptr: resq 1
 proto_map: resq 1               ; __nodeProtos: mappa e 5 prototipi, poi la fermata (in quest'ordine)
 proto_slots: resq 5
 stop_proto: resq 1
-mut_on: resb 1
+mut_on: resq 1
 section .text
 extern js_run_script, global_obj, proto_object, str_empty, hook_get, hook_set, throw_type
 extern node_new, node_append, node_remove, get_attr, set_attr, tag_lookup, text_node_new, html_parse
@@ -97,6 +97,7 @@ setter_keys:    resq 40
 style_obj_cache: resq 1
 url_buf:        resb 2048
 ts_buf:         resq 2
+alignb 8
 timers:         resb 64 * 48
 timer_seq:      resq 1
 nav_back:       resb 8
@@ -1612,11 +1613,11 @@ mut_notify:
     or rbx, rcx
     push r12
     push rbx
-    mov rdi, rax
-    mov rsi, V_UNDEF
+    mov rdi, rax                ; siamo dentro uno script: chiamata diretta (niente js_call_safe, che
+    mov rsi, V_UNDEF            ; svuoterebbe le micro-attivita' a meta' dello script)
     mov rdx, rsp
     mov ecx, 2
-    call js_call_safe
+    call call_function
     add rsp, 16
 .r:
     pop r12
