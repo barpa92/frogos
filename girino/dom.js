@@ -651,6 +651,7 @@ Response.redirect = function (u, st) { return new Response(null, { status: st ||
 function __http(url, method, headers, body) {
   var b = __bodyOf(body, headers);
   if (method === 'GET' || method === 'HEAD') b = null;
+  else if (b === null) b = new ArrayBuffer(0);   // POST senza corpo: Content-Length: 0 (altrimenti 411)
   var ab = __fetchX(url, method, __hdrText(headers), b, true, ArrayBuffer.prototype);
   if (ab === null) { if (__traceOn()) console.log('HTTP ' + method + ' ' + url + ' -> errore'); return null; }
   var m = __fetchMeta(), p = __parseResp(m[1]);
