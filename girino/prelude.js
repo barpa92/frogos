@@ -60,7 +60,7 @@ Object.defineProperty = function (o, k, d) {
     // un oggetto semplice: il valore sostituisce l'accessore senza chiamarne il setter (anche ereditato)
     if (typeof o === 'object' && o !== null && !Array.isArray(o) && !(typeof ArrayBuffer === "function" && ArrayBuffer.isView(o)) && !(typeof __EP === 'object' && __EP.isPrototypeOf(o)) && o !== globalThis
         || typeof o === 'function') __defacc(o, k, d.value, 0);
-    else o[k] = d.value;
+    else { var r = __getacc(o, k); if (r !== undefined && r.length === 2) delete o[k]; o[k] = d.value; }   // window, elementi, array
   }
   return o;
 };

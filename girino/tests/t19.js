@@ -42,3 +42,8 @@ Object.defineProperty(q, 'y', { value: 3, enumerable: true }); console.log(q.y, 
 function F() {} Object.defineProperty(F, 'name', { value: 'G' }); Object.defineProperty(F, 'k', { value: 2 }); console.log(F.k);
 var a = []; Object.defineProperty(a, 0, { value: 9, writable: true, enumerable: true, configurable: true }); console.log(a.length, a[0]);
 })();
+(function () {
+var n = 0;
+Object.defineProperty(globalThis, 'zz', { configurable: true, get: function () { return 1; }, set: function (v) { n++; Object.defineProperty(globalThis, 'zz', { value: v, writable: true, configurable: true, enumerable: true }); } });
+globalThis.zz = 7; console.log(zz, n, globalThis.zz);
+})();
