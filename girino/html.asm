@@ -683,7 +683,7 @@ html_parse_raw:
     mov byte [keep_cm], 1       ; frammenti (innerHTML): i commenti restano nodi (Svelte, Vue li usano come ancore)
     test r15, r15
     jnz .have
-    mov byte [keep_cm], 0
+    mov byte [keep_cm], 1       ; anche nel documento (React: <!--$?--> dei confini Suspense)
     mov edi, NT_DOCUMENT
     xor esi, esi
     call node_new

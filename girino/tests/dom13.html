@@ -1,0 +1,14 @@
+<!-- i commenti del documento sono nodi (React: confini Suspense <!--$?--> completati da $RC) -->
+<div id=r><!--$?--><template id="B:0"></template><p>attesa</p><!--/$--></div>
+<div hidden id="S:0"><p>contenuto</p></div>
+<script>
+var t = document.getElementById('B:0'), c = t.previousSibling;
+console.log('dom:', c.nodeType, c.data, c.nodeName, document.getElementById('r').childNodes.length);
+// come completeBoundary di React
+var s = document.getElementById('S:0'); s.parentNode.removeChild(s);
+var par = c.parentNode, n = c.nextSibling, d = 0;
+do { if (n && n.nodeType === 8) { if (n.data === '/$') { if (d === 0) break; d--; } else if (n.data[0] === '$') d++; } var nx = n.nextSibling; par.removeChild(n); n = nx; } while (n);
+while (s.firstChild) par.insertBefore(s.firstChild, n);
+c.data = '$';
+console.log('dom:', document.getElementById('r').textContent, document.getElementById('r').childNodes.length);
+</script>
