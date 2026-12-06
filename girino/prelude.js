@@ -7,6 +7,7 @@ Symbol.hasInstance = "\x02Symbol.hasInstance\x03w";
 Symbol.toPrimitive = "\x02Symbol.toPrimitive\x03w";
 Symbol.toStringTag = "\x02Symbol.toStringTag\x03w";
 Symbol.species = "\x02Symbol.species\x03w";
+Symbol.match = "\x02Symbol.match\x03w"; Symbol.matchAll = "\x02Symbol.matchAll\x03w"; Symbol.replace = "\x02Symbol.replace\x03w"; Symbol.search = "\x02Symbol.search\x03w"; Symbol.split = "\x02Symbol.split\x03w"; Symbol.isConcatSpreadable = "\x02Symbol.isConcatSpreadable\x03w";
 var __symreg = {};
 Symbol.for = function (k) { return __symreg[k] || (__symreg[k] = Symbol(k)); };
 Symbol.keyFor = function (s) { var k = __keys(__symreg), i; for (i = 0; i < k.length; i++) if (__symreg[k[i]] === s) return k[i]; return undefined; };
@@ -1300,8 +1301,58 @@ function __asyncGenRun(g) {
 }
 
 // ---- RegExp: motore a backtracking (continuazioni), compilato in funzioni --------------------------
+var __rxLastS = null, __rxLastA = [];
+// \p{...}: proprieta' Unicode per intervalli (approssimate: le scritture e le categorie principali)
+var __UP = (function () {
+  function R(a) { return function (c) { for (var i = 0; i < a.length; i += 2) { if (c < a[i]) return false; if (c <= a[i + 1]) return true; } return false; }; }
+  var Lu = function (c) { return (c >= 65 && c <= 90) || (c >= 0xC0 && c <= 0xDE && c !== 0xD7) || (c >= 0x100 && c <= 0x17F && c % 2 === 0 && c !== 0x138) || (c >= 0x391 && c <= 0x3A9) || (c >= 0x400 && c <= 0x42F) || (c >= 0x460 && c <= 0x4FF && c % 2 === 0) || (c >= 0x1E00 && c <= 0x1EFF && c % 2 === 0) || (c >= 0x1F08 && c <= 0x1F0F) || (c >= 0x1F18 && c <= 0x1F1D) || (c >= 0x1F28 && c <= 0x1F2F) || (c >= 0x1F38 && c <= 0x1F3F) || (c >= 0x1F48 && c <= 0x1F4D) || (c >= 0x1F68 && c <= 0x1F6F) || (c >= 0xFF21 && c <= 0xFF3A); };
+  var Ll = function (c) { return (c >= 97 && c <= 122) || c === 0xB5 || (c >= 0xDF && c <= 0xFF && c !== 0xF7) || (c >= 0x100 && c <= 0x17F && (c % 2 === 1 || c === 0x138)) || (c >= 0x3AC && c <= 0x3CE) || (c >= 0x430 && c <= 0x45F) || (c >= 0x460 && c <= 0x4FF && c % 2 === 1) || (c >= 0x1E00 && c <= 0x1EFF && c % 2 === 1) || (c >= 0x1F00 && c <= 0x1F07) || (c >= 0x1F10 && c <= 0x1F15) || (c >= 0x1F20 && c <= 0x1F27) || (c >= 0x1F30 && c <= 0x1F37) || (c >= 0x1F40 && c <= 0x1F45) || (c >= 0x1F50 && c <= 0x1F57) || (c >= 0x1F60 && c <= 0x1F67) || (c >= 0x1F70 && c <= 0x1F7D) || (c >= 0x1FB0 && c <= 0x1FB7) || (c >= 0x1FC2 && c <= 0x1FC7) || (c >= 0x1FD0 && c <= 0x1FD7) || (c >= 0x1FE0 && c <= 0x1FE7) || (c >= 0x1FF2 && c <= 0x1FF7) || (c >= 0xFF41 && c <= 0xFF5A); };
+  var L = R([65, 90, 97, 122, 0xAA, 0xAA, 0xB5, 0xB5, 0xBA, 0xBA, 0xC0, 0xD6, 0xD8, 0xF6, 0xF8, 0x2C1, 0x2C6, 0x2D1, 0x370, 0x374, 0x376, 0x37D, 0x386, 0x386, 0x388, 0x3FF,
+    0x400, 0x481, 0x48A, 0x52F, 0x531, 0x587, 0x5D0, 0x5EA, 0x620, 0x64A, 0x671, 0x6D3, 0x904, 0x939, 0x93D, 0x93D, 0x950, 0x950, 0x958, 0x961, 0x980, 0xDFF, 0xE01, 0xE30,
+    0x10A0, 0x10FF, 0x1100, 0x11FF, 0x1E00, 0x1FFF, 0x2C00, 0x2DFF, 0x3041, 0x3096, 0x30A1, 0x30FA, 0x3105, 0x312F, 0x3400, 0x4DBF, 0x4E00, 0x9FFF, 0xA000, 0xA48C,
+    0xAC00, 0xD7A3, 0xF900, 0xFAFF, 0xFF21, 0xFF3A, 0xFF41, 0xFF5A, 0xFF66, 0xFFDC, 0x20000, 0x3134F]);
+  var Nd = R([48, 57, 0x660, 0x669, 0x6F0, 0x6F9, 0x966, 0x96F, 0x9E6, 0x9EF, 0xE50, 0xE59, 0xFF10, 0xFF19, 0x1D7CE, 0x1D7FF]);
+  var N = function (c) { return Nd(c) || c === 0xB2 || c === 0xB3 || c === 0xB9 || (c >= 0xBC && c <= 0xBE) || (c >= 0x2150 && c <= 0x2189) || (c >= 0x2460 && c <= 0x249B) || (c >= 0x3021 && c <= 0x3029); };
+  var P = R([33, 35, 37, 42, 44, 47, 58, 59, 63, 64, 91, 93, 95, 95, 123, 123, 125, 125, 0xA1, 0xA1, 0xA7, 0xA7, 0xAB, 0xAB, 0xB6, 0xB7, 0xBB, 0xBB, 0xBF, 0xBF,
+    0x37E, 0x37E, 0x387, 0x387, 0x55A, 0x55F, 0x589, 0x58A, 0x5BE, 0x5BE, 0x60C, 0x60D, 0x61B, 0x61F, 0x964, 0x965, 0x2010, 0x2027, 0x2030, 0x2043, 0x2045, 0x2051, 0x2053, 0x205E,
+    0x2308, 0x230B, 0x2329, 0x232A, 0x3001, 0x3003, 0x3008, 0x3011, 0x3014, 0x301F, 0xFF01, 0xFF03, 0xFF05, 0xFF0A, 0xFF0C, 0xFF0F, 0xFF1A, 0xFF1B, 0xFF1F, 0xFF20]);
+  var S = R([36, 36, 43, 43, 60, 62, 94, 94, 96, 96, 124, 124, 126, 126, 0xA2, 0xA6, 0xA8, 0xA9, 0xAC, 0xAC, 0xAE, 0xB1, 0xB4, 0xB4, 0xB8, 0xB8, 0xD7, 0xD7, 0xF7, 0xF7,
+    0x2C2, 0x2C5, 0x20A0, 0x20C0, 0x2100, 0x2101, 0x2103, 0x2106, 0x2108, 0x2109, 0x2114, 0x2114, 0x2116, 0x2118, 0x2190, 0x2307, 0x230C, 0x2328, 0x232B, 0x2426,
+    0x2500, 0x2767, 0x2794, 0x27C4, 0x27C7, 0x27E5, 0x27F0, 0x2982, 0x2B00, 0x2BFF, 0x3004, 0x3004, 0x3012, 0x3013, 0x3020, 0x3020, 0x1F000, 0x1FAFF]);
+  var Z = function (c) { return c === 32 || c === 0xA0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200A) || c === 0x2028 || c === 0x2029 || c === 0x202F || c === 0x205F || c === 0x3000; };
+  var WS = function (c) { return Z(c) || (c >= 9 && c <= 13) || c === 0x85; };
+  var EP = R([0xA9, 0xA9, 0xAE, 0xAE, 0x203C, 0x203C, 0x2049, 0x2049, 0x2122, 0x2122, 0x2139, 0x2139, 0x2194, 0x21AA, 0x231A, 0x23FF, 0x24C2, 0x24C2, 0x25AA, 0x25FE,
+    0x2600, 0x27BF, 0x2934, 0x2935, 0x2B05, 0x2B55, 0x3030, 0x3030, 0x303D, 0x303D, 0x3297, 0x3297, 0x3299, 0x3299, 0x1F000, 0x1FAFF]);
+  var sc = {
+    Latin: R([65, 90, 97, 122, 0xAA, 0xAA, 0xBA, 0xBA, 0xC0, 0xD6, 0xD8, 0xF6, 0xF8, 0x24F, 0x1E00, 0x1EFF, 0x2C60, 0x2C7F, 0xA720, 0xA7FF, 0xFF21, 0xFF3A, 0xFF41, 0xFF5A]),
+    Greek: R([0x370, 0x373, 0x375, 0x377, 0x37A, 0x37D, 0x37F, 0x37F, 0x384, 0x384, 0x386, 0x386, 0x388, 0x3E1, 0x3F0, 0x3FF, 0x1F00, 0x1FFE]),
+    Cyrillic: R([0x400, 0x52F, 0x1C80, 0x1C88, 0x2DE0, 0x2DFF, 0xA640, 0xA69F]),
+    Armenian: R([0x531, 0x58A]), Hebrew: R([0x591, 0x5F4, 0xFB1D, 0xFB4F]), Arabic: R([0x600, 0x604, 0x606, 0x6FF, 0x750, 0x77F, 0x8A0, 0x8FF, 0xFB50, 0xFDFF, 0xFE70, 0xFEFC]),
+    Devanagari: R([0x900, 0x97F]), Thai: R([0xE01, 0xE5B]), Georgian: R([0x10A0, 0x10FF]), Hangul: R([0x1100, 0x11FF, 0x3131, 0x318E, 0xAC00, 0xD7A3]),
+    Hiragana: R([0x3041, 0x309F]), Katakana: R([0x30A0, 0x30FF, 0x31F0, 0x31FF, 0xFF66, 0xFF9D]),
+    Han: R([0x2E80, 0x2FDF, 0x3005, 0x3005, 0x3007, 0x3007, 0x3021, 0x3029, 0x3038, 0x303B, 0x3400, 0x4DBF, 0x4E00, 0x9FFF, 0xF900, 0xFAFF, 0x20000, 0x3134F])
+  };
+  var t = { L: L, Letter: L, Lu: Lu, Uppercase_Letter: Lu, Ll: Ll, Lowercase_Letter: Ll, Lt: function () { return false; }, Lm: R([0x2B0, 0x2C1, 0x2C6, 0x2D1, 0x3005, 0x3005]),
+    Lo: function (c) { return L(c) && !Lu(c) && !Ll(c); }, N: N, Number: N, Nd: Nd, Decimal_Number: Nd, digit: Nd, Nl: R([0x2160, 0x2188, 0x3007, 0x3007, 0x3021, 0x3029]), No: function (c) { return N(c) && !Nd(c); },
+    P: P, Punctuation: P, Pc: R([95, 95, 0x203F, 0x2040]), Pd: R([45, 45, 0x2010, 0x2015]), Ps: R([40, 40, 91, 91, 123, 123]), Pe: R([41, 41, 93, 93, 125, 125]),
+    S: S, Symbol: S, Sm: R([43, 43, 60, 62, 124, 124, 126, 126, 0xAC, 0xAC, 0xB1, 0xB1, 0xD7, 0xD7, 0xF7, 0xF7, 0x2190, 0x21FF, 0x2200, 0x22FF]),
+    Sc: R([36, 36, 0xA2, 0xA5, 0x20A0, 0x20C0]), Sk: R([94, 94, 96, 96, 0xA8, 0xA8, 0xAF, 0xAF, 0xB4, 0xB4, 0xB8, 0xB8]), So: function (c) { return S(c) && !t.Sm(c) && !t.Sc(c) && !t.Sk(c); },
+    Z: Z, Separator: Z, Zs: function (c) { return Z(c) && c !== 0x2028 && c !== 0x2029; }, Zl: function (c) { return c === 0x2028; }, Zp: function (c) { return c === 0x2029; },
+    C: function (c) { return c < 32 || (c >= 0x7F && c < 0xA0) || (c >= 0xD800 && c <= 0xDFFF); }, Cc: function (c) { return c < 32 || (c >= 0x7F && c < 0xA0); },
+    M: R([0x300, 0x36F, 0x483, 0x489, 0x591, 0x5BD, 0x610, 0x61A, 0x64B, 0x65F, 0x900, 0x903, 0x93A, 0x94F, 0x1AB0, 0x1AFF, 0x1DC0, 0x1DFF, 0x20D0, 0x20FF, 0xFE00, 0xFE0F, 0xFE20, 0xFE2F]),
+    Alphabetic: L, Alpha: L, Uppercase: Lu, Lowercase: Ll, White_Space: WS, space: WS, ASCII: function (c) { return c < 128; }, Any: function () { return true; },
+    Emoji: function (c) { return EP(c) || (c >= 48 && c <= 57) || c === 35 || c === 42; }, Extended_Pictographic: EP,
+    Emoji_Presentation: R([0x231A, 0x231B, 0x23E9, 0x23EC, 0x23F0, 0x23F0, 0x23F3, 0x23F3, 0x25FD, 0x25FE, 0x2614, 0x2615, 0x2648, 0x2653, 0x267F, 0x267F, 0x2693, 0x2693, 0x26A1, 0x26A1, 0x26AA, 0x26AB, 0x26BD, 0x26BE, 0x26C4, 0x26C5, 0x26CE, 0x26CE, 0x26D4, 0x26D4, 0x26EA, 0x26EA, 0x26F2, 0x26F5, 0x26FA, 0x26FA, 0x26FD, 0x26FD, 0x2705, 0x2705, 0x270A, 0x270B, 0x2728, 0x2728, 0x274C, 0x274C, 0x2753, 0x2755, 0x2757, 0x2757, 0x2795, 0x2797, 0x27B0, 0x27B0, 0x27BF, 0x27BF, 0x2B1B, 0x2B1C, 0x2B50, 0x2B50, 0x2B55, 0x2B55, 0x1F004, 0x1F004, 0x1F300, 0x1FAFF]),
+    Emoji_Modifier: R([0x1F3FB, 0x1F3FF]), Regional_Indicator: R([0x1F1E6, 0x1F1FF]) };
+  return function (name) {
+    var i = name.indexOf("="), k = i < 0 ? name : name.slice(0, i), v = i < 0 ? null : name.slice(i + 1);
+    if (v !== null) { if (k === "Script" || k === "sc" || k === "Script_Extensions" || k === "scx") return sc[v] || null; if (k === "General_Category" || k === "gc") return t[v] || null; return null; }
+    return t[k] || sc[k] || null;
+  };
+})();
 function __rxCompile(src, flags) {
-  var S = "", N = 0, C = [], pos = 0, plen = src.length, ng = 0, names = [];
+  var S = "", A = [], N = 0, C = [], pos = 0, plen = src.length, ng = 0, names = [];
+  var uni = flags.indexOf("u") >= 0 || flags.indexOf("v") >= 0, vmode = flags.indexOf("v") >= 0, depth = 0, seenFirst = false, topFirst = null;
   var ic = flags.indexOf("i") >= 0, ml = flags.indexOf("m") >= 0, da = flags.indexOf("s") >= 0;
   var total = 0, q;
   for (q = 0; q < plen; q++) {              // quanti gruppi di cattura ci sono (serve per \1)
@@ -1329,13 +1380,28 @@ function __rxCompile(src, flags) {
 
   // atomo a un carattere: { s: function (i) -> indice dopo, oppure -1 }
   function one(pred) {
-    return { s: function (i) { if (i >= N) return -1; var c = S.charCodeAt(i); return pred(c) ? i + clen(c) : -1; } };
+    if (uni) return { s: function (i) {
+      if (i >= N) return -1; var c = A[i];
+      if (c >= 0xD800 && c <= 0xDBFF && i + 1 < N) { var d = A[i + 1]; if (d >= 0xDC00 && d <= 0xDFFF) return pred(((c - 0xD800) << 10) + (d - 0xDC00) + 0x10000) ? i + 2 : -1; }
+      return pred(c) ? i + 1 : -1; }, u: true };
+    return { s: function (i) { if (i >= N) return -1; return pred(A[i]) ? i + 1 : -1; } };
+  }
+  function srcCp() {              // un carattere del modello (con u: anche una coppia di surrogati)
+    var c = src.charCodeAt(pos++);
+    if (uni && c >= 0xD800 && c <= 0xDBFF) { var d = src.charCodeAt(pos); if (d >= 0xDC00 && d <= 0xDFFF) { pos++; return ((c - 0xD800) << 10) + (d - 0xDC00) + 0x10000; } }
+    return c;
   }
   function lit(c) {
     var f = ic ? fold(c) : c;
     return one(ic ? function (x) { return fold(x) === f; } : function (x) { return x === c; });
   }
-  function classEsc(c) {          // \d \D \w \W \s \S -> predicato, oppure null
+  function classEsc(c) {          // \d \D \w \W \s \S (\p{..} \P{..} con u/v) -> predicato, oppure null
+    if (uni && (c === 112 || c === 80) && src.charCodeAt(pos + 1) === 123) {
+      var e = src.indexOf("}", pos), pr = __UP(src.slice(pos + 2, e));
+      if (!pr) fail("Invalid property name");
+      pos = e;                    // il chiamante fa pos++
+      return c === 80 ? function (x) { return !pr(x); } : pr;
+    }
     switch (c) {
       case 100: return isDigit;
       case 68: return function (x) { return !isDigit(x); };
@@ -1365,27 +1431,36 @@ function __rxCompile(src, flags) {
     return c;
   }
   function parseSet() {           // dopo '['
-    var neg = eat(94), ranges = [], subs = [];
+    var neg = eat(94), ranges = [], subs = [], ops = [];
     while (true) {
       if (!more()) fail("Unterminated character class");
       var c = src.charCodeAt(pos);
       if (c === 93) { pos++; break; }
+      if (vmode && (c === 45 || c === 38) && src.charCodeAt(pos + 1) === c) {   // v: A--B, A&&B
+        pos += 2;
+        var rhs;
+        if (eat(91)) rhs = parseSet().pr;
+        else if (eat(92)) { var e3 = src.charCodeAt(pos), c3 = classEsc(e3); if (c3) { pos++; rhs = c3; } else { var l3 = escChar(); rhs = function (x) { return x === l3; }; } }
+        else { var l4 = srcCp(); rhs = function (x) { return x === l4; }; }
+        ops.push(c, rhs); continue;
+      }
+      if (vmode && c === 91) { pos++; subs.push(parseSet().pr); continue; }   // v: classi annidate
       var lo;
-      pos += clen(c);
+      if (c !== 92) { lo = srcCp(); c = -1; } else pos++;
       if (c === 92) {
         var e = src.charCodeAt(pos), ce = classEsc(e);
         if (ce) { pos++; subs.push(ce); continue; }
         if (e === 98) { pos++; lo = 8; } else lo = escChar();
-      } else lo = c;
-      if (src.charCodeAt(pos) === 45 && pos + 1 < plen && src.charCodeAt(pos + 1) !== 93) {
+      }
+      if (src.charCodeAt(pos) === 45 && pos + 1 < plen && src.charCodeAt(pos + 1) !== 93 && !(vmode && src.charCodeAt(pos + 1) === 45)) {
         var save = pos; pos++;
         var h = src.charCodeAt(pos), hi;
-        pos += clen(h);
+        if (h === 92) pos++;
         if (h === 92) {
           var e2 = src.charCodeAt(pos);
           if (classEsc(e2)) { pos = save; ranges.push(lo, lo); continue; }
           hi = escChar();
-        } else hi = h;
+        } else hi = srcCp();
         if (hi < lo) fail("Range out of order in character class");
         ranges.push(lo, hi);
       } else ranges.push(lo, lo);
@@ -1397,8 +1472,10 @@ function __rxCompile(src, flags) {
       for (j = 0; j < ns; j++) if (subs[j](c)) return true;
       return false;
     }
-    var test = ic ? function (c) { return inSet(c) || inSet(fold(c)) || (c >= 97 && c <= 122 && inSet(c - 32)) || (c >= 224 && c <= 254 && inSet(c - 32)); } : inSet;
-    return one(neg ? function (c) { return !test(c); } : test);
+    var test0 = ic ? function (c) { return inSet(c) || inSet(fold(c)) || (c >= 97 && c <= 122 && inSet(c - 32)) || (c >= 224 && c <= 254 && inSet(c - 32)); } : inSet, test = test0;
+    if (ops.length) test = function (c) { var r = test0(c), j; for (j = 0; j < ops.length; j += 2) r = ops[j] === 45 ? r && !ops[j + 1](c) : r && ops[j + 1](c); return r; };
+    var pr = neg ? function (c) { return !test(c); } : test, at = one(pr);
+    at.pr = pr; return at;
   }
   function anyAtom() { return one(da ? function () { return true; } : function (c) { return !isLT(c); }); }
 
@@ -1420,6 +1497,12 @@ function __rxCompile(src, flags) {
   function quant(a, min, max, greedy, g0) {
     if (a.s) {                    // un solo carattere: ciclo senza ricorsione
       var st = a.s;
+      if (greedy && !a.u) return function (i, k) {
+        var j = i, n = 0;
+        while (n < max && st(j) >= 0) { j++; n++; }
+        while (n >= min) { if (k(i + n)) return true; n--; if (++steps > 1000000) tooSlow(); }
+        return false;
+      };
       if (greedy) return function (i, k) {
         var ps = [i], j = i, n = 0, nx;
         while (n < max && (nx = st(j)) >= 0) { j = nx; n++; ps.push(j); }
@@ -1463,7 +1546,7 @@ function __rxCompile(src, flags) {
   }
   function parseDisj() {
     var alts = [parseSeq()];
-    while (eat(124)) alts.push(parseSeq());
+    while (eat(124)) { if (depth === 0) topFirst = null, seenFirst = true; alts.push(parseSeq()); }
     return alt(alts);
   }
   function parseSeq() {
@@ -1486,10 +1569,19 @@ function __rxCompile(src, flags) {
   }
   function parseTerm() {
     var c = peek(), atom, g0 = ng;
-    if (c === 94) { pos++; return function (i, k) { return (i === 0 || (ml && isLT(S.charCodeAt(i - 1)))) && k(i); }; }
-    if (c === 36) { pos++; return function (i, k) { return (i === N || (ml && isLT(S.charCodeAt(i)))) && k(i); }; }
+    if (c === 94) { pos++; return function (i, k) { return (i === 0 || (ml && isLT(A[i - 1]))) && k(i); }; }
+    if (c === 36) { pos++; return function (i, k) { return (i === N || (ml && isLT(A[i]))) && k(i); }; }
     if (c === 40) {
-      pos++;
+      pos++; depth++;
+      var r40 = parseGroup(g0); depth--;
+      return r40 === true ? finishQuant(atomG, g0) : r40;
+    }
+    return parseTerm2(c, g0);
+  }
+  var atomG;
+  function parseGroup(g0) {
+    var atom;
+    {
       if (eat(63)) {
         var t = src.charCodeAt(pos);
         if (t === 58) { pos++; atom = { m: parseDisj() }; if (!eat(41)) fail("Unterminated group"); }
@@ -1504,8 +1596,7 @@ function __rxCompile(src, flags) {
             if (k(i)) return true;
             C = saved; return false;
           } };
-          if (peek() === 42 || peek() === 43 || peek() === 63) { /* quantificatore su lookahead: ignorato */ }
-          return finishQuant(atom, g0);
+          depth--; var rq = finishQuant(atom, g0, true); depth++; return rq;
         } else if (t === 60 && (src.charCodeAt(pos + 1) === 61 || src.charCodeAt(pos + 1) === 33)) {
           var nb = src.charCodeAt(pos + 1) === 33; pos += 2;
           var inb = parseDisj();
@@ -1530,15 +1621,18 @@ function __rxCompile(src, flags) {
         atom = { m: group(gi2, parseDisj()) };
         if (!eat(41)) fail("Unterminated group");
       }
-      return finishQuant(atom, g0);
+      atomG = atom; return true;
     }
+  }
+  function parseTerm2(c, g0) {
+    var atom;
     if (c === 46) { pos++; return finishQuant(anyAtom(), g0); }
     if (c === 91) { pos++; return finishQuant(parseSet(), g0); }
     if (c === 92) {
       pos++;
       var e1 = src.charCodeAt(pos);
-      if (e1 === 98) { pos++; return function (i, k) { var a = i > 0 && isWord(S.charCodeAt(i - 1)), b = i < N && isWord(S.charCodeAt(i)); return a !== b && k(i); }; }
-      if (e1 === 66) { pos++; return function (i, k) { var a = i > 0 && isWord(S.charCodeAt(i - 1)), b = i < N && isWord(S.charCodeAt(i)); return a === b && k(i); }; }
+      if (e1 === 98) { pos++; return function (i, k) { var a = i > 0 && isWord(A[i - 1]), b = i < N && isWord(A[i]); return a !== b && k(i); }; }
+      if (e1 === 66) { pos++; return function (i, k) { var a = i > 0 && isWord(A[i - 1]), b = i < N && isWord(A[i]); return a === b && k(i); }; }
       var ce = classEsc(e1);
       if (ce) { pos++; return finishQuant(one(ce), g0); }
       if (e1 >= 49 && e1 <= 57) {
@@ -1560,11 +1654,17 @@ function __rxCompile(src, flags) {
     }
     if (c === 42 || c === 43 || c === 63) fail("Nothing to repeat");
     if (c === 123) { var save = pos, qq = parseCount(); if (qq) fail("Nothing to repeat"); pos = save; }
-    pos += clen(c);
-    return finishQuant(lit(c), g0);
+    return finishQuant(lit(srcCp()), g0);
   }
-  function finishQuant(atom, g0) {
+  function finishQuant(atom, g0, zw) {
+    var r = finishQuant0(atom, g0);
+    if (depth === 0 && !seenFirst && !zw) { seenFirst = true; if (atom.s && fqMin >= 1) topFirst = atom.s; }
+    return r;
+  }
+  var fqMin = 1;
+  function finishQuant0(atom, g0) {
     var c = more() ? peek() : -1, min, max;
+    fqMin = 1;
     if (c === 42) { min = 0; max = Infinity; pos++; }
     else if (c === 43) { min = 1; max = Infinity; pos++; }
     else if (c === 63) { min = 0; max = 1; pos++; }
@@ -1573,6 +1673,7 @@ function __rxCompile(src, flags) {
       if (!qq) return asM(atom);
       min = qq[0]; max = qq[1];
     } else return asM(atom);
+    fqMin = min;
     var greedy = !eat(63);
     return quant(atom, min, max, greedy, g0);
   }
@@ -1612,14 +1713,18 @@ function __rxCompile(src, flags) {
   return {
     groups: ng, names: names,
     exec: function (s, start, sticky) {
-      S = s; N = s.length; steps = 0;
+      if (s !== __rxLastS) { __rxLastS = s; __rxLastA = __codes(s); }
+      S = s; A = __rxLastA; N = A.length; steps = 0;
       var st = start;
       while (st <= N) {
-        if (first !== "") { st = S.indexOf(first, st); if (st < 0) return null; }
-        C = [];
-        if (root(st, fin)) return { index: st, end: endpos, caps: C };
+        if (!sticky) {
+          if (first !== "") { st = S.indexOf(first, st); if (st < 0) return null; }
+          else if (topFirst) { while (st < N && topFirst(st) < 0) st++; if (st >= N) return null; }
+        }
+        if (C.length) C = [];
+        if (root(st, fin)) { var cs = C; C = []; return { index: st, end: endpos, caps: cs }; }
         if (sticky) return null;
-        st += st < N ? clen(S.charCodeAt(st)) : 1;
+        st += (uni && st + 1 < N && A[st] >= 0xD800 && A[st] <= 0xDBFF && A[st + 1] >= 0xDC00 && A[st + 1] <= 0xDFFF) ? 2 : 1;
       }
       return null;
     }
@@ -1655,6 +1760,12 @@ RegExp.prototype.exec = function (str) {
   for (g = 1; g <= this._c.groups; g++) a.push(r.caps[2 * g] === undefined || r.caps[2 * g + 1] === undefined ? undefined : str.slice(r.caps[2 * g], r.caps[2 * g + 1]));
   a.index = r.index; a.input = str;
   if (nm.length) { a.groups = {}; for (g = 0; g < nm.length; g++) a.groups[nm[g].name] = a[nm[g].idx]; } else a.groups = undefined;
+  if (this.hasIndices) {                  // flag d: [inizio, fine] di ogni gruppo
+    var ix = [[r.index, r.end]];
+    for (g = 1; g <= this._c.groups; g++) ix.push(a[g] === undefined ? undefined : [r.caps[2 * g], r.caps[2 * g + 1]]);
+    if (nm.length) { ix.groups = {}; for (g = 0; g < nm.length; g++) ix.groups[nm[g].name] = ix[nm[g].idx]; } else ix.groups = undefined;
+    a.indices = ix;
+  }
   return a;
 };
 RegExp.prototype.test = function (str) { return this.exec(str) !== null; };
@@ -1759,30 +1870,43 @@ __SP.search = function (re) {
   return m ? m.index : -1;
 };
 __SP.split = function (sep, limit) {
+  if (sep != null && !(sep instanceof RegExp) && typeof sep[Symbol.split] === "function") return sep[Symbol.split](this, limit);
   if (!(sep instanceof RegExp)) return __oldSplit.call(this, sep, limit);
-  var s = String(this), out = [], lim = limit === undefined ? 4294967295 : limit >>> 0;
+  var s = String(this), out = [], lim = limit === undefined ? 4294967295 : limit >>> 0, len = s.length;
   if (lim === 0) return out;
-  var c = new RegExp(sep.source, sep.flags.replace("g", "") + "y"), p = 0, q = 0, m;
-  if (s.length === 0) return c.exec(s) ? out : [s];
-  while (q < s.length) {
+  var c = new RegExp(sep.source, sep.flags.replace("g", "").replace("y", "") + "g"), p = 0, q = 0, m, g;
+  if (len === 0) { c.lastIndex = 0; m = c.exec(s); return m && m.index === 0 && m[0].length === 0 ? out : [s]; }
+  while (q < len) {
     c.lastIndex = q;
     m = c.exec(s);
-    if (m === null || c.lastIndex === p || (m[0].length === 0 && c.lastIndex === q && q === p)) {
-      if (m !== null && m[0].length === 0 && c.lastIndex === p) { q++; continue; }
-      q++; continue;
-    }
-    var e = c.lastIndex;
-    if (e === p) { q++; continue; }
-    out.push(s.slice(p, q));
+    if (m === null) break;
+    var mi = m.index, e = mi + m[0].length;
+    if (mi >= len) break;
+    if (e === p || (m[0].length === 0 && mi === p)) { q = mi + 1; continue; }
+    out.push(s.slice(p, mi));
     if (out.length === lim) return out;
-    p = e;
-    var g;
     for (g = 1; g < m.length; g++) { out.push(m[g]); if (out.length === lim) return out; }
-    q = p;
+    p = e; q = e === mi ? e + 1 : e;
   }
   out.push(s.slice(p));
   return out;
 };
+// i metodi di String passano agli oggetti con Symbol.replace/split/match/search (e le regex li hanno)
+(function () {
+  var R0 = __SP.replace, RA = __SP.replaceAll, M0 = __SP.match, MA = __SP.matchAll, SE = __SP.search;
+  function custom(o, sym) { return o != null && !(o instanceof RegExp) && (typeof o === "object" || typeof o === "function") && typeof o[sym] === "function"; }
+  __SP.replace = function (p, r) { return custom(p, Symbol.replace) ? p[Symbol.replace](this, r) : R0.call(this, p, r); };
+  __SP.replaceAll = function (p, r) { return custom(p, Symbol.replace) ? p[Symbol.replace](this, r) : RA.call(this, p, r); };
+  __SP.match = function (p) { return custom(p, Symbol.match) ? p[Symbol.match](this) : M0.call(this, p); };
+  __SP.matchAll = function (p) { return custom(p, Symbol.matchAll) ? p[Symbol.matchAll](this) : MA.call(this, p); };
+  __SP.search = function (p) { return custom(p, Symbol.search) ? p[Symbol.search](this) : SE.call(this, p); };
+  var RP = RegExp.prototype;
+  RP[Symbol.replace] = function (s, r) { return __rxReplace(String(s), this, r, false); };
+  RP[Symbol.split] = function (s, l) { return __SP.split.call(String(s), this, l); };
+  RP[Symbol.match] = function (s) { return M0.call(String(s), this); };
+  RP[Symbol.matchAll] = function (s) { return MA.call(String(s), this); };
+  RP[Symbol.search] = function (s) { return SE.call(String(s), this); };
+})();
 function __tagged(fn, strs, vals, raw) { Object.defineProperty(strs, "raw", { value: raw }); return fn.apply(undefined, [strs].concat(vals)); }
 String.raw = function (s) { var r = s.raw, o = ""; for (var i = 0; i < r.length; i++) { o += r[i]; if (i + 1 < r.length && i + 1 < arguments.length) o += String(arguments[i + 1]); } return o; };
 

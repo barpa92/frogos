@@ -2017,6 +2017,59 @@ nat_isascii:                    ; __isAscii(s)
     ret
 
 ; __charCodeAt(s, i): unita' UTF-16 in posizione i;  __codePointAt(s, i): come charCodeAt ma una coppia intera da un solo punto
+; __codes(s): l'array delle unita' UTF-16 di s (le regex lo usano invece di charCodeAt a ogni passo)
+nat_codes:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r10, PTR_MASK
+    STRARG rbx, 0
+    xor edi, edi
+    call arr_new
+    mov r12, rax
+    xor r13d, r13d                  ; scarto in byte
+.l:
+    cmp r13d, [rbx + JS_LEN]
+    jae .d
+    movzx eax, byte [rbx + JS_DATA + r13]
+    cmp eax, 0x80
+    jae .mb
+    inc r13d
+    jmp .put
+.mb:
+    mov rdi, rbx
+    mov esi, r13d
+    call decode_at
+    add r13d, edx
+    cmp eax, 0x10000
+    jb .put
+    sub eax, 0x10000
+    mov r14d, eax
+    shr eax, 10
+    add eax, 0xD800
+    cvtsi2sd xmm0, eax
+    movq rsi, xmm0
+    mov rdi, r12
+    call arr_push
+    mov eax, r14d
+    and eax, 0x3FF
+    add eax, 0xDC00
+.put:
+    cvtsi2sd xmm0, eax
+    movq rsi, xmm0
+    mov rdi, r12
+    call arr_push
+    jmp .l
+.d:
+    mov rax, OBJ_TAG
+    or rax, r12
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 nat_charcodeat:
     xor r11d, r11d
     jmp ccp
@@ -2461,6 +2514,7 @@ js_lib_init:
     DEF [global_obj], "__getr", nat_getr
     DEF [global_obj], "__liveScope", live_scope
     DEF [global_obj], "__objFlags", nat_objflags
+    DEF [global_obj], "__codes", nat_codes
     DEF [proto_function], "call", nat_call
     DEF [proto_function], "apply", nat_apply
     DEF [proto_object], "toString", nat_objtag

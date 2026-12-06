@@ -118,3 +118,14 @@ let L = ""; for (let j = 0; j < 3; j++) { L += j; } console.log(L);
 var m = "m"; m += (m += "1", "2"); console.log(m);
 var big = ""; for (i = 0; i < 300; i++) big += "abcdefghij"; var snap = big; big += "Z"; console.log(snap.length, big.length, snap.slice(-3), big.slice(-3));
 })();
+// ---- regex: split, flag d/u/v, \p{}, Symbol.replace/split (4/12) ----
+(function () {
+console.log(JSON.stringify(["a1b2c".split(/(\d)/), "abc".split(/(?:)/), "".split(/x/), "".split(/(?:)/), "a,b,,c".split(/,/, 2), "test".split(/(t)/), "  a  b ".split(/\s+/), "abc".split(/$/), "a\nb".split(/^/m)]));
+var m = /(?<x>a)(b)?/d.exec("zab"); console.log(JSON.stringify(m.indices), JSON.stringify(m.indices.groups));
+console.log("aaa".replace(/a*?/g, "-"), "abc".replace(/(?:)/g, "."), "x😀y".replace(/./gu, "[$&]"), "x😀y".match(/./g).length);
+console.log(/^\p{Lu}\p{Ll}+$/u.test("Ἀθῆναι"), /\P{L}/u.test("abc"), "Città 123".match(/\p{L}+/gu).join("|"), /[\p{Script=Han}]/u.test("中"), /\p{Emoji_Presentation}/u.test("😀"));
+console.log(/[[a-z]&&[^aeiou]]/v.test("b"), /[[a-z]&&[^aeiou]]/v.test("a"), /[\w--\d]/v.test("5"));
+console.log("aBc".replace(/b/i, "X"), /(\d+)-\1/.test("12-12"), "2024-05-06".replace(/(?<y>\d+)-(?<m>\d+)-(?<d>\d+)/, "$<d>/$<m>/$<y>"), "$10 $20".replace(/(?<=\$)\d+/g, "N"));
+console.log("ab".replace({ [Symbol.replace](s, r) { return s + r } }, "!"), "a-b".split({ [Symbol.split](s) { return [s, s] } }).join());
+var r = /a/y; r.lastIndex = 1; console.log(r.test("ba"), r.lastIndex, /a.b/s.test("a\nb"));
+})();
