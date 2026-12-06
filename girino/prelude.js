@@ -2546,7 +2546,7 @@ Proxy.revocable = function (t, h) { var p = new Proxy(t, h); return { proxy: p, 
     i = rest.indexOf("#"); if (i >= 0) { r.hash = rest.slice(i) === "#" ? "" : rest.slice(i); rest = rest.slice(0, i); }
     i = rest.indexOf("?"); if (i >= 0) { r.search = rest.slice(i) === "?" ? "" : rest.slice(i); rest = rest.slice(0, i); }
     if (rest.slice(0, 2) === "//" || (special && r.protocol !== "file:")) {
-      rest = rest.replace(/^\/*/, "");
+      rest = r.protocol === "file:" ? rest.slice(2) : rest.replace(/^\/*/, "");   // file:///percorso: host vuoto
       i = rest.indexOf("/"); auth = i < 0 ? rest : rest.slice(0, i); rest = i < 0 ? "" : rest.slice(i);
       at = auth.lastIndexOf("@");
       if (at >= 0) { hp = auth.slice(0, at).split(":"); r.username = hp[0]; r.password = hp.slice(1).join(":"); auth = auth.slice(at + 1); }
@@ -2576,8 +2576,8 @@ Proxy.revocable = function (t, h) { var p = new Proxy(t, h); return { proxy: p, 
       else r = parse(s + b.pathname.slice(0, b.pathname.lastIndexOf("/") + 1) + u);
     }
     if (!r) throw new TypeError("Failed to construct 'URL': Invalid URL");
-    this.protocol = r.protocol; this.username = r.username; this.password = r.password;
-    this.hostname = r.hostname; this.port = r.port; this.pathname = r.pathname; this.hash = r.hash;
+    this.__proto_ = r.protocol; this.username = r.username; this.password = r.password;
+    this.hostname = r.hostname; this.port = r.port; this.__path = r.pathname; this.__hash = r.hash;
     this.__search = r.search;
     this.__sp = new USP(r.search); this.__sp.__u = this;
   }
@@ -2588,6 +2588,12 @@ Proxy.revocable = function (t, h) { var p = new Proxy(t, h); return { proxy: p, 
     search: { get: function () { return this.__search; },
               set: function (v) { v = String(v); if (v !== "" && v.charAt(0) !== "?") v = "?" + v; this.__search = v === "?" ? "" : v; this.__sp = new USP(this.__search); this.__sp.__u = this; } },
     searchParams: { get: function () { return this.__sp; } },
+    hash: { get: function () { return this.__hash; },
+            set: function (v) { v = String(v); if (v !== "" && v.charAt(0) !== "#") v = "#" + v; this.__hash = v === "#" ? "" : v; } },
+    pathname: { get: function () { return this.__path; },
+                set: function (v) { v = String(v); if ((this.protocol in PORTS || this.protocol === "file:") && v.charAt(0) !== "/") v = "/" + v; this.__path = v; } },
+    protocol: { get: function () { return this.__proto_; },
+                set: function (v) { v = String(v).toLowerCase(); var i = v.indexOf(":"); if (i >= 0) v = v.slice(0, i); if (/^[a-z][a-z0-9+.-]*$/.test(v)) this.__proto_ = v + ":"; } },
     href: { get: function () {
               var a = this.protocol, sp = this.protocol in PORTS || this.protocol === "file:";
               if (sp || this.hostname !== "") a += "//" + (this.username ? this.username + (this.password ? ":" + this.password : "") + "@" : "") + this.host;

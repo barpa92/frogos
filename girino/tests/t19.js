@@ -83,3 +83,10 @@ var e = Reflect.construct(Error, ['m'], B); console.log(e instanceof B, e.messag
 var dd = Reflect.construct(Date, [0], B); console.log(dd instanceof B);
 function E() { return { own: 1 }; } console.log(Reflect.construct(E, [], B).own);
 })();
+// ---- URL: setter di hash/pathname/protocol, file:/// ----
+(function () {
+var u = new URL('https://x.org:8080/p/q?z=1#h'); u.hash = 'k'; console.log(u.href); u.search = 'a=2'; console.log(u.href); u.pathname = 'zz'; console.log(u.href);
+try { console.log(new URL('/rel?x', 'file:///tmp/a.html').href); } catch (e) { console.log('err', e.message); }
+var v = new URL('http://a.b/c'); v.protocol = 'https'; console.log(v.href, JSON.stringify(v), Object.keys(v).length >= 0, String(v));
+console.log(new URL('https://a.b/x/y?q#f').pathname, new URL('#z', 'https://a.b/x?q').href);
+})();

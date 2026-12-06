@@ -2081,6 +2081,29 @@ if (__traceOn()) window.addEventListener('load', function () {
   own(Element.prototype, ELM); own(HTMLElement.prototype, HEM); own(CharacterData.prototype, ['before', 'after', 'replaceWith', 'remove']);
   // EP stesso resta con tutto; setM aggiorna anche le copie (agganci di MutationObserver)
   function setM(n, f) { EP[n] = f; for (var i = 0; i < copies.length; i++) if (copies[i][1] === n) copies[i][0][n] = f; }
+  // document.baseURI: <base href> o l'indirizzo della pagina (un file locale come file://)
+  if (!('baseURI' in document)) Object.defineProperty(document, 'baseURI', { configurable: true, get: function () {
+    var l = String(location.href), b = document.querySelector('base[href]');
+    if (l.charAt(0) === '/') l = 'file://' + l;
+    if (b) try { return new URL(b.getAttribute('href'), l).href; } catch (e) {}
+    return l;
+  } });
+  // <a>/<area>: href assoluto e le sue parti (protocol, host, pathname...) come un URL; scriverle cambia href
+  [G.HTMLAnchorElement, G.HTMLAreaElement].forEach(function (C) {
+    if (!C) return;
+    var P = C.prototype;
+    function u(el) { var h = el.getAttribute('href'); if (h === null) return null; try { return new URL(h, document.baseURI); } catch (e) { return null; } }
+    Object.defineProperty(P, 'href', { configurable: true, enumerable: true,
+      get: function () { var h = this.getAttribute('href'); if (h === null) return ''; var x = u(this); return x ? x.href : h; },
+      set: function (v) { this.setAttribute('href', String(v)); } });
+    ['protocol', 'host', 'hostname', 'port', 'pathname', 'search', 'hash', 'username', 'password'].forEach(function (k) {
+      Object.defineProperty(P, k, { configurable: true, enumerable: true,
+        get: function () { var x = u(this); return x ? x[k] : ''; },
+        set: function (v) { var x = u(this); if (x) { x[k] = v; this.setAttribute('href', x.href); } } });
+    });
+    Object.defineProperty(P, 'origin', { configurable: true, enumerable: true, get: function () { var x = u(this); return x ? x.origin : ''; } });
+    if (!P.hasOwnProperty('toString')) P.toString = function () { return this.href; };
+  });
   // ---- utilita' composte (shadow DOM) ----
   function isSR(n) { return n !== null && typeof n === 'object' && n.__host !== undefined && n.nodeType === 11; }
   function connected(n) {

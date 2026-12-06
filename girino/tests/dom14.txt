@@ -1,0 +1,3 @@
+dom: https://x.org:8080/p/q?z=1#h|https:|x.org:8080|x.org|8080|/p/q|?z=1|#h|https://x.org:8080
+dom: https://e.org/d/x.html https://e.org/d/rel?x /d/rel ?x https: rel?x
+dom: https://x.org:8080/zz?z=1#k https://x.org:8080/zz?z=1#k

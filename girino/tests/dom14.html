@@ -1,0 +1,10 @@
+<!-- <a>: href assoluto e le sue parti come un URL (TikTok: a.protocol.slice) -->
+<base href="https://e.org/d/x.html">
+<a id=a href="https://x.org:8080/p/q?z=1#h">l</a>
+<script>
+var a = document.getElementById('a');
+console.log('dom:', [a.href, a.protocol, a.host, a.hostname, a.port, a.pathname, a.search, a.hash, a.origin].join('|'));
+var b = document.createElement('a'); b.href = 'rel?x';
+console.log('dom:', document.baseURI, b.href, b.pathname, b.search, b.protocol, b.getAttribute('href'));
+a.hash = 'k'; a.pathname = 'zz'; console.log('dom:', a.href, String(a));
+</script>
