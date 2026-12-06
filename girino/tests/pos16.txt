@@ -1,0 +1,16 @@
+pagina altezza=342 sfondo=#ffffff
+TESTO 8 21 218 32 #000000 513 "Titolo h1 (32px)"
+TESTO 8 74 166 24 #000000 1573377 "Titolo h2 (24px)"
+TESTO 8 118 75 19 #000000 1245441 "Titolo h3"
+TESTO 8 156 288 12 #000000 786688 "Dodici px: The quick brown fox jumps over the lazy dog."
+TESTO 8 172 297 14 #000000 917760 "Quattordici px: Facebook ti aiuta a connetterti."
+TESTO 8 190 169 20 #000000 1310977 "Venti px grassetto"
+TESTO 8 214 185 24 #000000 1573376 "Una volta e mezza"
+RETT 8 242 784 24 #eeeeff
+TESTO 8 249 173 15 #000000 983296 "Riga alta 24px, testo 15px"
+TESTO 8 276 101 16 #000000 256 "line-height 1.5"
+TESTO 8 298 460 16 #000000 256 "Ελληνικά, Русский язык, Čeština Łódź, © ® ™ … € — “citazione” ✓ ✕ ★ 😀 中文"
+TESTO 8 321 28 13 #000000 852224 "small"
+TESTO 39 321 26 13 #000000 852224 "code"
+TESTO 69 318 9 16 #000000 256 "x"
+TESTO 78 321 7 13 #000000 852224 "2"

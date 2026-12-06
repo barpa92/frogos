@@ -37,6 +37,12 @@ POOL0       equ 20
 HIST_MAX    equ 32
 URL_MAX     equ 2048
 
+section .rodata
+%include "ufont.inc"
+TOFU        equ 256 + UF_N      ; riquadro vuoto: caratteri che il font non ha (emoji, CJK...)
+ZWG         equ TOFU + 1        ; invisibile e largo 0 (diacritici combinanti, ZWJ, selettori...)
+GLYPHS      equ ZWG + 1
+
 section .bss
 wl:         resd 1
 wo:         resd 2048
@@ -81,9 +87,13 @@ focus_addr: resb 1
 addr_fresh: resb 1
 drag:       resb 1
 font:       resb 4096
-lbear:      resb 256            ; colonne vuote a sinistra del glifo (testo proporzionale)
-adv:        resb 256            ; avanzamento di ogni carattere del font (testo proporzionale)
+lbear:      resb GLYPHS         ; colonne vuote a sinistra del glifo (testo proporzionale)
+adv:        resb GLYPHS         ; avanzamento di ogni carattere del font (testo proporzionale)
 g_prop:     resd 1              ; 1 = draw_text usa gli avanzamenti proporzionali
+g_fs:       resd 1              ; corpo in px se non e' un multiplo di 16 (0 = scala intera g_scale)
+aa_cw:      resd 1              ; larghezza del glifo ridimensionato
+aa_xs:      resb 4 * 160        ; colonna del glifo 8x16 per ogni campione (4 per pixel)
+aa_ys:      resb 4 * 256        ; riga del glifo per ogni campione
 keytab:     resb 1024
 cur_url:    resb URL_MAX
 tmp_url:    resb URL_MAX
@@ -873,9 +883,32 @@ fill_rect:
     pop rbx
     ret
 
-uni_cp:                         ; eax = Unicode -> eax = carattere del font
-    cmp eax, 0x80
+uni_cp:                         ; eax = Unicode -> eax = glifo: 0..255 font del kernel, 256.. ufont.inc,
+    cmp eax, 0x80               ; TOFU (riquadro vuoto) o ZWG (invisibile, largo 0). Tocca solo rcx, r8.
     jb .r
+    cmp eax, 0x300              ; segni diacritici combinanti, selettori di variante, ZWJ...: niente
+    jb .m
+    cmp eax, 0x370
+    jb .zw
+    cmp eax, 0x200B
+    jb .m
+    cmp eax, 0x2010
+    jb .zw
+    cmp eax, 0x2060
+    je .zw
+    cmp eax, 0xFE00
+    jb .m
+    cmp eax, 0xFE10
+    jb .zw
+    cmp eax, 0xFEFF
+    je .zw
+    cmp eax, 0x1F3FB            ; tonalita' della pelle delle emoji
+    jb .m
+    cmp eax, 0x1F400
+    jb .zw
+    cmp eax, 0xE0000            ; etichette
+    jae .zw
+.m:
     lea r8, [umap]
 .l:
     movzx ecx, word [r8]
@@ -888,9 +921,55 @@ uni_cp:                         ; eax = Unicode -> eax = carattere del font
 .f:
     movzx eax, byte [r8 + 2]
     ret
-.q:
-    mov eax, '?'
+.q:                             ; ricerca binaria tra i glifi in piu'
+    cmp eax, 0xFFFF
+    ja .tofu
+    push r9
+    push r10
+    xor ecx, ecx
+    mov r8d, UF_N
+.bs:
+    cmp ecx, r8d
+    jae .bsno
+    lea r9d, [rcx + r8]
+    shr r9d, 1
+    movzx r10d, word [uf_cp + r9 * 2]
+    cmp eax, r10d
+    je .hit
+    jb .lo
+    lea ecx, [r9 + 1]
+    jmp .bs
+.lo:
+    mov r8d, r9d
+    jmp .bs
+.hit:
+    lea eax, [r9 + 256]
+    pop r10
+    pop r9
+    ret
+.bsno:
+    pop r10
+    pop r9
+.tofu:
+    mov eax, TOFU
+    ret
+.zw:
+    mov eax, ZWG
 .r:
+    ret
+
+; glyph_ptr: edx = glifo -> rax = i suoi 16 byte (tocca solo rax)
+glyph_ptr:
+    cmp edx, 256
+    jae .x
+    mov eax, edx
+    shl eax, 4
+    lea rax, [font + rax]
+    ret
+.x:
+    lea eax, [rdx - 256]
+    shl eax, 4
+    lea rax, [uf_glyph + rax]
     ret
 
 draw_glyph:                     ; edi = x, esi = y, edx = carattere (g_scale, g_color)
@@ -909,8 +988,8 @@ draw_glyph:                     ; edi = x, esi = y, edx = carattere (g_scale, g_
     jle .out
     cmp esi, [clip_y1]
     jge .out
-    shl edx, 4
-    lea r14, [font + rdx]
+    call glyph_ptr
+    mov r14, rax
     xor ebx, ebx
 .row:
     movzx r15d, byte [r14 + rbx]
@@ -946,6 +1025,8 @@ draw_glyph:                     ; edi = x, esi = y, edx = carattere (g_scale, g_
     ret
 
 draw_text:                      ; rsi = testo, rdx = byte, edi = x, esi' = y in r9d
+    cmp dword [g_fs], 0
+    jne draw_text_aa
     push rbx
     push rbp
     push r12
@@ -962,6 +1043,8 @@ draw_text:                      ; rsi = testo, rdx = byte, edi = x, esi' = y in 
     call utf8_next
     mov r12, rsi
     call uni_cp
+    cmp eax, ZWG
+    je .l
     mov edx, eax
     mov edi, ebx
     cmp dword [g_prop], 0
@@ -1004,6 +1087,222 @@ draw_text:                      ; rsi = testo, rdx = byte, edi = x, esi' = y in 
     pop rbx
     ret
 
+; draw_text_aa: come draw_text, ma con un corpo qualunque (g_fs px): ogni glifo 8x16 si ridimensiona
+; contando 4x4 campioni per pixel (antialiasing). Il carattere n comincia a x + (avanzamenti*g_fs+8)/16,
+; come misura text_px nell'impaginazione.
+draw_text_aa:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rsi
+    lea r13, [rsi + rdx]
+    mov ebx, edi
+    mov ebp, r9d
+    xor r14d, r14d              ; avanzamenti sommati (a scala 1)
+    mov r15d, [g_fs]
+    mov eax, r15d               ; tabelle dei campioni: sorgente = (8t + 2k + 1) * 2 / fs
+    inc eax
+    shr eax, 1
+    cmp eax, 160
+    jbe .cw
+    mov eax, 160
+.cw:
+    mov [aa_cw], eax
+    xor ecx, ecx
+.tx:
+    mov eax, [aa_cw]
+    shl eax, 2
+    cmp ecx, eax
+    jae .ty0
+    lea eax, [rcx * 2 + 1]      ; t*8 + 2k + 1 con t = ecx/4, k = ecx%4
+    shl eax, 1
+    xor edx, edx
+    div r15d
+    cmp eax, 255
+    jbe .tx1
+    mov eax, 255
+.tx1:
+    mov [aa_xs + rcx], al
+    inc ecx
+    jmp .tx
+.ty0:
+    xor ecx, ecx
+.ty:
+    cmp ecx, 1024
+    jae .l
+    mov eax, r15d
+    shl eax, 2
+    cmp ecx, eax
+    jae .l
+    lea eax, [rcx * 2 + 1]
+    shl eax, 1
+    xor edx, edx
+    div r15d
+    cmp eax, 255
+    jbe .ty1
+    mov eax, 255
+.ty1:
+    mov [aa_ys + rcx], al
+    inc ecx
+    jmp .ty
+.l:
+    cmp r12, r13
+    jae .out
+    mov rsi, r12
+    mov rdx, r13
+    call utf8_next
+    mov r12, rsi
+    call uni_cp
+    cmp eax, ZWG
+    je .l
+    mov edx, eax
+    mov eax, r14d
+    imul eax, r15d
+    add eax, 8
+    sar eax, 4
+    lea edi, [rbx + rax]
+    cmp dword [g_prop], 0
+    je .np
+    movzx eax, byte [lbear + rdx]
+    imul eax, r15d
+    add eax, 8
+    shr eax, 4
+    sub edi, eax
+.np:
+    mov esi, ebp
+    push rdx
+    push rdi
+    call aa_glyph
+    pop rdi
+    pop rdx
+    cmp dword [g_bold], 0
+    je .nb
+    inc edi
+    mov esi, ebp
+    push rdx
+    call aa_glyph
+    pop rdx
+.nb:
+    mov eax, 8
+    cmp dword [g_prop], 0
+    je .adv
+    movzx eax, byte [adv + rdx]
+    test eax, eax
+    jnz .adv
+    mov eax, 8
+.adv:
+    add r14d, eax
+    jmp .l
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; aa_glyph: edi = x, esi = y, edx = glifo; corpo g_fs, colore g_color, tabelle aa_xs/aa_ys
+aa_glyph:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12d, edi
+    mov r13d, esi
+    mov eax, esi
+    add eax, [g_fs]
+    cmp eax, [clip_y0]
+    jle .out
+    cmp esi, [clip_y1]
+    jge .out
+    call glyph_ptr
+    mov r14, rax
+    xor ebx, ebx                ; riga di arrivo
+.row:
+    cmp ebx, [g_fs]
+    jae .out
+    cmp ebx, 256
+    jae .out
+    xor ebp, ebp                ; colonna di arrivo
+.col:
+    cmp ebp, [aa_cw]
+    jae .nrow
+    xor r15d, r15d              ; campioni accesi
+    xor ecx, ecx
+.sj:
+    movzx eax, byte [aa_ys + rbx * 4 + rcx]
+    cmp eax, 16
+    jae .nj
+    movzx r8d, byte [r14 + rax]
+    shl r8d, 24                 ; colonna 0 = bit 31
+    xor r9d, r9d
+.si:
+    movzx eax, byte [aa_xs + rbp * 4 + r9]
+    cmp eax, 8
+    jae .ni
+    bt r8d, 31
+    jnc .ni0
+.ni0:
+    mov r10d, r8d
+    xchg eax, ecx
+    shl r10d, cl
+    xchg eax, ecx
+    shr r10d, 31
+    add r15d, r10d
+.ni:
+    inc r9d
+    cmp r9d, 4
+    jb .si
+.nj:
+    inc ecx
+    cmp ecx, 4
+    jb .sj
+    test r15d, r15d
+    jz .ncol
+    imul eax, r15d, 255
+    shr eax, 4
+    mov r8d, 255
+    sub r8d, eax                ; trasparenza: 0 pieno
+    mov eax, [g_color]
+    shr eax, 24                 ; colore gia' trasparente: si somma
+    jz .op
+    imul r8d, eax               ; t = 1 - (1-t1)(1-t2) circa
+    shr r8d, 8
+    add r8d, eax
+    cmp r8d, 255
+    jbe .op
+    mov r8d, 255
+.op:
+    shl r8d, 24
+    mov eax, [g_color]
+    and eax, 0xFFFFFF
+    or r8d, eax
+    lea edi, [r12 + rbp]
+    lea esi, [r13 + rbx]
+    mov edx, 1
+    mov ecx, 1
+    call fill_rect
+.ncol:
+    inc ebp
+    jmp .col
+.nrow:
+    inc ebx
+    jmp .row
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
 ; font_load: rdi = percorso di un font 8x16 (4096 byte) -> eax = 1 se caricato (e avanzamenti calcolati)
 font_load:
     xor esi, esi
@@ -1032,12 +1331,11 @@ font_load:
 font_adv_init:
     xor ecx, ecx
 .c:
-    cmp ecx, 256
+    cmp ecx, GLYPHS
     jae .d
-    lea rsi, [font]
     mov edx, ecx
-    shl edx, 4
-    add rsi, rdx
+    call glyph_ptr
+    mov rsi, rax
     xor eax, eax
     xor edx, edx
 .r:
@@ -1074,11 +1372,16 @@ font_adv_init:
 adv_char:
     call utf8_next
     call uni_cp
+    cmp eax, ZWG
+    je .z
     movzx eax, byte [adv + rax]
     test eax, eax
     jnz .r
     mov eax, 8
 .r:
+    ret
+.z:
+    xor eax, eax
     ret
 
 ; text_at: rsi = stringa C, edi = x, r9d = y (scala 1, colore e grassetto dai globali)
@@ -1355,6 +1658,10 @@ draw_page:
     mov ecx, 1
 .t2:
     mov [g_scale], ecx
+    mov ecx, eax                ; bit 16..23: corpo in px (non multiplo di 16)
+    shr ecx, 16
+    and ecx, 0xFF
+    mov [g_fs], ecx
     mov edx, eax
     and edx, 1
     mov [g_bold], edx
@@ -1372,6 +1679,7 @@ draw_page:
     mov r9d, r13d
     call draw_text
     mov dword [g_prop], 0
+    mov dword [g_fs], 0
     pop rax
     test al, 4
     jz .next
