@@ -290,3 +290,13 @@ console.log('nt err', new NE('x') instanceof NE, NA.name, (function nome() {}).n
   Object.defineProperty(p, "b", { get: undefined });
   console.log("get tolto", o.a, typeof Object.getOwnPropertyDescriptor(o, "a").get, p.b, typeof Object.getOwnPropertyDescriptor(p, "b").set);
 })();
+// new su una funzione legata costruisce la funzione vera (iniettore di YouTube)
+(function(){
+  function A(x, y) { this.x = x; this.y = y; }
+  A.prototype.s = function () { return this.x + this.y; };
+  var B = Function.prototype.bind.apply(A, [null, 1]), o = new B(2);
+  var q = new (A.bind({ z: 1 }, 5))(6);
+  class K { constructor(a) { this.a = a; } }
+  function R() { return { r: 1 }; }
+  console.log("new legata", o.x, o.y, o.s(), o instanceof A, o instanceof B, q.z, new (K.bind(null, 7))().a, new (R.bind(null))().r, typeof globalThis.y);
+})();

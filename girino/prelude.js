@@ -97,8 +97,12 @@ Function.prototype.bind = function (t) {
   var g = function () {
     var b = a.slice(), j;
     for (j = 0; j < arguments.length; j++) b.push(arguments[j]);
+    // new su una funzione legata: si costruisce la funzione vera, il this legato non conta
+    // (l'iniettore di YouTube fa new (Function.prototype.bind.apply(C, [null].concat(arg))))
+    if (new.target !== undefined) return new.target === g ? new f(...b) : __newNT(f, b, new.target);
     return f.apply(t, b);
   };
+  if (f.prototype !== undefined) Object.defineProperty(g, "prototype", { value: f.prototype, writable: true, configurable: false });   // instanceof
   Object.defineProperty(g, "name", { value: "bound " + (typeof f.name === "string" ? f.name : ""), configurable: true });
   Object.defineProperty(g, "length", { value: Math.max(0, (f.length | 0) - a.length), configurable: true });
   return g;
