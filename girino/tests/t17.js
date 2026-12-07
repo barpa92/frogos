@@ -277,3 +277,8 @@ console.log('nt err', new NE('x') instanceof NE, NA.name, (function nome() {}).n
   var s=Symbol("nu"), o={[s]:1, type:"t"}, q=Object.assign({}, o);
   console.log("simboli", q[s], Object.getOwnPropertySymbols(o).length, Object.getOwnPropertySymbols(o)[0]===s, Reflect.ownKeys(o).length, Object.keys(o).join());
 })();
+// Error senza messaggio: message vuoto ereditato, String(e) = "Error" (React lo usa per le pile dei componenti)
+(function(){
+  var e = Error(), t = new TypeError();
+  console.log("errore vuoto", String(e), JSON.stringify(e.message), String(t), Object.prototype.hasOwnProperty.call(e, "message"), Error.prototype.message === "");
+})();

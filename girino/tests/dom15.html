@@ -1,0 +1,23 @@
+<!-- caricatori di risorse (Bootloader di Facebook/Instagram): script async dopo quelli normali, load degli script e
+     dei fogli, onload assegnato dopo il caricamento, link.sheet, document.styleSheets/URL, rel riflesso, timer interni
+     indipendenti da window.setTimeout sostituito -->
+<link rel=stylesheet href="data:text/css,p{color:red}">
+<script src="dom8.js" async id=as></script>
+<script>
+console.log('dom: in linea prima di async', window.caricato === undefined);
+var l = document.querySelector('link');
+console.log('dom: sheet', l.sheet !== null, typeof l.sheet.cssRules.length, document.styleSheets.length, typeof document.URL, document.characterSet);
+var n = document.createElement('link'); n.rel = 'stylesheet'; n.href = 'data:text/css,i{}';
+console.log('dom: rel riflesso', n.getAttribute('rel'));
+n.onload = function () { console.log('dom: load del link inserito'); };
+document.head.appendChild(n);
+var vero = window.setTimeout;
+window.setTimeout = function () { console.log('dom: setTimeout della pagina usato dentro Girino'); };
+var c = new MessageChannel(); c.port1.onmessage = function () { console.log('dom: MessageChannel con setTimeout sostituito'); }; c.port2.postMessage(1);
+window.addEventListener('load', function () {
+  window.setTimeout = vero;
+  var s = document.getElementById('as');
+  console.log('dom: async eseguito', window.caricato);
+  setTimeout(function () { s.onload = function () { console.log('dom: onload tardivo chiamato'); }; }, 10);
+});
+</script>

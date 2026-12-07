@@ -46,6 +46,7 @@ s_text:     db "#text ", 0
 
 section .text
 extern media_pcm
+extern shot_fd
 extern vp8_ivf, vp8_webm, opus_webm, img_decode, ui_shot, font_load, x509_set_ca, tls_insecure
 extern js_trace, env_ptr
 extern net_msg, fetch, cur_url, copy_cstr, has_scheme, final_url, page_referrer
@@ -228,6 +229,12 @@ _start:
     test eax, eax
     jz .usage
     mov r14d, 4
+    mov edi, 1                  ; la schermata va sull'uscita, i messaggi degli script su stderr
+    SYS 32                      ; dup
+    mov [shot_fd], eax
+    mov edi, 2
+    mov esi, 1
+    SYS 33                      ; dup2(2, 1)
     jmp .mode
 .isrun:
     mov r14d, 2

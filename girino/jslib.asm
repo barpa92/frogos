@@ -57,6 +57,7 @@ c_String:   db "String", 0
 c_Number:   db "Number", 0
 c_Boolean:  db "Boolean", 0
 c_Error:    db "Error", 0
+c_empty_msg: db 0
 c_TypeError: db "TypeError", 0
 c_RangeError: db "RangeError", 0
 c_ReferenceError: db "ReferenceError", 0
@@ -2511,6 +2512,13 @@ js_lib_init:
     or rdx, rax
     mov rdi, [proto_error]
     mov rsi, [k_name]
+    call obj_put
+    lea rdi, [c_empty_msg]      ; e message vuoto (Error() senza messaggio: "Error", non "Error: undefined")
+    call str_from_c
+    mov rdx, STR_TAG
+    or rdx, rax
+    mov rdi, [proto_error]
+    mov rsi, [k_message]
     call obj_put
     ; Math
     mov rdi, [proto_object]

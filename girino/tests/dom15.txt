@@ -1,0 +1,8 @@
+dom: in linea prima di async true
+dom: sheet true number 1 string UTF-8
+dom: rel riflesso stylesheet
+dom: esterno eseguito
+dom: async eseguito 1
+dom: load del link inserito
+dom: MessageChannel con setTimeout sostituito
+dom: onload tardivo chiamato

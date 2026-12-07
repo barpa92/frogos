@@ -7,6 +7,7 @@
 ;  classList, innerHTML in lettura) sono in dom.js.
 ; =============================================================================
 bits 64
+TIMER_MAX equ 1024           ; timer attivi insieme (Instagram ne tiene piu' di 64)
 %include "g.inc"
 %include "js.inc"
 
@@ -98,7 +99,7 @@ style_obj_cache: resq 1
 url_buf:        resb 2048
 ts_buf:         resq 2
 alignb 8
-timers:         resb 64 * 48
+timers:         resb TIMER_MAX * 48
 timer_seq:      resq 1
 nav_back:       resb 8
 np_on:          resb 8          ; navigazione in attesa con POST (modulo inviato)
@@ -2851,7 +2852,7 @@ now_ms2:
 add_timer:
     push rbx
     lea rbx, [timers]
-    mov r8d, 64
+    mov r8d, TIMER_MAX
 .f:
     cmp qword [rbx], 0
     je .got
@@ -2944,7 +2945,7 @@ nat_cleartimer:
     movq xmm0, [rsi]
     cvttsd2si rax, xmm0
     lea rcx, [timers]
-    mov r8d, 64
+    mov r8d, TIMER_MAX
 .l:
     cmp [rcx], rax
     jne .n
@@ -2966,7 +2967,7 @@ timers_run:
     call now_ms2
     mov r12, rax
     lea rbx, [timers]
-    mov r8d, 64
+    mov r8d, TIMER_MAX
 .l:
     push r8
     cmp qword [rbx], 0
@@ -3016,7 +3017,7 @@ timers_delay:
     mov eax, -1
     mov rsi, 0x7FFFFFFF
     lea rbx, [timers]
-    mov r8d, 64
+    mov r8d, TIMER_MAX
 .l:
     cmp qword [rbx], 0
     je .n
@@ -3155,7 +3156,17 @@ nat_setfocus:
 
 ; ---- esecuzione degli script della pagina ----
 ; dom_run_scripts: rdi = radice (tutti i <script> in ordine di documento) e poi gli eventi di caricamento
+; dom_run_scripts: rdi = documento. Come nei browser, gli script esterni async/defer partono dopo
+; quelli normali (prima passata: si saltano; seconda: i rimasti, nell'ordine del documento)
 dom_run_scripts:
+    push rdi
+    mov byte [drs_skip], 1
+    call drs_walk
+    pop rdi
+    mov byte [drs_skip], 0
+    jmp drs_walk
+
+drs_walk:
     push rbx
     push r12
     mov rbx, rdi
@@ -3163,6 +3174,24 @@ dom_run_scripts:
     jne .kids
     cmp dword [rbx + N_TAG], T_SCRIPT
     jne .kids
+    cmp byte [drs_skip], 0
+    je .run
+    mov rdi, rbx
+    lea rsi, [c_src_a]
+    call get_attr
+    test rax, rax
+    jz .run
+    mov rdi, rbx
+    lea rsi, [c_async_a]
+    call get_attr
+    test rax, rax
+    jnz .out
+    mov rdi, rbx
+    lea rsi, [c_defer_a]
+    call get_attr
+    test rax, rax
+    jnz .out
+.run:
     mov rdi, rbx
     call run_script_node
     jmp .out
@@ -3172,7 +3201,7 @@ dom_run_scripts:
     test r12, r12
     jz .out
     mov rdi, r12
-    call dom_run_scripts
+    call drs_walk
     mov r12, [r12 + N_NEXT]
     jmp .l
 .out:
@@ -3389,7 +3418,7 @@ js_dom_init:
     mov qword [timer_seq], 0
     lea rdi, [timers]
     xor eax, eax
-    mov ecx, 64 * 48 / 8
+    mov ecx, TIMER_MAX * 48 / 8
     rep stosq
     ; chiavi
     lea rbx, [getter_tab]
@@ -3537,6 +3566,12 @@ dom_fire_load:
     ret
 global dom_fire_load
 
+section .rodata
+c_src_a:   db "src", 0
+c_async_a: db "async", 0
+c_defer_a: db "defer", 0
+section .bss
+drs_skip:  resb 1
 section .rodata
 c_href_s: db "href", 0
 c_csstext_s: db "cssText", 0

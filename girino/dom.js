@@ -1,3 +1,6 @@
+// timer nativi per le parti interne (MessageChannel, rAF, eventi...): i siti possono sostituire
+// window.setTimeout con il proprio (Instagram lo fa poggiare su MessageChannel: senza questo, un ciclo)
+var __natST = setTimeout, __natCT = clearTimeout, __natSI = setInterval, __natCI = clearInterval;
 // prototipo degli oggetti el.style: i metodi di CSSStyleDeclaration (le proprieta' le gestisce l'assembly)
 var __styleProto = {
   getPropertyValue: function (n) { n = String(n); var c = n.indexOf('--') === 0 ? n : n.replace(/-([a-z])/g, function (m, l) { return l.toUpperCase(); }); var v = this[c]; return v === undefined || v === null ? '' : String(v); },
@@ -428,7 +431,17 @@ function addEventListener(t, f) { var m = window.__ev; (m[t] || (m[t] = [])).pus
 function removeEventListener(t, f) { var m = window.__ev, k; if (m[t]) { k = m[t].indexOf(f); if (k >= 0) m[t].splice(k, 1); } }
 function dispatchEvent(ev) { return __dispatch(window, ev); }
 function __fireLoad() {
-  var ev, b, a;
+  var ev, b, a, l, i, k;
+  // script e fogli dell'HTML: l'evento load di ciascuno (il Bootloader di Facebook/Instagram lo aspetta)
+  l = document.querySelectorAll('script[src],link[href]');
+  for (i = 0; i < l.length; i++) {
+    k = l[i];
+    if (k.__loadSent) continue;
+    if (k.tagName === 'LINK' && !/stylesheet|preload|modulepreload/i.test(k.getAttribute('rel') || '')) continue;
+    k.__loadSent = true;
+    k.__loadFired = true;
+    try { k.dispatchEvent(new Event('load')); } catch (e) { console.log('Uncaught ' + e); }
+  }
   document.readyState = 'interactive';
   __dispatch(document, 'DOMContentLoaded');
   document.readyState = 'complete';
@@ -450,8 +463,8 @@ document.defaultView = window;
 function alert(m) { console.log('[alert] ' + m); }
 function confirm(m) { console.log('[confirm] ' + m); return true; }
 function prompt(m, d) { console.log('[prompt] ' + m); return d === undefined ? null : d; }
-function requestAnimationFrame(f) { return setTimeout(function () { f(performance.now()); }, 16); }
-function cancelAnimationFrame(i) { clearTimeout(i); }
+function requestAnimationFrame(f) { return __natST(function () { f(performance.now()); }, 16); }
+function cancelAnimationFrame(i) { __natCT(i); }
 function getComputedStyle(el) { return el && el.style ? el.style : Object.create(__styleProto); }
 function scrollTo() {}
 function scroll() {}
@@ -663,7 +676,7 @@ function fetch(input, init) {
     var req;
     try { req = new Request(input, init); } catch (e) { reject(e); return; }
     if (req.signal && req.signal.aborted) { reject(req.signal.reason || new DOMException('The operation was aborted.', 'AbortError')); return; }
-    setTimeout(function () {
+    __natST(function () {
       if (req.signal && req.signal.aborted) { reject(req.signal.reason || new DOMException('The operation was aborted.', 'AbortError')); return; }
       var r = __http(req.url, req.method, req.headers, req._body);
       if (r === null) { reject(new TypeError('Failed to fetch')); return; }
@@ -730,7 +743,7 @@ XMLHttpRequest.prototype.send = function (body) {
     x._fire('load', { loaded: n, total: n, lengthComputable: true });
     x._fire('loadend', { loaded: n, total: n, lengthComputable: true });
   }
-  if (this._async) setTimeout(run, 0); else run();
+  if (this._async) __natST(run, 0); else run();
 };
 // Blob (semplice: i byte stanno in memoria)
 if (typeof Blob === 'undefined') {
@@ -1132,7 +1145,7 @@ IntersectionObserver.prototype.observe = function (el) {
   var self = this;
   if (this.__t.indexOf(el) >= 0) return;
   this.__t.push(el);
-  setTimeout(function () {
+  __natST(function () {
     if (self.__t.indexOf(el) < 0) return;
     var r = el.getBoundingClientRect();
     self.__cb([{ target: el, isIntersecting: true, intersectionRatio: 1, boundingClientRect: r, intersectionRect: r,
@@ -1160,7 +1173,7 @@ function ResizeObserver(cb) {
 ResizeObserver.prototype.observe = function (el) {
   var self = this;
   this.__t.push(el);
-  setTimeout(function () {
+  __natST(function () {
     if (self.__t.indexOf(el) < 0) return;
     var r = el.getBoundingClientRect(), s = [{ inlineSize: r.width, blockSize: r.height }];
     self.__cb([{ target: el, contentRect: r, borderBoxSize: s, contentBoxSize: s }], self);
@@ -1184,7 +1197,7 @@ AbortSignal.prototype.__fire = function (r) {
 AbortSignal.abort = function (r) { var s = new AbortSignal(); s.__fire(r); return s; };
 AbortSignal.timeout = function (ms) {
   var s = new AbortSignal();
-  setTimeout(function () { var e = new Error('The operation timed out.'); e.name = 'TimeoutError'; s.__fire(e); }, ms);
+  __natST(function () { var e = new Error('The operation timed out.'); e.name = 'TimeoutError'; s.__fire(e); }, ms);
   return s;
 };
 AbortSignal.any = function (list) {
@@ -1260,7 +1273,7 @@ document.implementation = {
       if (t < m.dur) { if (Date.now() - m.lastTu >= 250) { m.lastTu = Date.now(); fire(el, 'timeupdate'); } return; }
     }
     if (m.ms || m.video || __mediaDone(m.id)) {
-      m.playing = false; clearInterval(m.timer); m.timer = 0;
+      m.playing = false; __natCI(m.timer); m.timer = 0;
       if (el.hasAttribute('loop')) { m.off = 0; start(el); return; }
       m.off = m.ms ? m.ms.duration : m.dur; m.ended = true;
       fire(el, 'timeupdate'); fire(el, 'pause'); fire(el, 'ended');
@@ -1279,7 +1292,7 @@ document.implementation = {
     if (mso instanceof MediaSource) {          // MediaSource: i dati arriveranno con appendBuffer
       var el = this;
       m.ms = mso; m.id = -1; m.video = el.tagName === 'VIDEO'; mso._el = el;
-      setTimeout(function () { mso.readyState = 'open'; fire(mso, 'sourceopen'); }, 0);
+      __natST(function () { mso.readyState = 'open'; fire(mso, 'sourceopen'); }, 0);
       return;
     }
     for (k = 0; k < cand.length; k++) {    // se una sorgente non si apre si prova la seguente
@@ -1317,14 +1330,14 @@ document.implementation = {
     var m = st(el);
     if (!m.muted && m.vol > 0 && m.id >= 0) __mediaPlay(m.id, Math.floor(m.off * 1000));
     m.playing = true; m.t0 = Date.now(); m.lastTu = m.t0;
-    m.timer = setInterval(function () { tick(el); }, m.video || m.ms ? 15 : 250);
+    m.timer = __natSI(function () { tick(el); }, m.video || m.ms ? 15 : 250);
   }
   P.pause = function () {
     if (!isMedia(this)) return;
     var m = st(this);
     if (!m.playing) return;
     m.off = now(m); m.playing = false;
-    __mediaStop(m.id); clearInterval(m.timer); m.timer = 0;
+    __mediaStop(m.id); __natCI(m.timer); m.timer = 0;
     fire(this, 'timeupdate'); fire(this, 'pause');
   };
   P.__msLinked = function (id) {       // il MediaSource ha (ri)collegato i flussi
@@ -1382,7 +1395,7 @@ document.implementation = {
     if (!isMedia(this)) return;
     var m = st(this), was = m.playing;
     v = Math.max(0, Number(v) || 0); if (m.dur === m.dur) v = Math.min(v, m.dur);
-    if (was) { __mediaStop(m.id); clearInterval(m.timer); m.playing = false; }
+    if (was) { __mediaStop(m.id); __natCI(m.timer); m.playing = false; }
     m.off = v; m.ended = false;
     fire(this, 'seeking');
     if (m.video) __videoFrame(m.id, Math.floor(v * 1000));
@@ -1494,7 +1507,7 @@ document.implementation = {
     else if (d && d.buffer instanceof ArrayBuffer) { buf = d.buffer; off = d.byteOffset; len = d.byteLength; }
     else throw new TypeError('appendBuffer: ArrayBuffer o vista attesi');
     this.updating = true; fire(this, 'updatestart');
-    setTimeout(function () {
+    __natST(function () {
       var ok = __sbAppend(sb._id, buf, off, len);
       sb.updating = false;
       if (!ok) { fire(sb, 'error'); fire(sb, 'updateend'); return; }
@@ -1505,7 +1518,7 @@ document.implementation = {
   SourceBuffer.prototype.remove = function () {
     var sb = this;
     this.updating = true; fire(this, 'updatestart');
-    setTimeout(function () { sb.updating = false; fire(sb, 'update'); fire(sb, 'updateend'); }, 0);
+    __natST(function () { sb.updating = false; fire(sb, 'update'); fire(sb, 'updateend'); }, 0);
   };
   SourceBuffer.prototype.abort = function () { this.updating = false; };
   SourceBuffer.prototype.changeType = function (t) { this._type = t; };
@@ -1684,7 +1697,7 @@ var HTMLMediaElement = Node, HTMLAudioElement = Node, HTMLVideoElement = Node, H
 
 // GIRINO_TRACE: dopo il caricamento stampa l'albero del DOM con classi e riquadri (per le prove)
 if (__traceOn()) window.addEventListener('load', function () {
-  setTimeout(function () {
+  __natST(function () {
     function walk(n, d) {
       if (d > 14 || !n) return;
       for (var c = n.firstChild; c; c = c.nextSibling) {
@@ -1715,17 +1728,28 @@ if (__traceOn()) window.addEventListener('load', function () {
   function run(s) {
     if (__scriptStarted(s) || !isJsType(s)) return;
     if (s.hasAttribute('src')) {
-      setTimeout(function () {
+      s.__loadSent = true;
+      __natST(function () {
         var ok = __runScriptEl(s);
+        s.__loadFired = true;
         s.dispatchEvent(new Event(ok ? 'load' : 'error'));
       }, 0);
     } else if ((s.textContent || '').trim()) __runScriptEl(s);
+  }
+  function linkLoad(k) {
+    var rel = (k.getAttribute('rel') || '').toLowerCase();
+    if (k.__loadSent || !/stylesheet|preload|modulepreload|prefetch|icon/.test(rel) || !k.getAttribute('href')) return;
+    k.__loadSent = true;
+    __natST(function () { k.__loadFired = true; k.dispatchEvent(new Event('load')); }, 0);
   }
   function after(n) {
     if (!n || n.nodeType !== 1 && n.nodeType !== 11 || !inDoc(n.nodeType === 11 ? null : n) && n.nodeType !== 11) return;
     if (n.tagName === 'SCRIPT') { run(n); return; }
     // <style> e <link rel=stylesheet> aggiunti dopo il caricamento (CSS iniettato dagli script)
     if (n.tagName === 'STYLE' || n.tagName === 'LINK' || (n.querySelector && n.querySelector('style,link'))) __addSheet(n);
+    // <link> inserito: l'evento load (i caricatori di CSS di Facebook/Instagram lo aspettano)
+    var ls = n.tagName === 'LINK' ? [n] : n.querySelectorAll ? n.querySelectorAll('link') : [];
+    for (var j = 0; j < ls.length; j++) linkLoad(ls[j]);
     var l = n.getElementsByTagName ? n.getElementsByTagName('script') : [];
     for (var i = 0; i < l.length; i++) if (inDoc(l[i])) run(l[i]);
   }
@@ -1763,8 +1787,8 @@ if (__traceOn()) window.addEventListener('load', function () {
 (function () {
   var W = window;
   W.devicePixelRatio = 1;
-  W.requestIdleCallback = function (f, o) { var t0 = Date.now(); return setTimeout(function () { f({ didTimeout: false, timeRemaining: function () { return Math.max(0, 50 - (Date.now() - t0)); } }); }, 1); };
-  W.cancelIdleCallback = function (id) { clearTimeout(id); };
+  W.requestIdleCallback = function (f, o) { var t0 = Date.now(); return __natST(function () { f({ didTimeout: false, timeRemaining: function () { return Math.max(0, 50 - (Date.now() - t0)); } }); }, 1); };
+  W.cancelIdleCallback = function (id) { __natCT(id); };
   W.CSS = { supports: function (p, v) { return typeof p === 'string' && (v !== undefined || p.indexOf(':') > 0); },
     escape: function (s) { return String(s).replace(/([^\w-])/g, '\\$1').replace(/^(\d)/, '\\3$1 '); } };
   W.WeakRef = function (o) { this._o = o; }; W.WeakRef.prototype.deref = function () { return this._o; };
@@ -1776,10 +1800,10 @@ if (__traceOn()) window.addEventListener('load', function () {
   W.MessageEvent = W.MessageEvent || __evClass('MessageEvent', Event, ['data', null, 'origin', '', 'lastEventId', '', 'source', null, 'ports', []]);
   // postMessage e MessageChannel: consegna asincrona (come un task)
   W.postMessage = function (data, origin) {
-    setTimeout(function () { var e = new MessageEvent('message', { data: data, origin: location.origin, source: W }); W.dispatchEvent ? W.dispatchEvent(e) : (W.onmessage && W.onmessage(e)); }, 0);
+    __natST(function () { var e = new MessageEvent('message', { data: data, origin: location.origin, source: W }); W.dispatchEvent ? W.dispatchEvent(e) : (W.onmessage && W.onmessage(e)); }, 0);
   };
   function Port() { this._l = []; this.onmessage = null; this._other = null; }
-  Port.prototype.postMessage = function (d) { var o = this._other; setTimeout(function () { var e = new MessageEvent('message', { data: d }); if (typeof o.onmessage === 'function') o.onmessage(e); o._l.forEach(function (f) { f(e); }); }, 0); };
+  Port.prototype.postMessage = function (d) { var o = this._other; __natST(function () { var e = new MessageEvent('message', { data: d }); if (typeof o.onmessage === 'function') o.onmessage(e); o._l.forEach(function (f) { f(e); }); }, 0); };
   Port.prototype.addEventListener = function (t, f) { if (t === 'message') this._l.push(f); };
   Port.prototype.removeEventListener = function (t, f) { var i = this._l.indexOf(f); if (i >= 0) this._l.splice(i, 1); };
   Port.prototype.start = function () {}; Port.prototype.close = function () {};
@@ -1847,7 +1871,7 @@ if (__traceOn()) window.addEventListener('load', function () {
   var N = navigator;
   N.hardwareConcurrency = 1; N.deviceMemory = 1; N.maxTouchPoints = 0; N.webdriver = false; N.pdfViewerEnabled = false;
   N.connection = { effectiveType: '4g', downlink: 10, rtt: 50, saveData: false, type: 'ethernet', addEventListener: function () {}, removeEventListener: function () {} };
-  N.sendBeacon = function (u, d) { try { setTimeout(function () { fetch(u, { method: 'POST', body: d }).catch(function () {}); }, 0); return true; } catch (e) { return false; } };
+  N.sendBeacon = function (u, d) { try { __natST(function () { fetch(u, { method: 'POST', body: d }).catch(function () {}); }, 0); return true; } catch (e) { return false; } };
   N.permissions = { query: function (p) { return Promise.resolve({ state: 'prompt', name: p && p.name, addEventListener: function () {} }); } };
   N.storage = { estimate: function () { return Promise.resolve({ quota: 1 << 28, usage: 0 }); }, persisted: function () { return Promise.resolve(false); } };
   N.vibrate = function () { return false; };
@@ -2044,7 +2068,7 @@ if (__traceOn()) window.addEventListener('load', function () {
     return this.__ctx;
   };
   EP.toDataURL = function () { return 'data:,'; };
-  EP.toBlob = function (cb) { setTimeout(function () { cb(null); }, 0); };
+  EP.toBlob = function (cb) { __natST(function () { cb(null); }, 0); };
   __nodeProtos(map, HTMLElement.prototype, Text.prototype, Comment.prototype, HTMLDocument.prototype, DocumentFragment.prototype, HTMLElement.prototype);
   SP(document, HTMLDocument.prototype);
   function DOMStringMap() { illegal(); }
@@ -2088,6 +2112,28 @@ if (__traceOn()) window.addEventListener('load', function () {
     if (b) try { return new URL(b.getAttribute('href'), l).href; } catch (e) {}
     return l;
   } });
+  // altre proprieta' del documento che le librerie leggono come stringhe (Instagram: URI.getUri(document.URL))
+  (function () {
+    function ro(o, k, f) { if (!(k in o)) Object.defineProperty(o, k, { configurable: true, get: f }); }
+    function href() { var l = String(location.href); return l.charAt(0) === '/' ? 'file://' + l : l; }
+    ro(document, 'URL', href);
+    ro(document, 'documentURI', href);
+    ro(document, 'characterSet', function () { return 'UTF-8'; });
+    ro(document, 'charset', function () { return 'UTF-8'; });
+    ro(document, 'inputEncoding', function () { return 'UTF-8'; });
+    ro(document, 'contentType', function () { return 'text/html'; });
+    ro(document, 'compatMode', function () { return 'CSS1Compat'; });
+    ro(document, 'lastModified', function () {
+      var d = new Date(), p = function (n) { return (n < 10 ? '0' : '') + n; };
+      return p(d.getMonth() + 1) + '/' + p(d.getDate()) + '/' + d.getFullYear() + ' ' + p(d.getHours()) + ':' + p(d.getMinutes()) + ':' + p(d.getSeconds());
+    });
+    if (!('domain' in document)) Object.defineProperty(document, 'domain', { configurable: true,
+      get: function () { return location.hostname || ''; }, set: function () {} });
+    if (!('dir' in document)) Object.defineProperty(document, 'dir', { configurable: true,
+      get: function () { return document.documentElement ? document.documentElement.getAttribute('dir') || '' : ''; },
+      set: function (v) { if (document.documentElement) document.documentElement.setAttribute('dir', String(v)); } });
+    ro(G, 'origin', function () { return location.origin; });
+  })();
   // <a>/<area>: href assoluto e le sue parti (protocol, host, pathname...) come un URL; scriverle cambia href
   [G.HTMLAnchorElement, G.HTMLAreaElement].forEach(function (C) {
     if (!C) return;
@@ -2202,6 +2248,68 @@ if (__traceOn()) window.addEventListener('load', function () {
   CSSStyleSheet.prototype.deleteRule = function (i) { this.cssRules.splice(i, 1); };
   function rules(t) { var r = [], d = 0, s = 0, i; for (i = 0; i < t.length; i++) { if (t[i] === '{') d++; else if (t[i] === '}' && --d === 0) { r.push({ cssText: t.slice(s, i + 1).trim() }); s = i + 1; } } return r; }
   if (!G.CSSStyleSheet || !G.CSSStyleSheet.prototype.replaceSync) G.CSSStyleSheet = CSSStyleSheet;
+  // link.sheet / style.sheet e document.styleSheets (i caricatori di CSS controllano sheet.cssRules)
+  function sheetOf(el) {
+    var t = el.tagName;
+    if (t !== 'LINK' && t !== 'STYLE') return undefined;
+    if (t === 'LINK' && !/(^|\s)stylesheet(\s|$)/i.test(el.getAttribute('rel') || '')) return null;
+    if (t === 'LINK' && !el.getAttribute('href')) return null;
+    var s = el.__sheet;
+    if (!s) {
+      s = el.__sheet = Object.create(G.CSSStyleSheet.prototype);
+      s.__text = ''; s.__added = true; s.disabled = false; s.ownerRule = null; s.ownerNode = el; s.type = 'text/css';
+      s.cssRules = []; s.parentStyleSheet = null; s.title = el.getAttribute('title');
+    }
+    s.media = el.getAttribute('media') || '';
+    s.href = t === 'LINK' ? el.href : null;
+    if (t === 'STYLE') { var tx = el.textContent || ''; if (s.__text !== tx) { s.__text = tx; s.cssRules = rules(tx); } }
+    s.rules = s.cssRules;
+    return s;
+  }
+  // attributi riflessi come proprieta' (link.rel = 'stylesheet' deve scrivere l'attributo)
+  (function () {
+    var HP = G.HTMLElement && G.HTMLElement.prototype;
+    if (!HP) return;
+    var str = { rel: 'rel', media: 'media', as: 'as', integrity: 'integrity', referrerPolicy: 'referrerpolicy',
+      target: 'target', lang: 'lang', hreflang: 'hreflang', download: 'download', sizes: 'sizes', charset: 'charset',
+      fetchPriority: 'fetchpriority', accessKey: 'accesskey', rev: 'rev' };
+    Object.keys(str).forEach(function (k) {
+      if (k in HP) return;
+      DP(HP, k, { configurable: true, get: function () { var v = this.getAttribute(str[k]); return v == null ? '' : v; },
+        set: function (v) { this.setAttribute(str[k], String(v)); } });
+    });
+    if (!('crossOrigin' in HP)) DP(HP, 'crossOrigin', { configurable: true, get: function () { return this.getAttribute('crossorigin'); },
+      set: function (v) { if (v == null) this.removeAttribute('crossorigin'); else this.setAttribute('crossorigin', String(v)); } });
+    ['async', 'defer', 'noModule'].forEach(function (k) {
+      if (k in HP) return;
+      var a = k.toLowerCase();
+      DP(HP, k, { configurable: true, get: function () { return this.hasAttribute(a); },
+        set: function (v) { if (v) this.setAttribute(a, ''); else this.removeAttribute(a); } });
+    });
+  })();
+  // onload assegnato a uno script o a un foglio gia' caricato: in Girino tutto si carica subito, mentre in un
+  // browser il caricamento arriva dopo; il gestore si chiama comunque (una volta). Serve al Bootloader di
+  // Facebook/Instagram, che aggancia onload agli script async della pagina solo dopo il caricamento.
+  ['script', 'link'].forEach(function (tg) {
+    var pr = Object.getPrototypeOf(CE.call(document, tg));
+    DP(pr, 'onload', { configurable: true, get: function () { return this.__onload === undefined ? null : this.__onload; },
+      set: function (f) {
+        var el = this;
+        el.__onload = f;
+        if (typeof f === 'function' && el.__loadFired && (el.tagName === 'SCRIPT' || el.tagName === 'LINK'))
+          __natST(function () { if (el.__onload === f) { var ev = new Event('load'); try { f.call(el, ev); } catch (e) { console.log('Uncaught ' + e); } } }, 0);
+      } });
+  });
+  ['link', 'style'].forEach(function (tg) {
+    var pr = Object.getPrototypeOf(CE.call(document, tg));
+    if (!Object.getOwnPropertyDescriptor(pr, 'sheet')) DP(pr, 'sheet', { configurable: true, get: function () { return sheetOf(this); } });
+  });
+  DP(Document.prototype, 'styleSheets', { configurable: true, get: function () {
+    var l = this.querySelectorAll('link,style'), r = [], i, s;
+    for (i = 0; i < l.length; i++) { s = sheetOf(l[i]); if (s) r.push(s); }
+    r.item = function (i) { return this[i] || null; };
+    return r;
+  } });
   // slot
   function slotName(n) { return n.nodeType === 1 ? (n.getAttribute('slot') || '') : (n.nodeType === 3 ? '' : null); }
   function assigned(slot) {

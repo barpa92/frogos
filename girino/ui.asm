@@ -1427,7 +1427,10 @@ clamp_scroll:
     ret
 
 ; ui_shot: rdi = lista di disegno, esi = larghezza, edx = altezza della pagina -> scrive su stdout larghezza, altezza (dword) e i pixel
-global ui_shot
+global ui_shot, shot_fd
+section .data
+shot_fd:    dd 1                ; dove scrive --shot (--runshot: la copia di stdout)
+section .text
 ui_shot:
     mov [items], rdi
     mov [win_w], esi
@@ -1451,7 +1454,7 @@ ui_shot:
     mov [rsp], eax
     mov eax, [win_h]
     mov [rsp + 4], eax
-    mov edi, 1
+    mov edi, [shot_fd]
     mov rsi, rsp
     mov edx, 8
     SYS 1
@@ -1461,7 +1464,7 @@ ui_shot:
 .w:
     test r8d, r8d
     jle .d
-    mov edi, 1
+    mov edi, [shot_fd]
     mov edx, r8d
     cmp edx, 65536
     jbe .w1
