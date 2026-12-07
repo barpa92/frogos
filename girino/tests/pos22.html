@@ -1,0 +1,2 @@
+<!-- grid-column con "/" mandava in crash il lettore del CSS (grid_line usa rcx); la griglia si impagina a blocco -->
+<div style="display:grid;grid-template-columns:50px 50px 50px"><div style="grid-column:2 / 4;background:#f00;height:10px"></div><div style="grid-column:span 2;background:#00f;height:10px"></div></div>

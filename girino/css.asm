@@ -5221,10 +5221,11 @@ p_gcol:                         ; grid-column: inizio [/ fine]
     mov rbx, rdi
     mov r12, rdx
     call token
+    push rcx                    ; fine del primo pezzo (grid_line usa rcx)
     call grid_line
+    pop rsi
     mov [rbx + S_GCS], eax
     mov dword [rbx + S_GCE], 0
-    mov rsi, rcx
 .f:
     cmp rsi, r12
     jae .out
