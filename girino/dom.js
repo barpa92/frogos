@@ -2630,7 +2630,11 @@ if (__traceOn()) window.addEventListener('load', function () {
       return r;
     };
     setM('remove', function () { var p = this.parentNode; if (p) p.removeChild(this); });
+    // ultimo valore visto degli attributi dei custom element: le proprieta' scritte dall'assembly (title, id...)
+    // non dicono il valore vecchio, e con null Polymer riscriveva la proprieta' all'infinito (old !== new)
+    var lastA = new WeakMap();
     function attrChanged(el, name, old, val) {
+      if (el.__ce) { var m = lastA.get(el); if (!m) lastA.set(el, m = {}); m[name] = val; }
       record('attributes', el, { attributeName: name, old: old });
       var d = el.__ced;
       if (el.__ce === 2 && d && d.attributeChangedCallback && d.observed.indexOf(name) >= 0) call(el, 'attributeChangedCallback', [name, old, val, null]);
@@ -2659,7 +2663,10 @@ if (__traceOn()) window.addEventListener('load', function () {
         inserted(el, l, null, null);
         if (!l.length) record('childList', el, {});
       } else if (k === 'data' || k === 'nodeValue') record('characterData', el, {});
-      else if (attrKeys[k]) attrChanged(el, attrKeys[k], null, el.getAttribute(attrKeys[k]));
+      else if (attrKeys[k]) {
+        var a = attrKeys[k], m = el.__ce && lastA.get(el);
+        attrChanged(el, a, m && a in m ? m[a] : null, el.getAttribute(a));
+      }
     };
   }
   G.__mutSet = function () {};

@@ -17,3 +17,15 @@ console.log('dom: e2', Object.getPrototypeOf(e2) === XFoo.prototype, e2.hasOwnPr
 document.getElementById('h').appendChild(e2);
 console.log('dom: e2b', Object.getPrototypeOf(e2) === XFoo.prototype, e2.hasOwnProperty('text'), e2.text);
 </script>
+<script>
+// attributeChangedCallback da una proprieta' (title) che riscrive la stessa proprieta': deve fermarsi
+var nAC = 0;
+class XBar extends HTMLElement {
+  static get observedAttributes() { return ['title']; }
+  attributeChangedCallback(n, o, v) { if (++nAC > 50) return; if (o !== v) this.title = v; }
+}
+customElements.define('x-bar', XBar);
+var xb = document.createElement('x-bar'); document.body.appendChild(xb);
+xb.title = 'a'; xb.title = 'b';
+console.log('dom: ac', nAC, xb.title);
+</script>
