@@ -21,7 +21,10 @@ R_DLEN      equ 32
 R_SPEC      equ 40              ; dword
 R_KIND      equ 44              ; dword: 0 normale, 1 :host..., 2 ::slotted(...) (solo nei fogli ombra)
 R_SCOPE     equ 48              ; shadow root del foglio (0 = documento)
-R_SIZEOF    equ 56
+R_LAST      equ 56              ; inizio dell'ultimo pezzo del selettore (quello dell'elemento)
+R_KTYPE     equ 64              ; dword: chiave dell'ultimo pezzo: 0 nessuna, 1 #id, 2 .classe, 3 tag
+R_KHASH     equ 68              ; dword: hash della chiave (FNV-1a; il tag in minuscolo)
+R_SIZEOF    equ 72
 
 CV_SLOTS    equ 4096            ; variabili CSS (--nome: valore): hash aperto
 CV_SIZE     equ 32              ; hash (dword), lunghezza nome (dword), nome, valore, lunghezza valore
@@ -29,6 +32,12 @@ CV_SIZE     equ 32              ; hash (dword), lunghezza nome (dword), nome, va
 section .bss
 cv_tab:     resb CV_SLOTS * CV_SIZE
 cv_buf:     resb 4096           ; css_subst: valore in costruzione
+SN_MAXC     equ 64
+sn_idh:     resd 1              ; sn_keys: hash dell'id, del tag e delle classi dell'elemento
+sn_hasid:   resd 1
+sn_tagh:    resd 1
+sn_ncls:    resd 1
+sn_cls:     resd SN_MAXC
 css_cs_buf: resb S_SIZEOF       ; css_computed: lo stile calcolato al volo
 css_cs_txt: resb 512            ; css_cs_text: i suoi numeri
 css_pcolor: resd 1              ; colore del genitore dell'elemento in corso (color: inherit)
@@ -2312,6 +2321,12 @@ add_rules:
     mov [rax + R_KIND], edx
     mov r8d, [rax + R_SPEC]
 .nokind:
+    push rax
+    push r8
+    mov rdi, rax
+    call rule_key
+    pop r8
+    pop rax
     mov rdx, rules              ; dopo tutte quelle non piu' importanti (R_NEXT = 0)
 .pos:
     mov rcx, [rdx]
@@ -2409,6 +2424,243 @@ ident_end:
     inc rcx
     jmp .l
 .ret:
+    ret
+
+; sel_last: rsi = inizio, rdx = fine del selettore -> rax = inizio dell'ultimo pezzo (come match_sel)
+sel_last:
+    mov rax, rdx
+    xor ecx, ecx
+.back:
+    cmp rax, rsi
+    jbe .ret
+    lea r8, [rsi + 1]
+    cmp rax, r8
+    jbe .bk1
+    cmp byte [rax - 2], 0x5C
+    jne .bk1
+    sub rax, 2
+    jmp .back
+.bk1:
+    mov r8b, [rax - 1]
+    cmp r8b, ')'
+    je .bo
+    cmp r8b, ']'
+    je .bo
+    cmp r8b, '('
+    je .bc
+    cmp r8b, '['
+    je .bc
+    test ecx, ecx
+    jnz .bn
+    cmp r8b, ' '
+    jbe .ret
+    cmp r8b, '>'
+    je .ret
+    cmp r8b, '+'
+    je .ret
+    cmp r8b, '~'
+    je .ret
+    jmp .bn
+.bo:
+    inc ecx
+    jmp .bn
+.bc:
+    dec ecx
+.bn:
+    dec rax
+    jmp .back
+.ret:
+    ret
+
+; fnv: rsi = inizio, rcx = fine, r9d = 1 per il minuscolo -> eax = hash FNV-1a (tocca rax, rdx, rsi)
+fnv:
+    mov eax, 2166136261
+.l:
+    cmp rsi, rcx
+    jae .r
+    movzx edx, byte [rsi]
+    test r9d, r9d
+    jz .x
+    cmp dl, 'A'
+    jb .x
+    cmp dl, 'Z'
+    ja .x
+    or dl, 0x20
+.x:
+    xor eax, edx
+    imul eax, eax, 16777619
+    inc rsi
+    jmp .l
+.r:
+    ret
+
+; rule_key: rdi = regola -> R_LAST, R_KTYPE, R_KHASH. La chiave e' un #id, una .classe o il tag
+; dell'ultimo pezzo, che l'elemento deve avere per forza: style_node scarta cosi' quasi tutte le regole
+; senza leggere il selettore. Niente chiave con \ (nomi protetti) o fuori dal documento (:host, ::slotted).
+rule_key:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    mov rsi, [rbx + R_SEL]
+    mov rdx, rsi
+    add rdx, [rbx + R_SLEN]
+    mov r13, rdx                ; fine
+    call sel_last
+    mov [rbx + R_LAST], rax
+    mov dword [rbx + R_KTYPE], 0
+    cmp dword [rbx + R_KIND], 0
+    jne .out
+    mov r12, rax
+    mov rsi, rax                ; niente \ nel pezzo
+.bs:
+    cmp rsi, r13
+    jae .scan
+    cmp byte [rsi], 0x5C
+    je .out
+    inc rsi
+    jmp .bs
+.scan:
+    mov rsi, r12                ; il tag all'inizio
+    mov rdx, r13
+    call ident_end
+    cmp rcx, r12
+    je .rest
+    mov rsi, r12
+    mov r9d, 1
+    push rcx
+    call fnv
+    pop rcx
+    mov dword [rbx + R_KTYPE], 3
+    mov [rbx + R_KHASH], eax
+    mov r12, rcx
+.rest:
+    cmp r12, r13
+    jae .out
+    mov al, [r12]
+    inc r12
+    cmp al, '#'
+    je .id
+    cmp al, '.'
+    je .cls
+    cmp al, '('                 ; argomenti di pseudo-classi e attributi: si saltano
+    je .par
+    cmp al, '['
+    je .att
+    jmp .rest
+.id:
+    mov rsi, r12
+    mov rdx, r13
+    call ident_end
+    mov rsi, r12
+    xor r9d, r9d
+    call fnv
+    mov dword [rbx + R_KTYPE], 1
+    mov [rbx + R_KHASH], eax
+    jmp .out
+.cls:
+    mov rsi, r12
+    mov rdx, r13
+    call ident_end
+    cmp dword [rbx + R_KTYPE], 2
+    je .cnext
+    mov rsi, r12
+    xor r9d, r9d
+    push rcx
+    call fnv
+    pop rcx
+    mov dword [rbx + R_KTYPE], 2
+    mov [rbx + R_KHASH], eax
+.cnext:
+    mov r12, rcx
+    jmp .rest
+.par:
+    mov ecx, 1
+.pl:
+    cmp r12, r13
+    jae .out
+    mov al, [r12]
+    inc r12
+    cmp al, '('
+    jne .p1
+    inc ecx
+.p1:
+    cmp al, ')'
+    jne .pl
+    dec ecx
+    jnz .pl
+    jmp .rest
+.att:
+    cmp r12, r13
+    jae .out
+    mov al, [r12]
+    inc r12
+    cmp al, ']'
+    jne .att
+    jmp .rest
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; sn_keys: rdi = elemento -> sn_idh, sn_tagh, sn_cls/sn_ncls: gli hash con cui style_node scarta le regole
+sn_keys:
+    push rbx
+    mov rbx, rdi
+    mov dword [sn_idh], 0
+    mov dword [sn_hasid], 0
+    mov rsi, [rbx + N_TEXT]
+    mov rcx, rsi
+    add rcx, [rbx + N_TLEN]
+    mov r9d, 1
+    call fnv
+    mov [sn_tagh], eax
+    mov rdx, [rbx + N_IDLEN]
+    test rdx, rdx
+    jz .cls
+    mov rsi, [rbx + N_ID]
+    lea rcx, [rsi + rdx]
+    xor r9d, r9d
+    call fnv
+    mov [sn_idh], eax
+    mov dword [sn_hasid], 1
+.cls:
+    mov dword [sn_ncls], 0
+    mov rsi, [rbx + N_CLASS]
+    mov r10, [rbx + N_CLASSLEN]
+    add r10, rsi
+    xor r9d, r9d
+.w:
+    cmp rsi, r10
+    jae .out
+    cmp byte [rsi], ' '
+    ja .word
+    inc rsi
+    jmp .w
+.word:
+    mov rcx, rsi
+.we:
+    cmp rcx, r10
+    jae .wd
+    cmp byte [rcx], ' '
+    jbe .wd
+    inc rcx
+    jmp .we
+.wd:
+    push rcx
+    call fnv
+    pop rsi
+    mov ecx, [sn_ncls]
+    cmp ecx, SN_MAXC
+    jae .full
+    mov [sn_cls + rcx * 4], eax
+    inc dword [sn_ncls]
+    jmp .w
+.full:
+    mov dword [sn_ncls], -1     ; troppe classi: niente scarto per classe
+.out:
+    pop rbx
     ret
 
 ; match_compound: rdi = elemento, rsi..rdx = un pezzo di selettore (es. "div.a#b")
@@ -3535,6 +3787,18 @@ sel_ptype:
 ; match_sel: rdi = elemento, rsi..rdx = selettore intero -> eax = 1 se vale.
 ; Si legge dalla fine: l'ultimo pezzo riguarda l'elemento, quelli prima i suoi avi.
 global match_sel
+; match_sel_at: come match_sel, con rcx = inizio dell'ultimo pezzo gia' noto (R_LAST)
+match_sel_at:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, rdx
+    mov r14, rcx
+    jmp match_sel.last
 match_sel:
     push rbx
     push r12
@@ -5673,6 +5937,31 @@ style_node:
     jz .nodbg
     mov rdi, rbx
     call dbg_node
+    mov rax, [rbx + N_ATTRS]    ; gli attributi
+.dba:
+    test rax, rax
+    jz .dbe
+    push rax
+    mov al, ' '
+    call out_char
+    mov rax, [rsp]
+    mov rsi, [rax + A_NAME]
+    mov rdx, [rax + A_NLEN]
+    call out_str
+    mov al, '='
+    call out_char
+    mov rax, [rsp]
+    mov rsi, [rax + A_VAL]
+    mov rdx, [rax + A_VLEN]
+    cmp rdx, 80
+    jbe .dbv
+    mov edx, 80
+.dbv:
+    call out_str
+    pop rax
+    mov rax, [rax + A_NEXT]
+    jmp .dba
+.dbe:
     mov al, 10
     call out_char
 .nodbg:
@@ -5798,6 +6087,8 @@ style_node:
     mov dword [r13 + S_COLOR], 0x0000EE
     mov byte [r13 + S_UNDER], 1
 .rules:
+    mov rdi, rbx
+    call sn_keys
     mov r12, [rules]            ; le regole dei fogli di stile, dalla meno importante
 .r:
     test r12, r12
@@ -5828,11 +6119,38 @@ style_node:
     cmp rax, [rdx + N_SCOPE]
     jne .rn
 .rm:
+    mov eax, [r12 + R_KTYPE]    ; scarto veloce con la chiave dell'ultimo pezzo
+    test eax, eax
+    jz .rmm
+    mov edx, [r12 + R_KHASH]
+    cmp eax, 2
+    je .rkc
+    jb .rki
+    cmp edx, [sn_tagh]
+    jne .rn
+    jmp .rmm
+.rki:
+    cmp dword [sn_hasid], 0
+    je .rn
+    cmp edx, [sn_idh]
+    jne .rn
+    jmp .rmm
+.rkc:
+    mov ecx, [sn_ncls]
+    test ecx, ecx
+    js .rmm
+.rkl:
+    dec ecx
+    js .rn
+    cmp edx, [sn_cls + rcx * 4]
+    jne .rkl
+.rmm:
     mov rdi, rbx
     mov rsi, [r12 + R_SEL]
     mov rdx, rsi
     add rdx, [r12 + R_SLEN]
-    call match_sel
+    mov rcx, [r12 + R_LAST]
+    call match_sel_at
     test eax, eax
     jz .rn
     test r14d, r14d
