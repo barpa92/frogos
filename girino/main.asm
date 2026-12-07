@@ -26,6 +26,8 @@ o_runshot:  db "--runshot", 0
 s_fontenv:  db "GIRINO_FONT="
 s_traceenv: db "GIRINO_TRACE="
 s_colenv:   db "GIRINO_COL="
+s_styleenv: db "GIRINO_STYLE="
+s_dbgbig:   db "riquadro grande:", 0
 s_caenv:    db "GIRINO_CA="
 s_insenv:   db "GIRINO_INSECURE=1", 0
 s_procfont: db "/proc/font", 0
@@ -48,7 +50,7 @@ section .text
 extern media_pcm
 extern shot_fd
 extern vp8_ivf, vp8_webm, opus_webm, img_decode, ui_shot, font_load, x509_set_ca, tls_insecure
-extern js_trace, env_ptr
+extern js_trace, env_ptr, css_dbg_sel, css_dbg_len, css_dbg_on, dbg_node
 extern net_msg, fetch, cur_url, copy_cstr, has_scheme, final_url, page_referrer
 global _start
 extern os_stack_top
@@ -94,6 +96,15 @@ _start:
     jne .tnext2
     mov byte [col_mode], 1
 .tnext2:
+    mov rdi, [rbx]                  ; GIRINO_STYLE=selettore: cascata e riquadri grandi (sviluppo)
+    lea rsi, [s_styleenv]
+    mov ecx, 13
+    repe cmpsb
+    jne .tnext3
+    mov [css_dbg_sel], rdi
+    call cstr_len
+    mov [css_dbg_len], rax
+.tnext3:
     add rbx, 8
     jmp .tenv
 .tdone:
@@ -454,10 +465,18 @@ _start:
     call out_str
     jmp .end
 .nojs:
+    mov rax, [css_dbg_len]
+    mov [css_dbg_on], rax
     mov rdi, rbx
     mov esi, r15d
     call page_layout_sh
     mov rbx, rax
+    mov qword [css_dbg_on], 0
+    cmp qword [css_dbg_len], 0
+    je .nodbg
+    mov rdi, rbx
+    call dbg_big
+.nodbg:
     cmp r14d, 3
     jb .noshot
     mov rdi, rbx
@@ -590,6 +609,60 @@ dump_items:
     mov rbx, [rbx + I_NEXT]
     jmp .l
 .out:
+    pop r12
+    pop rbx
+    ret
+
+; dbg_big: rdi = lista di disegno -> i rettangoli grandi (almeno 400x200) con la catena dei nodi
+dbg_big:
+    push rbx
+    push r12
+    mov rbx, rdi
+.l:
+    test rbx, rbx
+    jz .out
+    cmp dword [rbx + I_TYPE], IT_RECT
+    jne .n
+    cmp dword [rbx + I_W], 400
+    jl .n
+    cmp dword [rbx + I_H], 200
+    jl .n
+    mov rsi, s_dbgbig
+    call out_cstr
+    movsxd rax, dword [rbx + I_X]
+    call out_field
+    movsxd rax, dword [rbx + I_Y]
+    call out_field
+    movsxd rax, dword [rbx + I_W]
+    call out_field
+    movsxd rax, dword [rbx + I_H]
+    call out_field
+    mov al, ' '
+    call out_char
+    mov eax, [rbx + I_COLOR]
+    call out_hex
+    mov r12, [rbx + I_NODE]
+.up:
+    test r12, r12
+    jz .nl
+    cmp dword [r12 + N_TYPE], NT_ELEMENT
+    jne .nl
+    mov al, ' '
+    call out_char
+    mov al, '<'
+    call out_char
+    mov rdi, r12
+    call dbg_node
+    mov r12, [r12 + N_PARENT]
+    jmp .up
+.nl:
+    mov al, 10
+    call out_char
+.n:
+    mov rbx, [rbx + I_NEXT]
+    jmp .l
+.out:
+    call out_flush
     pop r12
     pop rbx
     ret

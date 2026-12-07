@@ -108,6 +108,7 @@ S_FILLCUR   equ 141             ; byte: fill = currentColor (ereditato)
 S_STROKESET equ 142
 S_STROKECUR equ 143
 S_SWSET     equ 144
+S_OTRANS    equ 146             ; byte: trasparenza da opacity (0 opaco .. 255; lo zero vero e' SF_OPAC0)
 S_LH        equ 152             ; dword: line-height (0 normale = corpo, >0 px, <0 = -fattore*100), ereditato
 S_MINW      equ 156             ; min-width (AUTO = auto), come S_WIDTH
 S_MINH      equ 160             ; min-height (0 = nessuno)
@@ -136,7 +137,9 @@ S_LCTX      equ 240             ; impaginazione: contesto di impilamento dei dis
 S_LFIX      equ 244             ; impaginazione: 1 = dentro un elemento fixed (resta fermo scorrendo)
 S_CC0       equ 248             ; impaginazione: ritaglio verticale per i figli (overflow), y minima...
 S_CC1       equ 252             ; ...e massima (pagina)
-S_SIZEOF    equ 256
+S_NODE      equ 256             ; nodo dello stile e generazione dell'impaginazione: dicono se N_STYLE
+S_GEN       equ 264             ; e' ancora buono (getComputedStyle)
+S_SIZEOF    equ 272
 JC_START    equ 0
 JC_END      equ 1
 JC_CENTER   equ 2

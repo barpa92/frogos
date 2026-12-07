@@ -11,6 +11,7 @@ bits 64
 %include "g.inc"
 
 extern palloc, salloc, str_eq_c, get_attr, parse_uint, fetch, url_resolve, cur_url
+extern out_str, out_cstr, out_char, out_num, out_flush
 
 R_NEXT      equ 0
 R_SEL       equ 8
@@ -28,12 +29,19 @@ CV_SIZE     equ 32              ; hash (dword), lunghezza nome (dword), nome, va
 section .bss
 cv_tab:     resb CV_SLOTS * CV_SIZE
 cv_buf:     resb 4096           ; css_subst: valore in costruzione
+css_cs_buf: resb S_SIZEOF       ; css_computed: lo stile calcolato al volo
+css_cs_txt: resb 512            ; css_cs_text: i suoi numeri
 css_pcolor: resd 1              ; colore del genitore dell'elemento in corso (color: inherit)
 css_pfs:    resd 1              ; corpo del genitore (font-size in em e %)
 
 section .data
-global view_w, media_h
+global view_w, media_h, css_gen, css_dbg_sel, css_dbg_len, css_dbg_on
 rules:      dq 0
+css_dbg_sel: dq 0               ; GIRINO_STYLE=selettore (sviluppo): la cascata degli elementi che lo
+css_dbg_len: dq 0               ; soddisfano, stampata nell'ultima impaginazione (--run/--runshot)
+css_dbg_on: dq 0
+css_into:   dq 0                ; style_node scrive qui (non in N_STYLE): getComputedStyle
+css_gen:    dd 1                ; generazione dell'impaginazione (S_GEN)
 css_scope:  dq 0                ; shadow root dei fogli che si stanno aggiungendo (0 = documento)
 sh_cur:     dq 0                ; shadow root della regola che si confronta (per :host)
 dyn_ptr:    dq 0
@@ -41,6 +49,17 @@ view_w:     dd 800              ; larghezza della finestra (per % e vw)
 media_h:     dd 600              ; altezza (per le media query)
 
 section .rodata
+s_dbgst:    db "  style=", 0
+s_dbgnn:    db "?"
+s_dbgr:     db "  regola k=", 0
+s_dbgob:    db " { ", 0
+s_dbgcb:    db " }", 10, 0
+s_dbgv:     db "  => display=", 0
+s_dbgf:     db " flags=", 0
+s_dbgp:     db " pos=", 0
+s_dbgwh:    db " w/h=", 0
+s_dbgbg:    db " bg=", 0
+s_dbgz:     db " z=", 0
 s_rel:      db "rel", 0
 s_media:    db "media", 0
 s_atmedia:  db "@media", 0
@@ -5344,8 +5363,23 @@ p_anim:                         ; animation / animation-name: basta sapere se c'
 .r:
     ret
 
-p_opacity:                      ; solo zero conta (0, 0.0, 0%)
+p_opacity:                      ; zero: SF_OPAC0 (livello invisibile); tra 0 e 1: S_OTRANS
     and dword [rdi + S_FLAGS], ~SF_OPAC0
+    mov byte [rdi + S_OTRANS], 0
+    push rdi
+    push rsi
+    push rdx
+    mov rcx, rdx
+    xor eax, eax
+    call css_alpha              ; il numero come alfa: eax = trasparenza nel byte alto
+    pop rdx
+    pop rsi
+    pop rdi
+    shr eax, 24
+    cmp eax, 255
+    jae .z0
+    mov [rdi + S_OTRANS], al
+.z0:
 .l:
     cmp rsi, rdx
     jae .zero
@@ -5621,12 +5655,35 @@ style_node:
     push rbx
     push r12
     push r13
+    push r14
+    push r15                    ; (allineamento)
     mov rbx, rdi
     mov r12, rsi
+    xor r14d, r14d              ; 1 = da stampare (GIRINO_STYLE)
+    cmp qword [css_dbg_on], 0
+    je .nodbg
+    mov rdi, rbx
+    mov rsi, [css_dbg_sel]
+    mov rdx, rsi
+    add rdx, [css_dbg_len]
+    mov qword [sh_cur], 0
+    call match_sel
+    mov r14d, eax
+    test eax, eax
+    jz .nodbg
+    mov rdi, rbx
+    call dbg_node
+    mov al, 10
+    call out_char
+.nodbg:
+    mov rax, [css_into]         ; getComputedStyle: in un posto a parte, N_STYLE non cambia
+    test rax, rax
+    jnz .into
     mov edi, S_SIZEOF
     call salloc
-    mov r13, rax
     mov [rbx + N_STYLE], rax
+.into:
+    mov r13, rax
     mov rdi, rax                ; tutto a zero (i campi nuovi valgono 0 se non detto)
     xor eax, eax
     mov ecx, S_SIZEOF / 8
@@ -5657,6 +5714,9 @@ style_node:
     mov dword [r13 + S_RIGHT], AUTO
     mov dword [r13 + S_BOTTOM], AUTO
     mov dword [r13 + S_LEFT], AUTO
+    mov [r13 + S_NODE], rbx
+    mov eax, [css_gen]
+    mov [r13 + S_GEN], eax
     test r12, r12
     jz .ua
     mov eax, [r12]              ; ereditati: i primi 8 byte (meno display) e il colore
@@ -5775,6 +5835,11 @@ style_node:
     call match_sel
     test eax, eax
     jz .rn
+    test r14d, r14d
+    jz .rap
+    mov rdi, r12
+    call dbg_rule
+.rap:
     mov rdi, r13
     mov rsi, [r12 + R_DECL]
     mov rdx, [r12 + R_DLEN]
@@ -5845,6 +5910,19 @@ style_node:
     call get_attr
     test rax, rax
     jz .hidden
+    test r14d, r14d
+    jz .ast
+    push rax
+    push rdx
+    mov rsi, s_dbgst
+    call out_cstr
+    mov rsi, rax
+    call out_str
+    mov al, 10
+    call out_char
+    pop rdx
+    pop rax
+.ast:
     mov rdi, r13
     mov rsi, rax
     call apply_decls
@@ -5885,9 +5963,294 @@ style_node:
 .t2:
     mov byte [r13 + S_ALIGN], 0
 .ret:
+    cmp qword [css_into], 0     ; (getComputedStyle: lo sfondo resta quello scritto)
+    jne .opd
+    movzx ecx, byte [r13 + S_OTRANS]    ; opacity tra 0 e 1: lo sfondo diventa trasparente
+    test ecx, ecx
+    jz .op
+    mov eax, [r13 + S_BG]
+    cmp eax, NOCOLOR
+    je .op
+    mov edx, eax                ; t = 255 - (255 - t_sfondo) * (255 - t_opacity) / 255
+    shr edx, 24
+    neg edx
+    add edx, 255
+    neg ecx
+    add ecx, 255
+    imul edx, ecx
+    push rax
+    mov eax, edx
+    xor edx, edx
+    mov ecx, 255
+    div ecx
+    mov edx, eax
+    pop rax
+    jmp .opset
+.op:
+    jmp .opd
+.opset:
+    call css_alpha_set
+    mov [r13 + S_BG], eax
+.opd:
+    test r14d, r14d
+    jz .ret2
+    mov rdi, r13
+    call dbg_style
+.ret2:
     mov rax, r13
+    pop r15
+    pop r14
     pop r13
     pop r12
+    pop rbx
+    ret
+
+; css_cs_text: rdi = elemento -> rax = testo, rdx = lunghezza: i numeri dello stile calcolato ora
+; (per getComputedStyle; dom.js li traduce). Il genitore presta l'ereditarieta' se la sua N_STYLE e'
+; dell'ultima impaginazione. Ordine: display, flags, position, top, right, bottom, left, width, height,
+; background, color, z-index, trasparenza (opacity), corpo, overflow, box-sizing, margini (4),
+; imbottiture (4), grassetto, bordo
+global css_cs_text
+css_cs_text:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    xor esi, esi
+    mov rax, [rbx + N_PARENT]
+    test rax, rax
+    jz .go
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    jne .go
+    mov rcx, [rax + N_STYLE]
+    test rcx, rcx
+    jz .go
+    cmp [rcx + S_NODE], rax
+    jne .go
+    mov edx, [css_gen]
+    cmp [rcx + S_GEN], edx
+    jne .go
+    mov rsi, rcx
+.go:
+    lea rax, [css_cs_buf]
+    mov [css_into], rax
+    push qword [css_dbg_on]
+    mov qword [css_dbg_on], 0
+    mov rdi, rbx
+    call style_node
+    pop qword [css_dbg_on]
+    mov qword [css_into], 0
+    mov r12, rax
+    lea r13, [css_cs_txt]
+    movzx eax, byte [r12 + S_DISPLAY]
+    call .num
+    mov eax, [r12 + S_FLAGS]
+    call .num
+    mov eax, [r12 + S_POS]
+    call .num
+    mov eax, [r12 + S_TOP]
+    call .num
+    mov eax, [r12 + S_RIGHT]
+    call .num
+    mov eax, [r12 + S_BOTTOM]
+    call .num
+    mov eax, [r12 + S_LEFT]
+    call .num
+    mov eax, [r12 + S_WIDTH]
+    call .num
+    mov eax, [r12 + S_HEIGHT]
+    call .num
+    mov eax, [r12 + S_BG]
+    call .num
+    mov eax, [r12 + S_COLOR]
+    call .num
+    mov eax, [r12 + S_ZINDEX]
+    call .num
+    movzx eax, byte [r12 + S_OTRANS]
+    call .num
+    movzx eax, byte [r12 + S_SCALE]
+    call .num
+    movzx eax, byte [r12 + S_OVER]
+    call .num
+    movzx eax, byte [r12 + S_BOXS]
+    call .num
+    mov ebx, S_MT
+.m:
+    mov eax, [r12 + rbx]
+    call .num
+    add ebx, 4
+    cmp ebx, S_PL
+    jbe .m
+    movzx eax, byte [r12 + S_BOLD]
+    call .num
+    mov eax, [r12 + S_BW]
+    call .num
+    lea rax, [css_cs_txt]
+    mov rdx, r13
+    sub rdx, rax
+    dec rdx                     ; senza l'ultima virgola
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.num:                           ; eax (con segno, 32 bit) e una virgola in fondo a r13
+    movsxd rax, eax
+    test rax, rax
+    jns .p
+    mov byte [r13], '-'
+    inc r13
+    neg rax
+.p:
+    lea rsi, [rsp - 40]         ; cifre al contrario sotto la pila (zona rossa)
+    mov rdi, rsi
+    mov ecx, 10
+.d:
+    xor edx, edx
+    div rcx
+    add dl, '0'
+    mov [rdi], dl
+    inc rdi
+    test rax, rax
+    jnz .d
+.c:
+    dec rdi
+    mov al, [rdi]
+    mov [r13], al
+    inc r13
+    cmp rdi, rsi
+    ja .c
+    mov byte [r13], ','
+    inc r13
+    ret
+
+; --- GIRINO_STYLE (sviluppo) ---------------------------------------------------
+; dbg_node: rdi = nodo -> stampa tag#id.classi (e lo scope ombra)
+global dbg_node
+dbg_node:
+    push rbx
+    mov rbx, rdi
+    mov rsi, [rbx + N_TEXT]
+    mov rdx, [rbx + N_TLEN]
+    cmp dword [rbx + N_TYPE], NT_ELEMENT
+    je .t
+    mov rsi, s_dbgnn
+    mov edx, 1
+.t:
+    call out_str
+    mov rdx, [rbx + N_IDLEN]
+    test rdx, rdx
+    jz .c
+    mov al, '#'
+    call out_char
+    mov rsi, [rbx + N_ID]
+    call out_str
+.c:
+    mov rdx, [rbx + N_CLASSLEN]
+    test rdx, rdx
+    jz .s
+    mov al, '.'
+    call out_char
+    mov rsi, [rbx + N_CLASS]
+.cl:
+    mov al, [rsi]
+    cmp al, ' '
+    jne .cc
+    mov al, '.'
+.cc:
+    call out_char
+    inc rsi
+    dec rdx
+    jnz .cl
+.s:
+    cmp qword [rbx + N_SCOPE], 0
+    je .o
+    mov al, '@'                 ; dentro una radice ombra
+    call out_char
+.o:
+    pop rbx
+    ret
+
+; dbg_rule: rdi = regola che si applica
+dbg_rule:
+    push rbx
+    mov rbx, rdi
+    mov rsi, s_dbgr
+    call out_cstr
+    mov eax, [rbx + R_KIND]
+    call out_num
+    cmp qword [rbx + R_SCOPE], 0
+    je .d
+    mov al, '@'
+    call out_char
+.d:
+    mov al, ' '
+    call out_char
+    mov rsi, [rbx + R_SEL]
+    mov rdx, [rbx + R_SLEN]
+    call out_str
+    mov rsi, s_dbgob
+    call out_cstr
+    mov rsi, [rbx + R_DECL]
+    mov rdx, [rbx + R_DLEN]
+    cmp rdx, 600
+    jbe .p
+    mov edx, 600
+.p:
+    call out_str
+    mov rsi, s_dbgcb
+    call out_cstr
+    pop rbx
+    ret
+
+; dbg_style: rdi = stile calcolato -> i valori principali
+dbg_style:
+    push rbx
+    mov rbx, rdi
+    mov rsi, s_dbgv
+    call out_cstr
+    movzx eax, byte [rbx + S_DISPLAY]
+    call out_num
+    mov rsi, s_dbgf
+    call out_cstr
+    mov eax, [rbx + S_FLAGS]
+    call out_num
+    mov rsi, s_dbgp
+    call out_cstr
+    mov eax, [rbx + S_POS]
+    call out_num
+    xor ecx, ecx
+.l:
+    mov al, ' '
+    call out_char
+    movsxd rax, dword [rbx + rcx]
+    cmp ecx, S_TOP
+    jb .n
+    push rcx
+    call out_num
+    pop rcx
+.n:
+    add ecx, 4
+    cmp ecx, S_LEFT
+    jbe .l
+    mov rsi, s_dbgwh
+    call out_cstr
+    movsxd rax, dword [rbx + S_WIDTH]
+    call out_num
+    mov al, ' '
+    call out_char
+    movsxd rax, dword [rbx + S_HEIGHT]
+    call out_num
+    mov rsi, s_dbgbg
+    call out_cstr
+    mov eax, [rbx + S_BG]
+    call out_num
+    mov rsi, s_dbgz
+    call out_cstr
+    movsxd rax, dword [rbx + S_ZINDEX]
+    call out_num
+    mov al, 10
+    call out_char
+    call out_flush
     pop rbx
     ret
 

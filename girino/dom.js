@@ -465,7 +465,45 @@ function confirm(m) { console.log('[confirm] ' + m); return true; }
 function prompt(m, d) { console.log('[prompt] ' + m); return d === undefined ? null : d; }
 function requestAnimationFrame(f) { return __natST(function () { f(performance.now()); }, 16); }
 function cancelAnimationFrame(i) { __natCT(i); }
-function getComputedStyle(el) { return el && el.style ? el.style : Object.create(__styleProto); }
+// getComputedStyle: lo stile calcolato ora dalla cascata (__cstyle, numeri in css.asm); le proprieta'
+// che Girino non calcola vengono dallo stile in linea
+function __csLen(v) { if (v === 2147483647) return 'auto'; if (v > 0 && (v & 0x40000000)) return (v & 0xFFFF) + '%'; return v + 'px'; }
+function __csCol(v) {
+  v = v >>> 0; var t = v >>> 24, r = (v >> 16) & 255, g = (v >> 8) & 255, b = v & 255;
+  if (t === 255) return 'rgba(0, 0, 0, 0)';
+  return t ? 'rgba(' + r + ', ' + g + ', ' + b + ', ' + Math.round((255 - t) / 2.55) / 100 + ')' : 'rgb(' + r + ', ' + g + ', ' + b + ')';
+}
+var __csDisp = ['none', 'block', 'inline', 'list-item', 'table', 'table-row', 'table-cell', 'inline-block'];
+var __csPos = ['static', 'relative', 'absolute', 'fixed', 'sticky'];
+function getComputedStyle(el) {
+  var o = Object.create(__styleProto), st = el && el.style, k, t = el ? __cstyle(el) : null;
+  if (st) for (k in st) if (typeof st[k] === 'string' && st[k] !== '') o[k] = st[k];
+  if (t === null) return o;
+  var n = t.split(','), i;
+  for (i = 0; i < n.length; i++) n[i] = +n[i];
+  var f = n[1], d = __csDisp[n[0]] || 'block';
+  if (n[0] !== 0) { if (f & 128) d = f & 4096 ? 'inline-flex' : 'flex'; else if (f & 2048) d = f & 4096 ? 'inline-grid' : 'grid'; }
+  o.display = d;
+  o.position = __csPos[n[2]] || 'static';
+  o.top = __csLen(n[3]); o.right = __csLen(n[4]); o.bottom = __csLen(n[5]); o.left = __csLen(n[6]);
+  var w = el.offsetWidth, h = el.offsetHeight;
+  o.width = w > 0 ? w + 'px' : __csLen(n[7]); o.height = h > 0 ? h + 'px' : __csLen(n[8]);
+  o.backgroundColor = __csCol(n[9]); o.color = __csCol(n[10]);
+  o.zIndex = n[11] === 2147483647 ? 'auto' : String(n[11]);
+  o.opacity = f & 32 ? '0' : String(Math.round((255 - n[12]) / 2.55) / 100);
+  o.visibility = f & 8 ? 'hidden' : 'visible';
+  o.fontSize = n[13] + 'px';
+  o.overflow = o.overflowX = o.overflowY = n[14] ? 'hidden' : 'visible';
+  o.boxSizing = n[15] ? 'border-box' : 'content-box';
+  o.marginTop = __csLen(n[16]); o.marginRight = __csLen(n[17]); o.marginBottom = __csLen(n[18]); o.marginLeft = __csLen(n[19]);
+  o.paddingTop = __csLen(n[20]); o.paddingRight = __csLen(n[21]); o.paddingBottom = __csLen(n[22]); o.paddingLeft = __csLen(n[23]);
+  o.fontWeight = n[24] ? '700' : '400';
+  o.borderTopWidth = o.borderRightWidth = o.borderBottomWidth = o.borderLeftWidth = n[25] + 'px';
+  if (!o.transform) o.transform = 'none';
+  if (!o.direction) o.direction = 'ltr';
+  if (!o.flexDirection) o.flexDirection = f & 256 ? (f & 1024 ? 'column-reverse' : 'column') : (f & 1024 ? 'row-reverse' : 'row');
+  return o;
+}
 function scrollTo() {}
 function scroll() {}
 function open() { return null; }

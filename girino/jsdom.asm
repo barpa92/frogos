@@ -26,7 +26,7 @@ extern js_run_script, global_obj, proto_object, str_empty, hook_get, hook_set, t
 extern node_new, node_append, node_remove, get_attr, set_attr, tag_lookup, text_node_new, html_parse
 extern lower_buf, str_eq_c, mem_eq, cstr_len, def_native, global_def, console_write
 extern js_parse_program, eval, global_scope, scope_find
-extern media_ok, nat_cookie
+extern media_ok, nat_cookie, css_cs_text
 extern nat_media_open, nat_media_info, nat_media_play, nat_media_stop, nat_media_done, nat_video_frame, nat_sb_new, nat_sb_append, nat_sb_info, nat_ms_attach, nat_media_pump
 extern req_method, req_headers, req_body, req_blen, resp_status, resp_hdr, resp_hlen, final_url
 extern doc_ref, report_prefixed, trace_calls, css_collect, css_scope
@@ -2678,6 +2678,26 @@ nat_tracehere:
     ret
 m_traccia: db "traccia: ", 0
 
+; __cstyle(el) -> i numeri dello stile calcolato ora (css_cs_text), o null se non e' un elemento
+nat_cstyle:
+    mov rdi, [rsi]
+    call unwrap
+    test rax, rax
+    jz .no
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    jne .no
+    mov rdi, rax
+    call css_cs_text
+    mov rdi, rax
+    mov rsi, rdx
+    call str_new
+    mov rcx, STR_TAG
+    or rax, rcx
+    ret
+.no:
+    mov rax, V_NULL
+    ret
+
 nat_traceon:
     mov rax, V_FALSE
     cmp byte [js_trace], 0
@@ -3562,6 +3582,7 @@ js_dom_init:
     DEFN [global_obj], "__cookie", nat_cookie
     DEFN [global_obj], "__utf8dec", nat_utf8dec
     DEFN [global_obj], "__traceOn", nat_traceon
+    DEFN [global_obj], "__cstyle", nat_cstyle
     DEFN [global_obj], "__traceHere", nat_tracehere
     DEFN [global_obj], "__env", nat_env
     DEFN [global_obj], "__referrer", nat_referrer

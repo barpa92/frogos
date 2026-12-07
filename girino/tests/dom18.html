@@ -1,0 +1,20 @@
+<style>
+.b { position: fixed; top: 0; left: 0; width: 100%; height: 100%; background-color: #000; opacity: 0; }
+.b.opened { opacity: .6; z-index: 5 }
+#d { display: block; width: 100px; margin: 3px 4px; background: #fff; }
+.r { color: rgb(255, 0, 0); position: absolute; top: 10%; visibility: hidden; z-index: 3 }
+</style>
+<div id=d>dialogo</div><div class="b opened" id=b></div><span class=r id=r>x</span>
+<script>
+// getComputedStyle: valori dalla cascata (iron-fit-behavior guarda top/left 'auto' per centrare)
+var d = document.getElementById('d'), b = document.getElementById('b'), r = document.getElementById('r');
+var s = getComputedStyle(d);
+console.log('dom:', s.position, s.top, s.left, s.display, s.marginTop, s.marginLeft, s.backgroundColor);
+s = getComputedStyle(b);
+console.log('dom:', s.position, s.top, s.width, s.opacity, s.zIndex, s.backgroundColor);
+s = getComputedStyle(r);
+console.log('dom:', s.position, s.top, s.visibility, s.color, s.zIndex, s.display);
+d.style.position = 'fixed'; d.style.top = '20px';
+s = getComputedStyle(d);
+console.log('dom:', s.position, s.top, s.getPropertyValue('top'), s.bottom);
+</script>
