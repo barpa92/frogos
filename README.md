@@ -669,7 +669,12 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   Ordine di pittura come in CSS (`paint_order` in `layout.asm`): contesti di impilamento (posizionati con
   z-index, fixed/sticky, opacity < 1, transform), z-index anche negativo, i discendenti di un elemento fixed o
   absolute si disegnano con lui. Gli elementi fixed restano fermi scorrendo (`fix_items`). overflow diverso da
-  visible ritaglia in verticale i figli (`clip_items`, campi `I_CY0/I_CY1`).
+  visible ritaglia in verticale i figli (`clip_items`, campi `I_CY0/I_CY1`); un fixed piu' alto della finestra
+  scorre con la pagina (non si sa scorrere al suo interno). `opacity` tra 0 e 1 rende traslucido lo sfondo
+  dell'elemento (`S_OTRANS`, composto con l'alfa del colore: il velo nero .6 dei dialoghi si vede come grigio).
+  Cascata: ogni regola ha la chiave dell'ultimo pezzo del selettore (id, classe o tag, hash FNV in
+  `R_KTYPE/R_KHASH`) e si scarta senza confronto se l'elemento non ce l'ha (prima `match_sel` era meta' del tempo
+  su YouTube).
   Non gestiti: float, grid (si impagina a blocco), calc(), border-radius e ombre, @import, la trasparenza
   degli sfondi (`#fffc` si disegna pieno).
 - **JavaScript**: interprete ad albero con valori NaN-boxed, stringhe internalizzate, chiusure,
@@ -952,6 +957,21 @@ L'istruzione `nome += x` su una stringa cresce sul posto: il risultato ha spazio
   `girino --run URL LARGHEZZA MS` lascia girare i timer per MS millisecondi; `girino --runshot URL LARGHEZZA MS`
   fa lo stesso e poi scrive la schermata come `--shot` (i messaggi degli script vanno su stderr).
   `GIRINO_COL=1` mette nelle posizioni la colonna al posto della riga (per il codice minificato).
+  `GIRINO_STYLE=selettore` (con `--shot`/`--runshot`) stampa per ogni elemento che lo soddisfa le regole che
+  vi si applicano e lo stile calcolato, poi i riquadri grandi (da 400x200 in su) con la catena dei nodi.
+  `GIRINO_OVERRIDE` divide all'ultimo `=` (le parti degli URL di YouTube contengono `=`). In `--run`/`--runshot`
+  la pagina si reimpagina dopo i timer che hanno cambiato il DOM (offsetWidth, getBoundingClientRect).
+
+- **DOM, dettagli di compatibilita'**: `getComputedStyle` calcola la cascata vera dell'elemento (`__cstyle`,
+  `css_cs_text` in `css.asm`: display, position, top/left..., width/height, colori, z-index, opacity, margini
+  e imbottiture; prima rendeva lo stile inline e Polymer credeva i dialoghi gia' posizionati). `hidden` e
+  `inert` riflettono l'attributo. L'operatore `in` sui nodi conosce i tag: `"href" in div` e `"src" in div`
+  sono falsi (il sanificatore di YouTube rifiutava gli attributi e registrava centinaia di errori).
+  `document.importNode` e `cloneNode` (fuori dal contenuto dei `<template>`) aggiornano subito i custom element
+  definiti, come i browser: Polymer assegna le proprieta' legate appena dopo lo stampo.
+- **Memoria del JS**: l'albero sintattico vive in un'arena propria (`aalloc`, `ast_base` in `rt.asm`) che il GC
+  non scandisce; le stringhe costanti dell'albero sono tenute vive da `ast_keep`. Il GC divide con
+  reciproci invece di `div` e riparte a 1,5 volte la memoria viva (minimo 16 MB).
 
 **Robustezza e prove**: fuzzing dei decodificatori PNG/JPEG (220.000 immagini mutate), dell'HTML/CSS (29.000 pagine),
 del JavaScript (mutazioni dei test e confronto automatico con node su espressioni casuali), dei certificati X.509 e del TLS
