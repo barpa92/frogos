@@ -54,9 +54,11 @@ Object.isFrozen = function (o) { return false; };
 Object.getOwnPropertyNames = function (o) { return __allkeys(o); };
 Object.fromEntries = function (a) { var o = {}, i; for (i = 0; i < a.length; i++) o[a[i][0]] = a[i][1]; return o; };
 Object.defineProperty = function (o, k, d) {
-  if (d.get) __defacc(o, k, d.get, 1);
-  if (d.set) __defacc(o, k, d.set, 2);
-  if (!d.get && !d.set && ('value' in d || !__hasOwn(o, k))) {   // {writable:false} da solo non cancella il valore
+  // get/set presenti ma undefined tolgono la funzione (il decoratore @computed di Polymer fa get = undefined)
+  var hg = 'get' in d && (d.get !== undefined || __getacc(o, k) !== undefined), hs = 'set' in d && (d.set !== undefined || __getacc(o, k) !== undefined);
+  if (hg) __defacc(o, k, d.get, 1);
+  if (hs) __defacc(o, k, d.set, 2);
+  if (!hg && !hs && ('value' in d || !__hasOwn(o, k))) {   // {writable:false} da solo non cancella il valore
     // un oggetto semplice: il valore sostituisce l'accessore senza chiamarne il setter (anche ereditato)
     if (typeof o === 'object' && o !== null && !Array.isArray(o) && !(typeof ArrayBuffer === "function" && ArrayBuffer.isView(o)) && !(typeof __EP === 'object' && __EP.isPrototypeOf(o)) && o !== globalThis
         || typeof o === 'function') __defacc(o, k, d.value, 0);

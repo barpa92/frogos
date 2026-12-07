@@ -282,3 +282,11 @@ console.log('nt err', new NE('x') instanceof NE, NA.name, (function nome() {}).n
   var e = Error(), t = new TypeError();
   console.log("errore vuoto", String(e), JSON.stringify(e.message), String(t), Object.prototype.hasOwnProperty.call(e, "message"), Error.prototype.message === "");
 })();
+// defineProperty con get: undefined toglie il getter (decoratore @computed di Polymer su YouTube: isSearchPage)
+(function(){
+  var o = {}; Object.defineProperty(o, "a", { configurable: true, enumerable: true, get: function () { return 1; } });
+  var d = Object.getOwnPropertyDescriptor(o, "a"); d.get = undefined; Object.defineProperty(o, "a", d);
+  var p = {}; Object.defineProperty(p, "b", { configurable: true, get: function () { return 2; }, set: function () {} });
+  Object.defineProperty(p, "b", { get: undefined });
+  console.log("get tolto", o.a, typeof Object.getOwnPropertyDescriptor(o, "a").get, p.b, typeof Object.getOwnPropertyDescriptor(p, "b").set);
+})();
