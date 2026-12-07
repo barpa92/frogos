@@ -2319,7 +2319,7 @@ if (__traceOn()) window.addEventListener('load', function () {
       img: 'crossOrigin referrerPolicy sizes fetchPriority', video: 'crossOrigin', audio: 'crossOrigin',
       style: 'media', source: 'media sizes', meta: 'media', form: 'target rel', base: 'target', iframe: 'referrerPolicy'
     };
-    var bool = { async: 1, defer: 1, noModule: 1 };
+    var bool = { async: 1, defer: 1, noModule: 1, hidden: 1, inert: 1 };
     function def(P, k) {
       if (k in P) return;
       var a = k.toLowerCase();
@@ -2335,7 +2335,7 @@ if (__traceOn()) window.addEventListener('load', function () {
       if (!P || P === HP || P === G.Element.prototype || P === G.Node.prototype) return;
       tags[t].split(' ').forEach(function (k) { def(P, k); });
     });
-    def(HP, 'lang'); def(HP, 'accessKey');
+    def(HP, 'lang'); def(HP, 'accessKey'); def(HP, 'hidden'); def(HP, 'inert');   // hidden: Polymer hidden="[[!x]]"
   })();
   // onload assegnato a uno script o a un foglio gia' caricato: in Girino tutto si carica subito, mentre in un
   // browser il caricamento arriva dopo; il gestore si chiama comunque (una volta). Serve al Bootloader di

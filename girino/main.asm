@@ -433,6 +433,13 @@ _start:
 .tm:
     push rcx
     call timers_run
+    cmp byte [dom_dirty], 0     ; come la finestra: dopo gli script si reimpagina, cosi' le misure
+    je .tm2                     ; (offsetWidth, getBoundingClientRect) che leggono i timer sono vere
+    mov byte [dom_dirty], 0
+    mov rdi, [dom_root]
+    mov esi, r15d
+    call page_layout_sh
+.tm2:
     sub rsp, 16
     mov qword [rsp], 0
     mov qword [rsp + 8], 2000000
