@@ -1,0 +1,12 @@
+<!-- un <video> con MediaSource avviato da uno script prima di DOMContentLoaded non va ricaricato (YouTube restava
+     fermo: il caricamento automatico dei <video> lo rimetteva in pausa) -->
+<video id=v></video>
+<script>
+var v = document.getElementById('v'), ms = new MediaSource();
+v.src = URL.createObjectURL(ms);
+v.play();
+console.log('dom: avviato', v.paused);
+document.addEventListener('DOMContentLoaded', function () {
+  setTimeout(function () { console.log('dom: dopo DOMContentLoaded', v.paused); }, 50);
+});
+</script>

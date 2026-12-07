@@ -1432,7 +1432,8 @@ document.implementation = {
     var l = document.querySelectorAll('video'), i, m;
     for (i = 0; i < l.length; i++) {
       m = st(l[i]);
-      if (m.id < 0 && !m.err && l[i].getAttribute('preload') !== 'none' && !l[i].hasAttribute('autoplay')) l[i].load();
+      // (non quelli gia' avviati da uno script, ne' quelli con MediaSource: il loro id arriva con i dati)
+      if (m.id < 0 && !m.err && !m.ms && !m.playing && l[i].getAttribute('preload') !== 'none' && !l[i].hasAttribute('autoplay')) l[i].load();
     }
     l = document.querySelectorAll('audio[autoplay], video[autoplay]');
     for (i = 0; i < l.length; i++) l[i].play();
