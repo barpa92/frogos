@@ -1,0 +1,8 @@
+pagina altezza=242 sfondo=#ffffff
+TESTO 8 16 83 16 #ff0000 256 "fuori: rosso"
+CORN 8 48 784 130 #000000
+TESTO 17 73 76 16 #0000ff 256 "dentro: blu"
+TESTO 17 105 117 16 #00aa00 260 "ereditato: verde"
+TESTO 17 137 386 16 #ff0000 257 "luce: rossa (foglio del documento), grassetta (::slotted)"
+TESTO 38 178 106 16 #aa00aa 258 "adottato: viola"
+TESTO 38 210 76 16 #000000 256 "p in b: nero"

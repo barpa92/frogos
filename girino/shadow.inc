@@ -39,6 +39,9 @@ page_layout_sh:
     push r13
     mov rbx, rdi
     mov r12d, esi
+    xor esi, esi                ; a che albero appartiene ogni nodo (lo stile separa i fogli ombra)
+    call sh_mark
+    mov rdi, rbx
     call shadow_compose
     mov rdi, rbx
     mov esi, r12d
@@ -49,6 +52,34 @@ page_layout_sh:
     mov rax, rbx
     mov rdx, r13
     pop r13
+    pop r12
+    pop rbx
+    ret
+
+; sh_mark: rdi = nodo, rsi = shadow root del suo albero (0 = documento): N_SCOPE di tutto il
+; sottoalbero vero; le shadow root degli host incontrati aprono un albero nuovo
+sh_mark:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rsi
+    mov [rbx + N_SCOPE], r12
+    mov rdi, [rbx + N_SHADOW]
+    test rdi, rdi
+    jz .k
+    mov rsi, rdi
+    call sh_mark
+.k:
+    mov rbx, [rbx + N_FIRST]
+.l:
+    test rbx, rbx
+    jz .d
+    mov rdi, rbx
+    mov rsi, r12
+    call sh_mark
+    mov rbx, [rbx + N_NEXT]
+    jmp .l
+.d:
     pop r12
     pop rbx
     ret

@@ -18,7 +18,9 @@ R_SLEN      equ 16
 R_DECL      equ 24
 R_DLEN      equ 32
 R_SPEC      equ 40              ; dword
-R_SIZEOF    equ 48
+R_KIND      equ 44              ; dword: 0 normale, 1 :host..., 2 ::slotted(...) (solo nei fogli ombra)
+R_SCOPE     equ 48              ; shadow root del foglio (0 = documento)
+R_SIZEOF    equ 56
 
 CV_SLOTS    equ 4096            ; variabili CSS (--nome: valore): hash aperto
 CV_SIZE     equ 32              ; hash (dword), lunghezza nome (dword), nome, valore, lunghezza valore
@@ -32,6 +34,8 @@ css_pfs:    resd 1              ; corpo del genitore (font-size in em e %)
 section .data
 global view_w, media_h
 rules:      dq 0
+css_scope:  dq 0                ; shadow root dei fogli che si stanno aggiungendo (0 = documento)
+sh_cur:     dq 0                ; shadow root della regola che si confronta (per :host)
 dyn_ptr:    dq 0
 view_w:     dd 800              ; larghezza della finestra (per % e vw)
 media_h:     dd 600              ; altezza (per le media query)
@@ -231,6 +235,8 @@ k_root:     db "root", 0
 k_first:    db "first-child", 0
 k_last:     db "last-child", 0
 k_not:      db "not", 0
+k_host:     db "host", 0
+k_slotted:  db "slotted", 0
 a_checked_c: db "checked", 0
 a_disabled_c: db "disabled", 0
 k_only:     db "only-child", 0
@@ -369,6 +375,7 @@ ua:
 
 section .text
 global media_ok
+global css_scope
 global css_reset, css_add_sheet, style_tree, style_node, apply_decls, css_color
 
 css_reset:
@@ -1985,6 +1992,91 @@ css_add_sheet:
     pop rbx
     ret
 
+; paren_end: rsi = '(', rdx = limite -> rax = la ')' gemella (o il limite)
+paren_end:
+    xor ecx, ecx
+.l:
+    cmp rsi, rdx
+    jae .e
+    mov al, [rsi]
+    cmp al, '('
+    jne .1
+    inc ecx
+.1:
+    cmp al, ')'
+    jne .2
+    dec ecx
+    jz .e
+.2:
+    inc rsi
+    jmp .l
+.e:
+    mov rax, rsi
+    ret
+
+; rule_kind: rsi..rcx = selettore -> eax = 0, 1 (l'ultimo pezzo comincia con :host), 2 (contiene ::slotted()
+rule_kind:
+    mov rdx, rcx
+    xor r8d, r8d
+.b:
+    cmp rdx, rsi
+    jbe .last
+    mov al, [rdx - 1]
+    cmp al, ')'
+    je .o
+    cmp al, ']'
+    je .o
+    cmp al, '('
+    je .c
+    cmp al, '['
+    je .c
+    test r8d, r8d
+    jnz .n
+    cmp al, ' '
+    jbe .last
+    cmp al, '>'
+    je .last
+    cmp al, '+'
+    je .last
+    cmp al, '~'
+    je .last
+    jmp .n
+.o:
+    inc r8d
+    jmp .n
+.c:
+    dec r8d
+.n:
+    dec rdx
+    jmp .b
+.last:                          ; rdx..rcx = ultimo pezzo
+    mov rax, rcx
+    sub rax, rdx
+    cmp rax, 5
+    jb .s
+    cmp dword [rdx], ':hos'
+    jne .s
+    cmp byte [rdx + 4], 't'
+    jne .s
+    mov eax, 1
+    ret
+.s:
+    lea rax, [rdx + 10]
+    cmp rax, rcx
+    ja .z
+    cmp word [rdx], '::'
+    jne .s1
+    cmp dword [rdx + 2], 'slot'
+    jne .s1
+    mov eax, 2
+    ret
+.s1:
+    inc rdx
+    jmp .s
+.z:
+    xor eax, eax
+    ret
+
 ; add_rules: rdi..rsi = selettori separati da virgole, rdx..rcx = dichiarazioni
 add_rules:
     push rbx
@@ -2087,7 +2179,13 @@ add_rules:
     cmp al, ':'
     jne .s3
     cmp byte [rsi + 1], ':'     ; pseudo-elementi (::before...): non ci sono
-    je .skip
+    jne .s2c
+    cmp dword [rsi + 2], 'slot' ; tranne ::slotted(sel) dei fogli ombra
+    jne .skip
+    cmp dword [rsi + 6], 'ted('
+    jne .skip
+    inc rsi
+.s2c:
     add r8d, 10                 ; pseudo-classi: quelle sconosciute non valgono mai (match_compound)
     inc rsi
 .s2i:
@@ -2180,6 +2278,21 @@ add_rules:
     sub rcx, r14
     mov [rax + R_DLEN], rcx
     mov [rax + R_SPEC], r8d
+    mov rdx, [css_scope]
+    mov [rax + R_SCOPE], rdx
+    mov dword [rax + R_KIND], 0
+    test rdx, rdx
+    jz .nokind
+    push rax
+    mov rsi, [rax + R_SEL]
+    mov rcx, [rax + R_SLEN]
+    add rcx, rsi
+    call rule_kind
+    mov edx, eax
+    pop rax
+    mov [rax + R_KIND], edx
+    mov r8d, [rax + R_SPEC]
+.nokind:
     mov rdx, rules              ; dopo tutte quelle non piu' importanti (R_NEXT = 0)
 .pos:
     mov rcx, [rdx]
@@ -2339,6 +2452,46 @@ match_compound:
     cmp al, '['
     je .attr
     jmp .no
+.phost:                         ; :host / :host(sel): l'host della shadow root della regola
+    pop r12
+    mov rax, [sh_cur]
+    test rax, rax
+    jz .no
+    cmp [rbx + N_SHADOW], rax
+    jne .no
+    cmp r12, r13
+    jae .yes
+    cmp byte [r12], '('
+    jne .rest
+.parg:                          ; r12 = '(': sel tra le parentesi, sull'elemento stesso
+    mov rsi, r12
+    mov rdx, r13
+    call paren_end
+    push rax
+    lea rsi, [r12 + 1]
+    mov rdx, rax
+    mov rdi, rbx
+    call match_compound
+    pop rcx
+    test eax, eax
+    jz .no
+    lea r12, [rcx + 1]
+    jmp .rest
+.pslot:
+    inc r12
+    mov rsi, r12
+    mov rdx, r13
+    call ident_end
+    mov rdi, k_slotted
+    call kw_eq
+    test eax, eax
+    jz .no
+    mov r12, rcx
+    cmp r12, r13
+    jae .no
+    cmp byte [r12], '('
+    jne .no
+    jmp .parg
 .attr:                          ; [nome], [nome=v], ~= |= ^= $= *=, virgolette e " i"
     call sel_attr
     test eax, eax
@@ -2411,8 +2564,14 @@ match_compound:
     pop rcx
     jmp .cw
 .pseudo:
+    cmp byte [r12], ':'         ; ::slotted(sel): sel sull'elemento (che sia assegnato a uno slot lo
+    je .pslot                   ; controlla style_node)
     call ident_end
     push rcx
+    mov rdi, k_host
+    call kw_eq
+    test eax, eax
+    jnz .phost
     mov rdi, k_not
     call kw_eq
     test eax, eax
@@ -5582,6 +5741,32 @@ style_node:
 .r:
     test r12, r12
     jz .attrs
+    mov rax, [r12 + R_SCOPE]    ; shadow DOM: ogni foglio vale solo nel suo albero
+    mov [sh_cur], rax
+    mov ecx, [r12 + R_KIND]
+    test ecx, ecx
+    jnz .rk
+    cmp rax, [rbx + N_SCOPE]
+    jne .rn
+    jmp .rm
+.rk:
+    cmp ecx, 1
+    jne .rsl
+    cmp rax, [rbx + N_SHADOW]   ; :host: l'host di questa shadow root
+    jne .rn
+    jmp .rm
+.rsl:                           ; ::slotted: figlio della luce assegnato a uno slot di questa shadow root
+    mov rdx, [rbx + N_PARENT]
+    test rdx, rdx
+    jz .rn
+    cmp qword [rdx + N_TLEN], 4
+    jne .rn
+    mov rcx, [rdx + N_TEXT]
+    cmp dword [rcx], 'slot'
+    jne .rn
+    cmp rax, [rdx + N_SCOPE]
+    jne .rn
+.rm:
     mov rdi, rbx
     mov rsi, [r12 + R_SEL]
     mov rdx, rsi
@@ -5597,6 +5782,7 @@ style_node:
     mov r12, [r12 + R_NEXT]
     jmp .r
 .attrs:                         ; attributi di una volta: bgcolor, align, width, color, border
+    mov qword [sh_cur], 0
     mov rdi, rbx
     mov rsi, a_bgcolor
     call get_attr

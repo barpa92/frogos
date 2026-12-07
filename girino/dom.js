@@ -1746,7 +1746,7 @@ if (__traceOn()) window.addEventListener('load', function () {
     if (!n || n.nodeType !== 1 && n.nodeType !== 11 || !inDoc(n.nodeType === 11 ? null : n) && n.nodeType !== 11) return;
     if (n.tagName === 'SCRIPT') { run(n); return; }
     // <style> e <link rel=stylesheet> aggiunti dopo il caricamento (CSS iniettato dagli script)
-    if (n.tagName === 'STYLE' || n.tagName === 'LINK' || (n.querySelector && n.querySelector('style,link'))) __addSheet(n);
+    if (n.tagName === 'STYLE' || n.tagName === 'LINK' || (n.querySelector && n.querySelector('style,link'))) { var rt = n.getRootNode && n.getRootNode(); __addSheet(n, rt && rt.nodeType === 11 && rt.__host !== undefined ? rt : null); }
     // <link> inserito: l'evento load (i caricatori di CSS di Facebook/Instagram lo aspettano)
     var ls = n.tagName === 'LINK' ? [n] : n.querySelectorAll ? n.querySelectorAll('link') : [];
     for (var j = 0; j < ls.length; j++) linkLoad(ls[j]);
@@ -2214,6 +2214,7 @@ if (__traceOn()) window.addEventListener('load', function () {
     sr.delegatesFocus = !!(o && o.delegatesFocus); sr.slotAssignment = o && o.slotAssignment || 'named';
     this.__sr = sr;
     __setShadow(this, sr);
+    hooks();                    // i <style> scritti nella shadow root (innerHTML) devono arrivare al CSS
     return sr;
   };
   DP(EP, 'shadowRoot', { configurable: true, get: function () { var s = this.__sr; return s && s.mode === 'open' ? s : null; } });
@@ -2235,7 +2236,7 @@ if (__traceOn()) window.addEventListener('load', function () {
       if (!s || s.__added) continue;
       s.__added = true;
       var st = CE.call(document, 'style'); st.textContent = s.__text || '';
-      __addSheet(st);
+      __addSheet(st, root === document ? null : root);
     }
   }
   function CSSStyleSheet(o) {
@@ -2512,7 +2513,7 @@ if (__traceOn()) window.addEventListener('load', function () {
       var root = parent.getRootNode();
       for (var i = 0; i < nodes.length; i++) {
         if (nodes[i].nodeType !== 1) continue;
-        if (isSR(root) && (nodes[i].tagName === 'STYLE' || nodes[i].tagName === 'LINK' || nodes[i].querySelector('style,link'))) __addSheet(nodes[i]);
+        if (isSR(root) && (nodes[i].tagName === 'STYLE' || nodes[i].tagName === 'LINK' || nodes[i].querySelector('style,link'))) __addSheet(nodes[i], root);
         onConnect(nodes[i]);
       }
     }

@@ -29,7 +29,7 @@ extern js_parse_program, eval, global_scope, scope_find
 extern media_ok, nat_cookie
 extern nat_media_open, nat_media_info, nat_media_play, nat_media_stop, nat_media_done, nat_video_frame, nat_sb_new, nat_sb_append, nat_sb_info, nat_ms_attach, nat_media_pump
 extern req_method, req_headers, req_body, req_blen, resp_status, resp_hdr, resp_hlen, final_url
-extern doc_ref, report_prefixed, trace_calls, css_collect
+extern doc_ref, report_prefixed, trace_calls, css_collect, css_scope
 extern data_decode, intern_bytes
 extern fetch, url_resolve, copy_cstr, cur_url, win_w, win_h, page_h, num_to_str, js_typeof
 
@@ -2548,8 +2548,17 @@ nat_scriptstarted:
 
 ; __addSheet(el): <style>/<link> inserito da JavaScript: le sue regole si aggiungono (in fondo, quindi
 ; piu' importanti) e la pagina si reimpagina
-nat_addsheet:
-    mov rdi, [rsi]
+nat_addsheet:                   ; __addSheet(el, shadowRoot o null): le regole valgono solo in quell'albero
+    push rbx
+    mov rbx, rsi
+    xor eax, eax
+    cmp rdx, 2
+    jb .noscope
+    mov rdi, [rsi + 8]
+    call unwrap
+.noscope:
+    mov [css_scope], rax
+    mov rdi, [rbx]
     call unwrap
     test rax, rax
     jz .r
@@ -2557,6 +2566,8 @@ nat_addsheet:
     call css_collect
     mov byte [dom_dirty], 1
 .r:
+    mov qword [css_scope], 0
+    pop rbx
     mov rax, V_UNDEF
     ret
 

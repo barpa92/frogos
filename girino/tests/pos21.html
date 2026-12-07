@@ -1,0 +1,14 @@
+<!-- stili dello shadow DOM: separazione dei fogli, :host, :host(sel), ::slotted(sel), ereditarieta' attraverso
+     il confine, adoptedStyleSheets (Lit) -->
+<style>p { color: #ff0000 } x-a { color: #00aa00; display: block }</style>
+<p id=fuori>fuori: rosso</p>
+<x-a id=a class=big><p id=luce>luce: rossa (foglio del documento), grassetta (::slotted)</p></x-a>
+<x-b id=b></x-b>
+<script>
+var a = document.getElementById('a'), r = a.attachShadow({ mode: 'open' });
+r.innerHTML = '<style>p { color: #0000ff } :host { border: 2px solid #000000 } :host(.big) { padding: 7px } ::slotted(p) { font-weight: bold } span { text-decoration: underline }</style><p id=dentro>dentro: blu</p><span id=er>ereditato: verde</span><slot></slot>';
+var b = document.getElementById('b'), rb = b.attachShadow({ mode: 'open' });
+var s = new CSSStyleSheet(); s.replaceSync(':host { display: block; margin-left: 30px } i { color: #aa00aa }');
+rb.adoptedStyleSheets = [s];
+rb.innerHTML = '<i>adottato: viola</i> <p>p in b: nero</p>';
+</script>
