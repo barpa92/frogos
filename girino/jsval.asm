@@ -18,7 +18,7 @@ INTERN_SIZE equ 1 << INTERN_BITS
 
 section .bss
 global intern_tab, global_obj, proto_object, proto_function, proto_array, proto_string
-global proto_number, proto_boolean, proto_error, hook_get, hook_set
+global proto_number, proto_boolean, proto_error, hook_get, hook_set, hook_in
 global k_next, k_done, k_value, sym_iterator, sym_asynciter, str_symbol
 extern is_big, big_eq_values, str_bigint, big_to_str
 global k_length, k_prototype, k_constructor, k_tostring, k_message, k_name, k_valueof, to_prim
@@ -36,6 +36,7 @@ proto_string:   resq 1
 proto_number:   resq 1
 proto_boolean:  resq 1
 proto_error:    resq 1
+hook_in:        resq 1          ; 1 = hook_get chiamato da has_property (operatore in)
 hook_get:       resq 1          ; elementi DOM: rdi = oggetto, rsi = chiave -> rax = valore o 0
 hook_set:       resq 1          ; rdi = oggetto, rsi = chiave, rdx = valore -> eax = 1 se gestita
 k_length:       resq 1

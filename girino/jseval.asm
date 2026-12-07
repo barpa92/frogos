@@ -22,7 +22,7 @@ global binop_nobig, throw_syntax_rt
 extern k_length, k_prototype, k_constructor, k_name, k_message, str_undefined, str_empty, k_next, k_done, k_value, sym_iterator, sym_asynciter
 extern lx_beg, lx_end, tok_start
 extern js_parse_program, js_parse_init, kw, lx_line, js_val_init, str_eq_js
-extern console_write, hook_get, page_ptr
+extern console_write, hook_get, hook_in, page_ptr
 
 section .bss
 global handler_top, exc_val, ret_val, call_depth, global_scope, cur_scope_hint
@@ -2712,7 +2712,9 @@ has_property:
     jz .l
     mov rdi, rbx
     mov rsi, r12
+    mov byte [hook_in], 1       ; ("href" in div: no, come nei browser)
     call rax
+    mov byte [hook_in], 0
     test rax, rax
     jnz .yes
 .l:

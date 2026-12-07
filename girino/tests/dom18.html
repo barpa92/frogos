@@ -18,3 +18,11 @@ d.style.position = 'fixed'; d.style.top = '20px';
 s = getComputedStyle(d);
 console.log('dom:', s.position, s.top, s.getPropertyValue('top'), s.bottom);
 </script>
+<script>
+// hidden riflesso (Polymer hidden="[[x]]"); "x" in el solo per le proprieta' del tag (sanificatore di Polymer)
+var e = document.createElement('div'); e.hidden = true;
+console.log('dom:', e.getAttribute('hidden'), e.hidden, 'text' in e, 'href' in e, 'value' in e, 'content' in e, 'title' in e);
+e.hidden = false;
+console.log('dom:', e.hasAttribute('hidden'), 'text' in document.createElement('a'), 'href' in document.createElement('a'),
+  'value' in document.createElement('input'), 'checked' in document.createElement('span'), 'content' in document.createElement('template'));
+</script>

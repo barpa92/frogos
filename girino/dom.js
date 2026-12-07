@@ -1802,9 +1802,6 @@ if (__traceOn()) window.addEventListener('load', function () {
     if (!f) return;
     __EP[m] = function () { var a = Array.prototype.slice.call(arguments), r = f.apply(this, a); a.forEach(after); return r; };
   });
-  Object.defineProperty(__EP, 'text', { configurable: true,
-    get: function () { var t = this.tagName; return t === 'SCRIPT' || t === 'A' || t === 'OPTION' || t === 'TITLE' ? this.textContent : undefined; },
-    set: function (v) { this.textContent = v; } });
   // el.attributes: NamedNodeMap fatto con un array (quindi iterabile) di oggetti Attr vivi
   function Attr(el, n) { this.ownerElement = el; this.name = this.nodeName = this.localName = n; }
   Object.defineProperty(Attr.prototype, 'value', { get: function () { return this.ownerElement.getAttribute(this.name); },
@@ -1975,12 +1972,6 @@ if (__traceOn()) window.addEventListener('load', function () {
   document.createDocumentFragment = function () { return document.createElement('#document-fragment'); };
   document.importNode = function (n, deep) { return n.cloneNode(!!deep); };
   document.adoptNode = function (n) { if (n.parentNode) n.parentNode.removeChild(n); return n; };
-  Object.defineProperty(__EP, 'content', { configurable: true, get: function () {
-    if (this.nodeType !== 1 || this.tagName !== 'TEMPLATE') return undefined;
-    var f = this.__content || (this.__content = document.createDocumentFragment());
-    while (this.firstChild) AC.call(f, this.firstChild);
-    return f;
-  } });
   globalThis.DocumentFragment = function DocumentFragment() { return document.createDocumentFragment(); };
 })();
 // ---- classi del DOM, custom elements, shadow DOM, MutationObserver (6/12) ----
@@ -2111,6 +2102,20 @@ if (__traceOn()) window.addEventListener('load', function () {
   EP.toBlob = function (cb) { __natST(function () { cb(null); }, 0); };
   __nodeProtos(map, HTMLElement.prototype, Text.prototype, Comment.prototype, HTMLDocument.prototype, DocumentFragment.prototype, HTMLElement.prototype);
   SP(document, HTMLDocument.prototype);
+  // text solo su a, script, option, title (come nei browser: "text" in div e' falso; il sanificatore di Polymer
+  // lo guarda per decidere se un legame di proprieta' e' pericoloso)
+  ['a', 'script', 'option', 'title'].forEach(function (t) {
+    var P = Object.getPrototypeOf(document.createElement(t));
+    if (P === EP || P === HTMLElement.prototype) return;
+    Object.defineProperty(P, 'text', { configurable: true, get: function () { return this.textContent; },
+      set: function (v) { this.textContent = v; } });
+  });
+  Object.defineProperty(HTMLTemplateElement.prototype, 'content', { configurable: true, get: function () {
+    if (this.nodeType !== 1 || this.tagName !== 'TEMPLATE') return undefined;
+    var f = this.__content || (this.__content = document.createDocumentFragment());
+    while (this.firstChild) AC.call(f, this.firstChild);
+    return f;
+  } });
   function DOMStringMap() { illegal(); }
   G.DOMStringMap = DOMStringMap;
   try { var ds = document.createElement('div').dataset; if (ds && typeof ds === 'object') SP(ds, DOMStringMap.prototype); } catch (e) {}

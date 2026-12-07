@@ -489,17 +489,24 @@ override:
     je .have
     add rbx, 8
     jmp .e
-.have:                          ; rsi = PARTE=FILE
+.have:                          ; rsi = PARTE=FILE (l'ultimo '=': PARTE puo' contenerne, "m=base")
     mov r13, rsi
     xor ecx, ecx
+    mov edx, -1
 .eq:
     mov al, [r13 + rcx]
     test al, al
-    jz .no
+    jz .eqe
     cmp al, '='
-    je .gotp
+    jne .eqn
+    mov edx, ecx
+.eqn:
     inc ecx
     jmp .eq
+.eqe:
+    test edx, edx
+    js .no
+    mov ecx, edx
 .gotp:                          ; ecx = lunghezza di PARTE: la si cerca nell'indirizzo
     test ecx, ecx
     jz .no

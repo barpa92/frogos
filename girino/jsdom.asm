@@ -22,7 +22,7 @@ proto_slots: resq 5
 stop_proto: resq 1
 mut_on: resq 1
 section .text
-extern js_run_script, global_obj, proto_object, str_empty, hook_get, hook_set, throw_type
+extern js_run_script, global_obj, proto_object, str_empty, hook_get, hook_set, hook_in, throw_type
 extern node_new, node_append, node_remove, get_attr, set_attr, tag_lookup, text_node_new, html_parse
 extern lower_buf, str_eq_c, mem_eq, cstr_len, def_native, global_def, console_write
 extern js_parse_program, eval, global_scope, scope_find
@@ -1419,6 +1419,40 @@ g_doc:                          ; ownerDocument
 ; ---------------------------------------------------------------------------------
 ;  hook_get / hook_set
 ; dom_hook_get: rdi = oggetto (puntatore), rsi = chiave -> rax = valore, edx = 1 se gestita
+; in_tag_ok: rax = getter, rdi = nodo -> eax = 0 se quel getter non c'e' su quel tag (per "x" in el:
+; il sanificatore di Polymer guarda "text" in el, "href" in el... su elementi qualunque)
+in_tag_ok:
+    lea rsi, [in_tags]
+.t:
+    mov rdx, [rsi]
+    test rdx, rdx
+    jz .yes
+    add rsi, 8
+    cmp rdx, rax
+    je .chk
+.sk:
+    cmp byte [rsi], 0
+    lea rsi, [rsi + 1]
+    jne .sk
+    jmp .t
+.chk:
+    cmp dword [rdi + N_TYPE], NT_ELEMENT
+    jne .nope
+    mov edx, [rdi + N_TAG]
+.c:
+    movzx ecx, byte [rsi]
+    test ecx, ecx
+    jz .nope
+    inc rsi
+    cmp ecx, edx
+    jne .c
+.yes:
+    mov eax, 1
+    ret
+.nope:
+    xor eax, eax
+    ret
+
 dom_hook_get:
     push rbx
     push r12
@@ -1451,6 +1485,19 @@ dom_hook_get:
     pop rcx
     test eax, eax
     jnz .no
+    cmp byte [hook_in], 0       ; operatore in: href, value... solo sui tag che li hanno
+    je .gok
+    mov rdx, rcx
+    shl rdx, 4
+    lea rax, [getter_tab]
+    mov rax, [rax + rdx + 8]
+    mov rdi, [rbx + O_X]
+    push rcx
+    call in_tag_ok
+    pop rcx
+    test eax, eax
+    jz .no
+.gok:
     mov rdi, [rbx + O_X]
     shl ecx, 4
     lea rax, [getter_tab]
@@ -3664,6 +3711,27 @@ section .data
     dq %%n, %2
 %endmacro
 section .data
+align 8
+in_tags:                        ; getter, tag che lo hanno (0 = fine); quelli non elencati valgono per tutti
+    dq g_value
+    db T_INPUT, T_TEXTAREA, T_SELECT, T_OPTION, T_BUTTON, T_LI, T_PARAM, 0
+    dq g_src
+    db T_IMG, T_SCRIPT, T_IFRAME, T_VIDEO, T_AUDIO, T_SOURCE, T_TRACK, T_EMBED, T_INPUT, 0
+    dq g_href
+    db T_A, T_AREA, T_LINK, T_BASE, 0
+    dq g_type
+    db T_INPUT, T_BUTTON, T_SCRIPT, T_LINK, T_STYLE, T_SOURCE, T_OL, T_EMBED, T_SELECT, T_TEXTAREA, 0
+    dq g_name
+    db T_INPUT, T_SELECT, T_TEXTAREA, T_BUTTON, T_FORM, T_IFRAME, T_META, T_PARAM, 0
+    dq g_alt
+    db T_IMG, T_INPUT, T_AREA, 0
+    dq g_placeholder
+    db T_INPUT, T_TEXTAREA, 0
+    dq g_checked
+    db T_INPUT, 0
+    dq g_disabled
+    db T_INPUT, T_BUTTON, T_SELECT, T_TEXTAREA, T_OPTION, T_LINK, 0
+    dq 0
 align 8
 getter_tab:
     G "nodeType", g_nodetype
