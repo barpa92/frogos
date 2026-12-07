@@ -2113,6 +2113,7 @@ if (__traceOn()) window.addEventListener('load', function () {
   Object.defineProperty(HTMLTemplateElement.prototype, 'content', { configurable: true, get: function () {
     if (this.nodeType !== 1 || this.tagName !== 'TEMPLATE') return undefined;
     var f = this.__content || (this.__content = document.createDocumentFragment());
+    f.__inert = true;
     while (this.firstChild) AC.call(f, this.firstChild);
     return f;
   } });
@@ -2128,6 +2129,15 @@ if (__traceOn()) window.addEventListener('load', function () {
     'getBoundingClientRect', 'getClientRects', 'scrollIntoView', 'scrollTo', 'scrollBy', 'animate', 'getAnimations',
     'setPointerCapture', 'releasePointerCapture', 'hasPointerCapture', 'requestFullscreen', 'checkVisibility',
     'webkitMatchesSelector'];
+  // copie e importNode: i custom element definiti escono gia' aggiornati, come nei browser (Polymer lega le
+  // proprieta' subito dopo document.importNode: su un elemento non aggiornato restavano proprie e coprivano
+  // gli accessori della classe). Non nel contenuto inerte di un <template>.
+  var CN = EP.cloneNode;
+  EP.cloneNode = function (deep) {
+    var c = CN.call(this, deep);
+    if (G.__ceAfterClone) G.__ceAfterClone(this, c);
+    return c;
+  };
   var HEM = ['click', 'focus', 'blur'], NDM = ['appendChild', 'insertBefore', 'removeChild', 'replaceChild', 'cloneNode',
     'contains', 'hasChildNodes', 'normalize', 'isEqualNode', 'isSameNode'];
   if (!EP.webkitMatchesSelector) EP.webkitMatchesSelector = EP.matches;
@@ -2486,6 +2496,13 @@ if (__traceOn()) window.addEventListener('load', function () {
     },
     upgrade: function (root) { if (anyDef) walk(root, upgrade, true); }
   };
+  G.__ceAfterClone = function (src, c) {
+    if (!anyDef) return;
+    for (var r = src; r.parentNode; r = r.parentNode);
+    if (!r.__inert) walk(c, upgrade, true);
+  };
+  var IN = document.importNode;
+  document.importNode = function (n, deep) { var c = IN.call(this, n, deep); if (anyDef) walk(c, upgrade, true); return c; };
   function CustomElementRegistry() { illegal(); }
   CustomElementRegistry.prototype = Object.getPrototypeOf(customElements);
   SP(customElements, CustomElementRegistry.prototype = { constructor: CustomElementRegistry });

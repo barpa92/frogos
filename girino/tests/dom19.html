@@ -1,0 +1,19 @@
+<div id=h></div>
+<script>
+// custom element: document.importNode aggiorna subito gli elementi definiti (Polymer lega le proprieta' dopo lo stampo)
+var base = {a: true}; var acc = Object.create(base); acc.b = true;
+var ks = []; for (var k in acc) ks.push(k);
+var el = document.createElement('x-foo'); el.text = 5;
+console.log('dom:', ks.join(','), el.hasOwnProperty('text'), delete el.text, el.hasOwnProperty('text'), el.text);
+class XFoo extends HTMLElement { constructor() { super(); console.log('dom: ctor', this.hasOwnProperty('text'), this.text); } connectedCallback() { console.log('dom: conn', this.hasOwnProperty('text')); } }
+Object.defineProperty(XFoo.prototype, 'text', { get: function () { return 'acc:' + this._t; }, set: function (v) { this._t = v; }, configurable: true });
+var e2 = document.createElement('x-foo'); e2.text = 7;
+var t = document.createElement('template'); t.innerHTML = '<x-foo></x-foo>';
+customElements.define('x-foo', XFoo);
+var c = document.importNode(t.content, true); var x = c.firstChild;
+console.log('dom: clone', x.constructor === XFoo, Object.getPrototypeOf(x) === XFoo.prototype);
+x.text = 9; console.log('dom:', x.hasOwnProperty('text'), x.text);
+console.log('dom: e2', Object.getPrototypeOf(e2) === XFoo.prototype, e2.hasOwnProperty('text'));
+document.getElementById('h').appendChild(e2);
+console.log('dom: e2b', Object.getPrototypeOf(e2) === XFoo.prototype, e2.hasOwnProperty('text'), e2.text);
+</script>

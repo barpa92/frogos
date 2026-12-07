@@ -4045,6 +4045,13 @@ po_walk:
     xor r11d, r11d              ; dentro un fixed?
     cmp dword [r8 + S_POS], POS_FIXED
     sete r11b
+    mov eax, [media_h]          ; un fixed piu' alto della finestra scorre con la pagina: i browser lo
+    test eax, eax               ; lascerebbero fermo, ma la sua parte bassa si raggiunge scorrendo al suo
+    jle .fx                     ; interno, che Girino non sa fare (dialogo dei cookie di YouTube)
+    cmp [rbx + N_H], eax
+    jle .fx
+    xor r11d, r11d
+.fx:
     mov rax, [rbx + N_PARENT]
     test rax, rax
     jz .p0
