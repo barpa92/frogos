@@ -1,0 +1,10 @@
+<div id=h></div>
+<script>
+// ShadyDOM: firstChild logico sul prototipo della radice, quello nativo dal descrittore di Node.prototype
+var f = document.createDocumentFragment(), d = document.createElement('p'); f.appendChild(d);
+function SR() {} SR.prototype = Object.create(DocumentFragment.prototype);
+Object.defineProperty(SR.prototype, 'firstChild', { get: function () { return null; }, configurable: true });
+Object.setPrototypeOf(f, SR.prototype);
+var nat = Object.getOwnPropertyDescriptor(Node.prototype, 'firstChild').get;
+console.log('dom: nativo', nat.call(f) === d, f.firstChild, Object.getOwnPropertyDescriptor(Node.prototype, 'parentNode').get.call(d) === f);
+</script>

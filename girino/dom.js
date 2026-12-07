@@ -1909,7 +1909,8 @@ if (__traceOn()) window.addEventListener('load', function () {
     S = ["id", "className", "textContent", "innerText", "nodeValue", "data", "innerHTML", "style", "href", "src", "value", "type",
     "name", "title", "alt", "placeholder", "checked", "disabled"], cache = {}, GOPD = Object.getOwnPropertyDescriptor;
   function mk(k) {
-    var d = { get: function () { return this[k]; }, set: undefined, enumerable: true, configurable: true };
+    // il valore del motore, non quello di un accessore messo da una libreria su un prototipo derivato
+    var d = { get: function () { var v = __nodeGet(this, k); return v === undefined ? this[k] : v; }, set: undefined, enumerable: true, configurable: true };
     if (S.indexOf(k) >= 0) d.set = function (v) { this[k] = v; };
     return d;
   }
@@ -1925,12 +1926,12 @@ if (__traceOn()) window.addEventListener('load', function () {
   var AC = __EP.appendChild, IB = __EP.insertBefore;
   function isF(n) { return n !== null && typeof n === 'object' && n.nodeType === 11; }
   __EP.appendChild = function (n) {
-    if (isF(n)) { while (n.firstChild) AC.call(this, n.firstChild); return n; }
+    if (isF(n)) { var c; while ((c = __nodeGet(n, 'firstChild'))) AC.call(this, c); return n; }   // figli veri (ShadyDOM ha i suoi)
     return AC.call(this, n);
   };
   __EP.insertBefore = function (n, r) {
     if (r === undefined) r = null;
-    if (isF(n)) { while (n.firstChild) IB.call(this, n.firstChild, r); return n; }
+    if (isF(n)) { var c; while ((c = __nodeGet(n, 'firstChild'))) IB.call(this, c, r); return n; }
     return IB.call(this, n, r);
   };
   document.createDocumentFragment = function () { return document.createElement('#document-fragment'); };

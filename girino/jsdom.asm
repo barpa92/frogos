@@ -2571,6 +2571,53 @@ nat_addsheet:                   ; __addSheet(el, shadowRoot o null): le regole v
     mov rax, V_UNDEF
     ret
 
+; __nodeGet(nodo, chiave): la proprieta' calcolata dal motore (firstChild, parentNode...) senza passare per
+; gli accessori JavaScript dei prototipi (ShadyDOM mette firstChild logico sul prototipo delle sue radici e
+; legge quello "nativo" dal descrittore di Node.prototype). undefined se non e' una di quelle.
+nat_nodeget:
+    push rbx
+    push r12
+    mov rbx, rsi
+    mov rax, [rbx]
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .no
+    mov rcx, PTR_MASK
+    and rax, rcx
+    cmp dword [rax + O_CLASS], C_ELEMENT
+    jne .no
+    cmp qword [rax + O_Y], 0
+    jne .no
+    cmp qword [rax + O_X], 0
+    je .no
+    mov r12, rax
+    mov rdi, [rbx + 8]
+    call key_from_value
+    xor ecx, ecx
+.s:
+    mov rdx, [getter_keys + rcx*8]
+    test rdx, rdx
+    jz .no
+    cmp rdx, rax
+    je .f
+    inc ecx
+    jmp .s
+.f:
+    mov rdi, [r12 + O_X]
+    shl ecx, 4
+    lea rax, [getter_tab]
+    mov rax, [rax + rcx + 8]
+    mov rsi, r12
+    call rax
+    jmp .r
+.no:
+    mov rax, V_UNDEF
+.r:
+    pop r12
+    pop rbx
+    ret
+
 ; __referrer() -> document.referrer (il Referer mandato per la pagina, o "")
 nat_referrer:
     lea rdi, [doc_ref]
@@ -3524,6 +3571,7 @@ js_dom_init:
     DEFN [global_obj], "__utf8enc", nat_utf8enc
     DEFN [global_obj], "__nodeProtos", nat_nodeprotos
     DEFN [global_obj], "__setShadow", nat_setshadow
+    DEFN [global_obj], "__nodeGet", nat_nodeget
     DEFN [global_obj], "__mutOn", nat_muton
     ; document
     mov rdi, [dom_root]
