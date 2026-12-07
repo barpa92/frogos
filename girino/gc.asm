@@ -25,6 +25,15 @@ MIN_THRESH  equ 16 << 20
 
 section .data
 csize:      dw 0, 16, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048
+align 8
+%macro RCP 1-*                  ; floor(2^32 / dimensione) + 1: x / d = (x * rcp) >> 32, esatto per x < 4096
+  %rep %0
+    dq (1 << 32) / %1 + 1
+    %rotate 1
+  %endrep
+%endmacro
+crcp:       dq 0
+            RCP 16, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048
 
 section .bss
 global gc_since, gc_count, gc_top, gc_live, heap_base, os_stack_top, gc_last, gc_lcls
@@ -464,8 +473,8 @@ mark_off:
     movzx r11d, word [csize + rdx*2]
     mov eax, r10d
     and eax, 4095
-    xor edx, edx
-    div r11d
+    imul rax, [crcp + rdx*8]    ; indice del blocco, senza div
+    shr rax, 32
     imul eax, r11d
     lea ecx, [rax + r11]
     cmp ecx, 4096
@@ -781,7 +790,9 @@ gc_run:
 .spd:
     mov [sp_n], r8
     mov [gc_live], r12
-    mov rax, r12
+    mov rax, r12                ; prossima raccolta dopo 1,5 volte la memoria viva (almeno 16 MB):
+    shr rax, 1                  ; con la soglia uguale alla memoria viva, su YouTube (100 MB vivi)
+    add rax, r12                ; le raccolte erano quasi un terzo del tempo
     cmp rax, MIN_THRESH
     jae .th
     mov eax, MIN_THRESH

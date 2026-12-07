@@ -23,6 +23,11 @@ page_ptr:   resq 1
 page_lim:   resq 1              ; fine dell'arena della pagina
 scr_lim:    resq 1
 perm_ptr:   resq 1
+ast_base:   resq 1              ; arena dell'albero sintattico del JS: non la legge il GC (vedi aalloc)
+ast_ptr:    resq 1
+ast_lim:    resq 1
+keep_blk:   resq 1              ; ast_keep: blocco corrente (nell'arena della pagina) e posti usati
+keep_n:     resq 1
 scr_base:   resq 1
 scr_ptr:    resq 1
 out_len:    resq 1
@@ -34,7 +39,7 @@ m_full:     db "girino: memoria della pagina esaurita", 0
 
 section .text
 global salloc, scratch_reset
-global rt_init, palloc, perm_alloc, page_reset, out_str, out_cstr, out_num, out_char, out_flush
+global rt_init, palloc, aalloc, ast_keep, perm_alloc, page_reset, out_str, out_cstr, out_num, out_char, out_flush
 global mem_eq, cstr_len, read_file, utf8_next, parse_uint, fatal, memcpy_, lower_buf, str_eq_c
 
 extern gc_init, gc_reset
@@ -71,6 +76,56 @@ rt_init:
     mov [scr_ptr], rax
     add rax, ARENA_SIZE
     mov [scr_lim], rax
+    xor edi, edi
+    mov esi, ARENA_SIZE
+    mov edx, 3
+    mov r10d, 0x4022
+    mov r8, -1
+    xor r9d, r9d
+    SYS 9
+    mov [ast_base], rax
+    mov [ast_ptr], rax
+    add rax, ARENA_SIZE
+    mov [ast_lim], rax
+    ret
+
+; aalloc: come palloc, nell'arena dell'albero sintattico. Il GC non la legge (era piu' grande dello heap
+; stesso su YouTube e si rileggeva a ogni raccolta): ci vanno solo nodi che puntano ad altri nodi, a
+; numeri e a stringhe internalizzate (vive per la tabella); i valori del GC si tengono con ast_keep
+aalloc:
+    mov rax, [ast_ptr]
+    add rdi, 15
+    and rdi, -16
+    add rdi, rax
+    mov [ast_ptr], rdi
+    cmp rdi, [ast_lim]
+    ja arena_full
+    ret
+
+; ast_keep: rax = valore del GC citato da un nodo dell'albero -> resta vivo quanto la pagina
+; (lo si scrive in un blocco dell'arena della pagina, che il GC legge). Conserva tutti i registri
+ast_keep:
+    push rdi
+    push rcx
+    mov rcx, [keep_n]
+    test rcx, rcx
+    jz .new
+    cmp rcx, 511
+    jb .put
+.new:
+    push rax
+    mov edi, 4096
+    call palloc
+    mov [keep_blk], rax
+    pop rax
+    xor ecx, ecx
+.put:
+    mov rdi, [keep_blk]
+    mov [rdi + rcx * 8], rax
+    inc rcx
+    mov [keep_n], rcx
+    pop rcx
+    pop rdi
     ret
 
 ; salloc: come palloc, ma nell'arena "di lavoro": stili calcolati e lista di
@@ -137,6 +192,18 @@ page_reset:
     mov rax, [page_base]
     mov [page_ptr], rax
 .ret:
+    mov qword [keep_n], 0
+    mov rdi, [ast_base]
+    mov rsi, [ast_ptr]
+    sub rsi, rdi
+    jz .ar
+    add rsi, 4095
+    and rsi, -4096
+    mov edx, 4
+    SYS 28
+    mov rax, [ast_base]
+    mov [ast_ptr], rax
+.ar:
     jmp gc_reset
 
 ; --- uscita su stdout, con un piccolo buffer ------------------------------------

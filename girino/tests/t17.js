@@ -300,3 +300,10 @@ console.log('nt err', new NE('x') instanceof NE, NA.name, (function nome() {}).n
   function R() { return { r: 1 }; }
   console.log("new legata", o.x, o.y, o.s(), o instanceof A, o instanceof B, q.z, new (K.bind(null, 7))().a, new (R.bind(null))().r, typeof globalThis.y);
 })();
+// valori del GC citati dall'albero sintattico (template, BigInt), che sta in un'arena non letta dal GC
+(function () {
+  function tplf(x) { return `a${x}bA` + String.raw`c\n${x}` + 12345678901234567890n; }
+  var junk = [];
+  for (var gi = 0; gi < 400000; gi++) { junk.push({ a: gi, b: 'x' + gi }); if (junk.length > 50000) junk = []; }
+  console.log("albero e GC", tplf(1), tplf('z'), typeof 9n, 0x1fn + 1n);
+})();

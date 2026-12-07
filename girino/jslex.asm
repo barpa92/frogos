@@ -8,7 +8,7 @@ bits 64
 %include "js.inc"
 
 extern page_ptr
-extern palloc, intern_bytes, str_new, str_to_num, throw_syntax
+extern palloc, intern_bytes, str_new, str_to_num, throw_syntax, ast_keep
 
 section .bss
 global lx_beg
@@ -841,6 +841,7 @@ next_token:
     mov [lx_pos], rsi
     mov rsi, rcx
     call str_new
+    call ast_keep               ; il nodo dell'albero non e' letto dal GC
     mov [tok_val], rax
     mov dword [tok_type], TK_BIGINT
     jmp .out
@@ -863,6 +864,7 @@ next_token:
     mov [lx_pos], rsi
     mov rsi, rcx
     call str_new
+    call ast_keep               ; il nodo dell'albero non e' letto dal GC
     mov [tok_val], rax
     mov dword [tok_type], TK_BIGINT
     jmp .out

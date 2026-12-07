@@ -11,7 +11,7 @@ bits 64
 %include "js.inc"
 
 extern tpl_expr_end
-extern palloc, str_new, intern_c, intern_bytes, str_escape
+extern palloc, aalloc, ast_keep, str_new, intern_c, intern_bytes, str_escape
 extern next_token, lex_set, throw_syntax, script_id
 extern lx_pos, lx_end, tok_type, tok_nl, tok_val, tok_len, lx_line, lx_beg, tok_start
 global col_mode
@@ -133,7 +133,7 @@ s_catchn: db "%c", 0
 node_new:                       ; edi = tipo -> rax
     push rdi
     mov edi, JN_SIZEOF
-    call palloc
+    call aalloc                 ; fuori dall'arena letta dal GC
     pop rdi
     mov [rax], edi
     mov rcx, [lx_line]
@@ -2906,11 +2906,13 @@ parse_template:
     mov rsi, rax
     mov rdi, r15
     call str_new
+    call ast_keep
     push rax
     mov rdi, [rsp + 48]
     mov rsi, r12
     sub rsi, rdi
     call str_new                ; testo grezzo (per String.raw)
+    call ast_keep
     push rax
     mov edi, E_STR
     call node_new
