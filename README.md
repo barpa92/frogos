@@ -666,8 +666,12 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   `inline-block` e' un riquadro vero nella riga (impaginato a parte, largo quanto il contenuto).
   Campi e pulsanti prendono width/height/imbottitura/sfondo/cornice dal CSS; un `<button>` con stile o con
   elementi dentro e' un inline-block.
-  Non gestiti: z-index, overflow (ritaglio), float, grid, calc(), border-radius e ombre, @import;
-  fixed non resta fermo scorrendo.
+  Ordine di pittura come in CSS (`paint_order` in `layout.asm`): contesti di impilamento (posizionati con
+  z-index, fixed/sticky, opacity < 1, transform), z-index anche negativo, i discendenti di un elemento fixed o
+  absolute si disegnano con lui. Gli elementi fixed restano fermi scorrendo (`fix_items`). overflow diverso da
+  visible ritaglia in verticale i figli (`clip_items`, campi `I_CY0/I_CY1`).
+  Non gestiti: float, grid (si impagina a blocco), calc(), border-radius e ombre, @import, la trasparenza
+  degli sfondi (`#fffc` si disegna pieno).
 - **JavaScript**: interprete ad albero con valori NaN-boxed, stringhe internalizzate, chiusure,
   let/const, destrutturazione, arrow, spread/rest, template, try/catch, for-of/in, eccezioni.
   Solo poche primitive sono native; il resto della libreria standard (`girino/prelude.js`)
@@ -834,12 +838,25 @@ DOM per i framework: DocumentFragment veri (nodeType 11, inseriti portano dentro
 
   Le scritture sono annotate in un registro e annullate al contrario, quindi `css.asm` e `layout.asm` vedono
   un albero normale.
-- Limite: i fogli di stile dentro una radice ombra valgono per tutta la pagina. Non c'e' ancora l'isolamento,
-  e mancano `:host` e `::slotted`.
+- Stili dello shadow DOM: ogni regola ricorda l'albero del suo foglio (`R_SCOPE`: la radice ombra, 0 = documento)
+  e vale solo per gli elementi di quell'albero (`N_SCOPE`, segnato da `sh_mark` prima di comporre). `:host` e
+  `:host(sel)` valgono sull'host (anche come antenato: `:host(.a) .b`), `::slotted(sel)` sui figli della luce
+  assegnati a uno slot di quella radice. L'ereditarieta' segue l'albero composto, quindi passa il confine.
+  `<style>`/`<link>` nella radice (anche via `innerHTML`) e `adoptedStyleSheets` portano la radice a `__addSheet`.
+  Prova: `tests/pos21.html`.
 - **MutationObserver** vero: i record (childList, attributes, characterData, subtree, attributeFilter,
   oldValue) arrivano in una micro-attivita'. Anche le proprieta' scritte dall'assembly (`id`, `className`,
   `innerHTML`...) avvisano, tramite `__mutSet`.
 - Script con `src="data:..."`.
+- Caricamento delle risorse come nei browser (serve al Bootloader di Facebook/Instagram): gli script `async`/`defer`
+  della pagina girano dopo quelli normali; `load` arriva per gli script e i fogli dell'HTML e per i `<link>`
+  inseriti; un `onload` assegnato dopo il caricamento si chiama lo stesso. `link.sheet`/`style.sheet`
+  (`cssRules`), `document.styleSheets`, `document.URL`, `characterSet`, `compatMode`, `domain`... Gli attributi
+  riflessi (`async`, `rel`, `target`, `media`...) stanno solo sul prototipo dei tag che li hanno. I timer interni
+  di `dom.js` (MessageChannel, rAF, eventi) usano quelli nativi salvati all'avvio, non `window.setTimeout`, che
+  le pagine sostituiscono; i timer sono 1024.
+- I getter "nativi" presi da `Object.getOwnPropertyDescriptor(Node.prototype, 'firstChild')` leggono il motore
+  (`__nodeGet`), non gli accessori messi da una libreria su un prototipo derivato (ShadyDOM di YouTube).
 - Canvas 2D finto (`getContext('2d')` accetta le chiamate senza disegnare; webgl: null). `CDATASection`.
 - Motore JavaScript:
   - `super` nei metodi degli oggetti letterali;
@@ -932,7 +949,9 @@ L'istruzione `nome += x` su una stringa cresce sul posto: il risultato ha spazio
   caricamento, l'albero del documento con i riquadri; `GIRINO_EXEC='codice'` lo esegue subito dopo
   (es. per interrogare il lettore di una pagina). `GIRINO_OVERRIDE=parte-url=file` sostituisce lo script
   scaricato il cui indirizzo contiene `parte-url` con un file locale (per aggiungervi tracce).
-  `girino --run URL LARGHEZZA MS` lascia girare i timer per MS millisecondi.
+  `girino --run URL LARGHEZZA MS` lascia girare i timer per MS millisecondi; `girino --runshot URL LARGHEZZA MS`
+  fa lo stesso e poi scrive la schermata come `--shot` (i messaggi degli script vanno su stderr).
+  `GIRINO_COL=1` mette nelle posizioni la colonna al posto della riga (per il codice minificato).
 
 **Robustezza e prove**: fuzzing dei decodificatori PNG/JPEG (220.000 immagini mutate), dell'HTML/CSS (29.000 pagine),
 del JavaScript (mutazioni dei test e confronto automatico con node su espressioni casuali), dei certificati X.509 e del TLS
