@@ -2267,26 +2267,35 @@ if (__traceOn()) window.addEventListener('load', function () {
     s.rules = s.cssRules;
     return s;
   }
-  // attributi riflessi come proprieta' (link.rel = 'stylesheet' deve scrivere l'attributo)
+  // attributi riflessi come proprieta' (link.rel = 'stylesheet' deve scrivere l'attributo), ognuno solo sui
+  // tag che lo hanno davvero: su HTMLElement coprirebbero i metodi dei componenti (Polymer: this.async, target)
   (function () {
     var HP = G.HTMLElement && G.HTMLElement.prototype;
     if (!HP) return;
-    var str = { rel: 'rel', media: 'media', as: 'as', integrity: 'integrity', referrerPolicy: 'referrerpolicy',
-      target: 'target', lang: 'lang', hreflang: 'hreflang', download: 'download', sizes: 'sizes', charset: 'charset',
-      fetchPriority: 'fetchpriority', accessKey: 'accesskey', rev: 'rev' };
-    Object.keys(str).forEach(function (k) {
-      if (k in HP) return;
-      DP(HP, k, { configurable: true, get: function () { var v = this.getAttribute(str[k]); return v == null ? '' : v; },
-        set: function (v) { this.setAttribute(str[k], String(v)); } });
-    });
-    if (!('crossOrigin' in HP)) DP(HP, 'crossOrigin', { configurable: true, get: function () { return this.getAttribute('crossorigin'); },
-      set: function (v) { if (v == null) this.removeAttribute('crossorigin'); else this.setAttribute('crossorigin', String(v)); } });
-    ['async', 'defer', 'noModule'].forEach(function (k) {
-      if (k in HP) return;
+    var tags = {
+      script: 'async defer noModule crossOrigin integrity referrerPolicy charset fetchPriority',
+      link: 'rel media as integrity referrerPolicy hreflang sizes crossOrigin fetchPriority charset rev',
+      a: 'rel target download hreflang referrerPolicy rev charset', area: 'rel target download referrerPolicy',
+      img: 'crossOrigin referrerPolicy sizes fetchPriority', video: 'crossOrigin', audio: 'crossOrigin',
+      style: 'media', source: 'media sizes', meta: 'media', form: 'target rel', base: 'target', iframe: 'referrerPolicy'
+    };
+    var bool = { async: 1, defer: 1, noModule: 1 };
+    function def(P, k) {
+      if (k in P) return;
       var a = k.toLowerCase();
-      DP(HP, k, { configurable: true, get: function () { return this.hasAttribute(a); },
+      if (bool[k]) DP(P, k, { configurable: true, get: function () { return this.hasAttribute(a); },
         set: function (v) { if (v) this.setAttribute(a, ''); else this.removeAttribute(a); } });
+      else if (k === 'crossOrigin') DP(P, k, { configurable: true, get: function () { return this.getAttribute(a); },
+        set: function (v) { if (v == null) this.removeAttribute(a); else this.setAttribute(a, String(v)); } });
+      else DP(P, k, { configurable: true, get: function () { var v = this.getAttribute(a); return v == null ? '' : v; },
+        set: function (v) { this.setAttribute(a, String(v)); } });
+    }
+    Object.keys(tags).forEach(function (t) {
+      var P = Object.getPrototypeOf(CE.call(document, t));
+      if (!P || P === HP || P === G.Element.prototype || P === G.Node.prototype) return;
+      tags[t].split(' ').forEach(function (k) { def(P, k); });
     });
+    def(HP, 'lang'); def(HP, 'accessKey');
   })();
   // onload assegnato a uno script o a un foglio gia' caricato: in Girino tutto si carica subito, mentre in un
   // browser il caricamento arriva dopo; il gestore si chiama comunque (una volta). Serve al Bootloader di

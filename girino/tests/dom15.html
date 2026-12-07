@@ -8,7 +8,7 @@ console.log('dom: in linea prima di async', window.caricato === undefined);
 var l = document.querySelector('link');
 console.log('dom: sheet', l.sheet !== null, typeof l.sheet.cssRules.length, document.styleSheets.length, typeof document.URL, document.characterSet);
 var n = document.createElement('link'); n.rel = 'stylesheet'; n.href = 'data:text/css,i{}';
-console.log('dom: rel riflesso', n.getAttribute('rel'));
+console.log('dom: rel riflesso', n.getAttribute('rel'), typeof document.createElement('div').async, 'target' in document.createElement('span'));
 n.onload = function () { console.log('dom: load del link inserito'); };
 document.head.appendChild(n);
 var vero = window.setTimeout;

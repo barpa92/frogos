@@ -1,6 +1,6 @@
 dom: in linea prima di async true
 dom: sheet true number 1 string UTF-8
-dom: rel riflesso stylesheet
+dom: rel riflesso stylesheet undefined false
 dom: esterno eseguito
 dom: async eseguito 1
 dom: load del link inserito
