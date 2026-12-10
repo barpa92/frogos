@@ -13,7 +13,7 @@ bits 64
 %include "g.inc"
 
 extern svg_render, svg_size, img_get, img_data, url_resolve, cur_url, adv_char, media_video, frame_get
-extern salloc, scratch_reset, get_attr, parse_uint, str_eq_c, style_tree, view_w, media_h, css_gen
+extern pe_remove, salloc, scratch_reset, get_attr, parse_uint, str_eq_c, style_tree, view_w, media_h, css_gen
 
 TB_N        equ 0               ; colonne
 TB_MIN      equ 4               ; somma delle larghezze minime
@@ -922,6 +922,44 @@ atomic_info:
     mov edx, r13d
     jmp .clamp
 .alt:
+    mov rdi, rbx                ; senza src (caricamento pigro) o con alt="": un riquadro vuoto, grande
+    mov rsi, a_src              ; quanto dicono attributi e CSS
+    call get_attr
+    test rax, rax
+    jz .void
+    test edx, edx
+    jz .void
+    mov rdi, rbx
+    mov rsi, a_alt
+    call get_attr
+    test rax, rax
+    jz .alt2
+    test edx, edx
+    jnz .alt2
+.void:
+    mov dword [at_kind], 3
+    mov rdi, rbx
+    mov rsi, a_width
+    xor edx, edx
+    call attr_num
+    mov r12d, eax
+    mov rdi, rbx
+    mov rsi, a_height
+    xor edx, edx
+    call attr_num
+    mov r13d, eax
+    call css_size
+    mov edx, r13d
+    mov eax, r12d
+    cmp eax, [lcw]
+    jle .vd1
+    mov eax, [lcw]
+.vd1:
+    cmp eax, 1                  ; zero vorrebbe dire "non e' un riquadro"
+    jge .out
+    mov eax, 1
+    jmp .out
+.alt2:
     mov rdi, rbx
     mov rsi, a_alt
     call get_attr
@@ -948,7 +986,9 @@ atomic_info:
     mov rsi, a_height
     mov edx, 22
     call attr_num
-    mov edx, eax
+    mov r13d, eax
+    call css_size
+    mov edx, r13d
     mov eax, r12d
     jmp .clamp
 .frame:
@@ -1516,7 +1556,7 @@ bg_fill:
 css_size:
     mov rcx, [rbx + N_STYLE]
     test rcx, rcx
-    jz .r
+    jz .r2
     mov eax, [rcx + S_WIDTH]
     push rcx
     mov ecx, [lcw]
@@ -1542,6 +1582,55 @@ css_size:
     jz .r
     mov r13d, eax
 .r:
+    mov rcx, [rbx + N_STYLE]
+    cmp dword [rcx + S_ASPECT], 0       ; aspect-ratio: l'altezza dalla larghezza
+    je .r2
+    cmp dword [rcx + S_HEIGHT], AUTO
+    jne .r2
+    test r12d, r12d
+    jz .r2
+    mov eax, [rcx + S_ASPECT]
+    mul r12
+    mov ecx, 10000
+    div rcx
+    mov r13d, eax
+.r2:
+    ret
+
+; pad_fix: rdi = stile, ecx = larghezza del contenitore: le imbottiture in percentuale diventano px.
+; Tiene tutti i registri
+pad_fix:
+    cmp byte [rdi + S_PPFIX], 0
+    jne .ret
+    push rax
+    mov rax, [rdi + S_PPT]
+    or rax, [rdi + S_PPT + 8]
+    jz .out
+    push rdx
+    push r8
+    push r9
+    xor r8d, r8d
+.l:
+    mov eax, [rdi + S_PPT + r8 * 4]
+    test eax, eax
+    jz .n
+    mov r9d, ecx
+    imul rax, r9
+    add rax, 5000
+    xor edx, edx
+    mov r9d, 10000
+    div r9
+    mov [rdi + S_PT + r8 * 4], eax
+.n:
+    inc r8d
+    cmp r8d, 4
+    jb .l
+    pop r9
+    pop r8
+    pop rdx
+.out:
+    pop rax
+.ret:
     ret
 
 ; img_node: rbx = <img> -> rax = pixel (0 se non c'e'), edx = larghezza, ecx = altezza
@@ -1657,6 +1746,11 @@ flow_atomic:
     mov rbx, rdi
     mov r12d, eax
     mov r13d, edx
+    mov rcx, [rbx + N_STYLE]
+    test rcx, rcx
+    jz .nost
+    mov byte [rcx + S_ATOM], 1
+.nost:
     mov ecx, 8
     call line_fit
     mov r14d, eax               ; posizione nella riga
@@ -1676,8 +1770,17 @@ flow_atomic:
     mov [rax + I_NODE], rbx
     jmp .out
 .noimg:
-    cmp dword [at_kind], 3      ; riquadro vuoto e invisibile (pulsante con sola icona)
-    je .out
+    cmp dword [at_kind], 3      ; riquadro vuoto e invisibile (pulsante con sola icona): un rettangolo
+    jne .vis                    ; trasparente, che ne dice posizione e misure
+    mov edi, IT_RECT
+    call item_new
+    mov [rax + I_X], r14d
+    mov [rax + I_W], r12d
+    mov [rax + I_H], r13d
+    mov dword [rax + I_COLOR], NOCOLOR
+    mov [rax + I_NODE], rbx
+    jmp .out
+.vis:
     cmp dword [at_kind], 1
     je .text
     cmp dword [at_bg], NOCOLOR
@@ -2167,6 +2270,9 @@ layout_block:
     movzx eax, byte [force_w]
     mov byte [force_w], 0
     mov B_FORCED, eax
+    mov rdi, r12
+    mov ecx, [lcw]
+    call pad_fix
     test eax, eax
     jz .normal
     mov r13d, [lcx]
@@ -2392,6 +2498,28 @@ layout_block:
     jns .hd2
     xor eax, eax
 .hd2:
+    cmp eax, AUTO               ; aspect-ratio: altezza dalla larghezza
+    jne .hda
+    cmp dword [r12 + S_ASPECT], 0
+    je .hda
+    mov eax, [lcw]
+    cmp byte [r12 + S_BOXS], 0
+    je .hdc
+    mov eax, r14d
+.hdc:
+    mov ecx, [r12 + S_ASPECT]
+    mul rcx
+    mov ecx, 10000
+    div rcx
+    cmp byte [r12 + S_BOXS], 0
+    je .hda
+    sub eax, [r12 + S_PT]
+    sub eax, [r12 + S_PB]
+    sub eax, [r12 + S_BW]
+    sub eax, [r12 + S_BW]
+    jns .hda
+    xor eax, eax
+.hda:
     cmp eax, AUTO               ; (altezza automatica: max-height non la rende definita)
     je .hd3
     mov ecx, [r12 + S_MAXH]     ; max-height in px: l'altezza definita non la supera
@@ -2505,6 +2633,7 @@ layout_block:
     mov [rbx + N_H], eax
     mov [rbx + N_X], r13d
     mov [rbx + N_W], r14d
+    mov byte [r12 + S_BOXED], 1
     mov eax, B_TOP
     mov [rbx + N_Y], eax
     cmp dword B_FORCED, 0
@@ -3791,8 +3920,20 @@ layout_abs:
     mov ecx, A_CBH
     call off_val
     mov A_B, eax
+    mov rdi, r12
+    mov ecx, A_CBW
+    call pad_fix
+    mov byte [r12 + S_PPFIX], 1
     ; larghezza disponibile
     mov r13d, A_CBW
+    mov eax, [r12 + S_WIDTH]    ; percentuale: del contenitore intero
+    cmp eax, AUTO
+    je .wn
+    test eax, eax
+    js .wn
+    test eax, PCT
+    jnz .w3
+.wn:
     mov eax, A_L
     cmp eax, AUTO
     je .w1
@@ -3901,6 +4042,8 @@ layout_abs:
     mov [lcx], eax
     mov eax, A_W
     mov [lcw], eax
+    mov eax, A_CBH              ; height: 100% e' quella del contenitore
+    mov [cb_h], eax
     mov rdi, rbx
     call atomic_info
     test eax, eax
@@ -3913,6 +4056,40 @@ layout_abs:
     mov rdi, rbx
     call layout_block
 .placed:
+    cmp dword A_L, AUTO         ; right senza left: il bordo destro sta li', qualunque sia la larghezza
+    jne .nor
+    cmp dword A_R, AUTO
+    je .nor
+    mov eax, [rbx + N_X]
+    add eax, [rbx + N_W]
+    cmp byte [r12 + S_ATOM], 0  ; immagini e campi: il riquadro e' il loro primo elemento di disegno
+    je .rb
+    mov rcx, A_TAIL
+    mov rdx, [items_head]
+    test rcx, rcx
+    jz .ri
+    mov rdx, [rcx + I_NEXT]
+.ri:
+    test rdx, rdx
+    jz .nor
+    mov eax, [rdx + I_X]
+    add eax, [rdx + I_W]
+.rb:
+    mov edx, A_CBX
+    add edx, A_CBW
+    sub edx, A_R
+    sub edx, [r12 + S_MR]
+    sub edx, eax
+    jz .nor
+    mov rsi, A_TAIL
+    xor ecx, ecx
+    push rdx
+    call shift_items
+    pop rdx
+    mov rdi, rbx
+    xor ecx, ecx
+    call shift_boxes
+.nor:
     cmp dword A_B, AUTO         ; bottom: si sposta perche' il fondo stia li'
     je .nob
     cmp dword A_T, AUTO
@@ -4518,6 +4695,156 @@ fix_items:
 .r:
     ret
 
+; item_boxes: la lista di disegno da' il riquadro agli elementi che non passano da layout_block (immagini,
+; campi, elementi in riga); gli elementi di ::before/::after passano al loro elemento (clic)
+item_boxes:
+    push rbx
+    mov rbx, [items_head]
+.l:
+    test rbx, rbx
+    jz .d
+    mov rdi, [rbx + I_NODE]
+    test rdi, rdi
+    jz .n
+    cmp dword [rdi + N_TYPE], NT_TEXT
+    jne .e
+    mov rdi, [rdi + N_PARENT]
+    test rdi, rdi
+    jz .n
+.e:
+    cmp dword [rdi + N_TYPE], NT_ELEMENT
+    jne .n
+    mov rsi, [rdi + N_STYLE]
+    test rsi, rsi
+    jz .ps
+    cmp byte [rsi + S_BOXED], 0
+    jne .ps
+    mov ecx, [rbx + I_X]
+    mov edx, [rbx + I_Y]
+    mov r8d, [rbx + I_W]
+    mov r9d, [rbx + I_H]
+    call box_union
+.ps:
+    test dword [rdi + N_NFLAGS], NF_PSEUDO
+    jz .n
+    mov rdi, [rdi + N_PARENT]
+    mov [rbx + I_NODE], rdi
+.n:
+    mov rbx, [rbx + I_NEXT]
+    jmp .l
+.d:
+    pop rbx
+    ret
+
+; box_union: rdi = nodo, ecx, edx, r8d, r9d = x, y, larghezza, altezza da aggiungere al suo riquadro
+box_union:
+    mov eax, [rdi + N_W]
+    or eax, [rdi + N_H]
+    jnz .u
+    mov [rdi + N_X], ecx
+    mov [rdi + N_Y], edx
+    mov [rdi + N_W], r8d
+    mov [rdi + N_H], r9d
+    ret
+.u:
+    add r8d, ecx                ; bordi destro e basso
+    add r9d, edx
+    mov r10d, [rdi + N_X]
+    mov r11d, [rdi + N_Y]
+    mov eax, [rdi + N_W]
+    add eax, r10d
+    cmp r8d, eax
+    cmovl r8d, eax
+    mov eax, [rdi + N_H]
+    add eax, r11d
+    cmp r9d, eax
+    cmovl r9d, eax
+    cmp ecx, r10d
+    cmovg ecx, r10d
+    cmp edx, r11d
+    cmovg edx, r11d
+    mov [rdi + N_X], ecx
+    mov [rdi + N_Y], edx
+    sub r8d, ecx
+    sub r9d, edx
+    mov [rdi + N_W], r8d
+    mov [rdi + N_H], r9d
+    ret
+
+; tree_boxes: rdi = nodo, esi, edx = angolo del genitore: un elemento senza un suo riquadro (in riga, tabelle)
+; prende quello che contiene i figli nel flusso; se e' vuoto sta nell'angolo del genitore, con misure zero
+tree_boxes:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov rbx, rdi
+    mov r13d, esi
+    mov r14d, edx
+    xor r12d, r12d              ; stile, se l'elemento va completato
+    cmp dword [rbx + N_TYPE], NT_ELEMENT
+    jne .k
+    mov r12, [rbx + N_STYLE]
+    test r12, r12
+    jz .out
+    cmp byte [r12 + S_DISPLAY], D_NONE
+    je .out
+    cmp byte [r12 + S_BOXED], 0
+    je .k
+    mov r13d, [rbx + N_X]
+    mov r14d, [rbx + N_Y]
+    xor r12d, r12d
+.k:
+    push qword [rbx + N_FIRST]
+.l:
+    mov rdi, [rsp]
+    test rdi, rdi
+    jz .kd
+    cmp dword [rdi + N_TYPE], NT_ELEMENT
+    jne .n
+    mov esi, r13d
+    mov edx, r14d
+    call tree_boxes
+    test r12, r12
+    jz .n
+    mov rsi, [rsp]
+    mov rax, [rsi + N_STYLE]
+    test rax, rax
+    jz .n
+    cmp dword [rax + S_POS], POS_ABSOLUTE
+    je .n
+    cmp dword [rax + S_POS], POS_FIXED
+    je .n
+    mov ecx, [rsi + N_X]
+    mov edx, [rsi + N_Y]
+    mov r8d, [rsi + N_W]
+    mov r9d, [rsi + N_H]
+    mov eax, r8d
+    or eax, r9d
+    jz .n
+    mov rdi, rbx
+    call box_union
+.n:
+    mov rax, [rsp]
+    mov rax, [rax + N_NEXT]
+    mov [rsp], rax
+    jmp .l
+.kd:
+    add rsp, 8
+    test r12, r12
+    jz .out
+    mov eax, [rbx + N_W]
+    or eax, [rbx + N_H]
+    jnz .out
+    mov [rbx + N_X], r13d
+    mov [rbx + N_Y], r14d
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
 ; page_layout: rdi = documento, esi = larghezza -> rax = lista di disegno
 ; (page_h = altezza della pagina, page_bg = colore di fondo)
 page_layout:
@@ -4571,6 +4898,12 @@ page_layout:
     call clip_items             ; ritaglio di overflow (prima: paint_order salva I_FY)
     mov rdi, rbx
     call paint_order            ; ordine di pittura: livelli e z-index
+    call item_boxes             ; riquadri di immagini, campi e testo in riga
+    mov rdi, rbx
+    xor esi, esi
+    xor edx, edx
+    call tree_boxes
+    call pe_remove
     mov rax, [items_head]
     pop r12
     pop rbx

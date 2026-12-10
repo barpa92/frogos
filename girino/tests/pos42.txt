@@ -1,0 +1,3 @@
+pagina altezza=30 sfondo=#ffffff
+RETT 750 0 50 30 #00ff00
+RETT 630 0 160 30 #00ffff

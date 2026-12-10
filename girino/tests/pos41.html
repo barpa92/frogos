@@ -1,0 +1,12 @@
+<html><head><style>
+#t{position:relative;width:500px;display:block}
+#t:before{display:block;content:"";padding-top:56.25%}
+#a{position:absolute;top:0;left:0;width:100%;height:100%;display:block}
+img.f{width:100%;height:100%;display:inline-block}
+#u{position:relative;width:200px} #u2{padding-top:150%;position:relative} #u3{position:absolute;top:0;left:0;right:0;bottom:0}
+#v{display:flex;width:800px} #vt{position:relative;flex:1;max-width:500px} #vt:before{display:block;content:"";padding-top:56.25%}
+</style></head><body style="margin:0"><div id=t><a id=a><span id=s><img id=i class=f></span></a></div>
+<div id=u><div id=u2><div id=u3><img id=j class=f></div></div></div>
+<img id=k width=30 height=20><img id=l alt=""><img id=m alt="testo">
+<div id=v><div id=vt><a style="position:absolute;top:0;left:0;width:100%;height:100%" id=va><img class=f id=vi></a></div><div id=vd style="flex:1">x</div></div>
+<script>['t','a','s','i','u','u2','u3','j','k','l','m','v','vt','va','vi'].forEach(function(x){console.log('dom: '+x+' '+__rect(document.getElementById(x)))})</script>

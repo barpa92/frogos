@@ -291,6 +291,7 @@ set_attr:
     ret
 
 ; put_utf8: eax = carattere Unicode, rdi = destinazione -> rdi avanzato
+global put_utf8
 put_utf8:
     cmp eax, 0x80
     jae .two

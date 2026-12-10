@@ -1,0 +1,21 @@
+dom: ar 0,176,320,180
+dom: pp 0,356,240,96
+dom: b 40,16,41,16
+dom: ab 0,452,800,30
+dom: e 0,0,0,0
+dom: figli 2 null ciao mondo
+pagina altezza=482 sfondo=#ffffff
+TESTO 0 16 7 16 #ff0000 256 "“"
+TESTO 7 16 29 16 #000000 256 "ciao"
+TESTO 40 16 41 16 #000000 257 "mondo"
+TESTO 81 16 36 16 #000000 256 "”! fin"
+TESTO 32 48 24 16 #000000 256 "uno"
+TESTO 56 48 8 16 #000000 256 "/"
+TESTO 68 48 24 16 #000000 256 "due"
+TESTO 0 80 8 16 #000000 256 "n"
+TESTO 0 112 15 16 #000000 256 "cf"
+TESTO 0 144 13 16 #000000 256 "ic"
+RETT 0 176 320 180 #eeeeee
+RETT 0 356 240 96 #dddddd
+TESTO 20 396 9 16 #000000 256 "x"
+RETT 750 452 50 30 #00ff00

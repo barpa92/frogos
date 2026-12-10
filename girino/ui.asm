@@ -2381,6 +2381,7 @@ show_doc:
     call js_page_init           ; il mondo JavaScript della pagina, poi gli script
     call js_lib_init
     call js_dom_init
+    mov byte [dom_dirty], 1     ; non ancora impaginata: le misure lo chiedono
     mov rdi, [root]
     call dom_run_scripts
     call dom_fire_load

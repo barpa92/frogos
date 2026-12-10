@@ -237,6 +237,10 @@ f_collect:
     je .abs
     cmp dword [rsi + S_POS], POS_FIXED
     je .abs
+    mov rdi, rsi
+    mov ecx, [r15 + F_CW]
+    call pad_fix
+    mov byte [rsi + S_PPFIX], 1
     mov rdi, rbx
     call atomic_info
     mov ecx, 1

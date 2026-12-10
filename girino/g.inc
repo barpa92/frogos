@@ -30,6 +30,7 @@ N_HANDLERS  equ 136             ; ascoltatori di eventi (JavaScript)
 N_NFLAGS    equ 144             ; dword: 1 = script gia' eseguito (o in corso)
 N_SHADOW    equ 152             ; host: nodo della sua shadow root (shadow.inc)
 N_SCOPE     equ 160             ; shadow root a cui appartiene (0 = documento; shadow.inc)
+NF_PSEUDO   equ 0x40000000      ; N_NFLAGS: nodo di ::before/::after, vive solo durante l'impaginazione
 N_SIZEOF    equ 168
 
 NT_ELEMENT  equ 1
@@ -139,7 +140,13 @@ S_CC0       equ 248             ; impaginazione: ritaglio verticale per i figli 
 S_CC1       equ 252             ; ...e massima (pagina)
 S_NODE      equ 256             ; nodo dello stile e generazione dell'impaginazione: dicono se N_STYLE
 S_GEN       equ 264             ; e' ancora buono (getComputedStyle)
-S_SIZEOF    equ 272
+S_PPT       equ 272             ; imbottiture in percentuale x 100 (0 = in px): alto, destra, basso, sinistra
+S_PPL       equ 284             ; (pad_fix le traduce in S_PT.. con la larghezza del contenitore)
+S_ASPECT    equ 288             ; aspect-ratio: altezza / larghezza x 10000 (0 = nessuno)
+S_PPFIX     equ 292             ; byte: imbottiture gia' tradotte (flex, absolute)
+S_ATOM      equ 293             ; byte: impaginato da flow_atomic (il riquadro viene dalla lista di disegno)
+S_BOXED     equ 294             ; byte: impaginato da layout_block (N_X.. gia' a posto)
+S_SIZEOF    equ 304
 JC_START    equ 0
 JC_END      equ 1
 JC_CENTER   equ 2

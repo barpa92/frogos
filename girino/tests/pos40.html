@@ -1,0 +1,10 @@
+<html><head><style>body{margin:0}
+.q::before{content:"\201C";color:red} .q:after{content:"\201D" attr(data-x) ' \66in'}
+li.s:not(:first-child)::before{content:"/ "} li{display:inline}
+.n::before{content:none} .cf:after{content:"";display:table;clear:both} .ic::before{content:"\f101"}
+.ar{width:320px;aspect-ratio:16 / 9;background:#eee} .pp{width:200px;padding:10% 5%;background:#ddd}
+.ab{position:relative;height:30px} .ab::after{content:"";position:absolute;right:0;top:0;width:50px;height:30px;background:#0f0}
+</style></head><body><p class=q data-x="!">ciao <b id=b>mondo</b></p><ul><li class=s>uno</li><li class=s>due</li></ul><p class=n>n</p><div class=cf>cf</div><p class=ic>ic</p>
+<div class=ar id=ar></div><div style="width:400px"><div class=pp id=pp>x</div></div><div class=ab id=ab></div><span id=e></span>
+<script>function r(x){console.log('dom: '+x+' '+__rect(document.getElementById(x)))} ['ar','pp','b','ab','e'].forEach(r);
+console.log('dom: figli '+document.querySelector('.q').childNodes.length+' '+document.querySelector('.ab').firstChild+' '+document.querySelector('.q').textContent);</script>

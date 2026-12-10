@@ -26,6 +26,7 @@ R_KTYPE     equ 64              ; dword: chiave dell'ultimo pezzo: 0 nessuna, 1 
 R_KHASH     equ 68              ; dword: hash della chiave (FNV-1a; il tag in minuscolo)
 R_INEXT     equ 72              ; prossima regola dello stesso posto dell'indice (css_ix_build)
 R_SEQ       equ 80              ; dword: posizione nella cascata
+R_PE        equ 84              ; dword: 0 elemento, 1 ::before, 2 ::after
 R_SIZEOF    equ 88
 IX_N        equ 8192            ; posti dell'indice delle regole; il posto IX_N e' per quelle senza chiave
 SPEC_N      equ 1024            ; specificita' con l'ultima regola nota (spec_tail)
@@ -48,12 +49,23 @@ ix_tail:    resq IX_N + 1
 spec_tail:  resq SPEC_N         ; ultima regola di ogni specificita': l'inserimento non scorre la lista
 ix_ok:      resb 8              ; 1 = l'indice corrisponde alle regole
 sn_cls:     resd SN_MAXC
+css_pct100: resd 1              ; css_len: l'ultima percentuale x 100
+ar_pe:      resd 1              ; add_rules: pseudo-elemento del selettore
+sn_pe:      resd 1              ; style_node: 0 l'elemento, 1 il suo ::before, 2 ::after
+sn_pemask:  resd 1              ; pseudo-elementi con regole che possono riguardare l'elemento
+pe_has:     resd 1              ; content visto (non none)
+pe_len:     resd 1
+pe_text:    resq 1
+pe_el:      resq 1              ; elemento di cui si calcola lo pseudo-elemento (attr())
+pe_list:    resq 1              ; nodi inseriti, l'ultimo per primo (N_HANDLERS)
 css_cs_buf: resb S_SIZEOF       ; css_computed: lo stile calcolato al volo
 css_cs_txt: resb 512            ; css_cs_text: i suoi numeri
 css_pcolor: resd 1              ; colore del genitore dell'elemento in corso (color: inherit)
 css_pfs:    resd 1              ; corpo del genitore (font-size in em e %)
 
 section .data
+extern put_utf8
+global pe_remove
 global view_w, media_h, css_gen, css_dbg_sel, css_dbg_len, css_dbg_on
 rules:      dq 0
 css_dbg_sel: dq 0               ; GIRINO_STYLE=selettore (sviluppo): la cascata degli elementi che lo
@@ -164,7 +176,8 @@ props:
     db "gap", 0, "grid-gap", 0, "row-gap", 0, "column-gap", 0, "grid-row-gap", 0, "grid-column-gap", 0
     db "order", 0, "box-sizing", 0, "overflow", 0, "overflow-x", 0, "overflow-y", 0
     db "border-radius", 0, "grid-template-columns", 0, "grid-column", 0, "grid-column-start", 0
-    db "grid-column-end", 0, "inset-inline", 0, "inset-block", 0, "vertical-align", 0, "z-index", 0, 0
+    db "grid-column-end", 0, "inset-inline", 0, "inset-block", 0, "vertical-align", 0, "z-index", 0
+    db "content", 0, "aspect-ratio", 0, 0
 align 8
 handlers:
     dq p_color, p_bgcolor, p_bg, p_fontsize, p_weight
@@ -186,6 +199,7 @@ handlers:
     dq p_order, p_boxs, p_over, p_overx, p_overy
     dq p_radius, p_gridcols, p_gcol, p_gcs
     dq p_gce, p_inset_i, p_inset_b, p_valign, p_zindex
+    dq p_content, p_aspect
 colors:
 %macro COL 2
     db %1, 0
@@ -235,6 +249,11 @@ k_contain:  db "contain", 0
 k_top:      db "top", 0
 k_bottom:   db "bottom", 0
 k_none:     db "none", 0
+k_normal_c: db "normal", 0
+k_attr_c:   db "attr", 0
+k_pebefore: db "before", 0
+k_peafter:  db "after", 0
+k_star:     db "*", 0
 k_bold:     db "bold", 0
 k_bolder:   db "bolder", 0
 k_normal:   db "normal", 0
@@ -820,6 +839,7 @@ css_len:
     je .ch
     jmp .bad
 .pct:
+    mov [css_pct100], eax
     mov ecx, 100
     div ecx
     or eax, PCT
@@ -847,7 +867,10 @@ css_len:
     xor edx, edx
     jmp .px
 .vh:
-    imul eax, eax, 6            ; altezza di riferimento: 600
+    imul eax, [media_h]
+    mov ecx, 100
+    div ecx
+    xor edx, edx
 .px:
     mov ecx, 100
     xor edx, edx
@@ -2195,6 +2218,56 @@ add_rules:
     jmp .cp
 .cpd:
     mov rcx, rdi
+    mov dword [ar_pe], 0        ; ...::before, ...:after: la regola vale per lo pseudo-elemento del resto
+    lea rdi, [k_pebefore]
+    lea rsi, [rcx - 6]
+    mov edx, 1
+    call .petry
+    jnc .ped
+    lea rdi, [k_peafter]
+    lea rsi, [rcx - 5]
+    mov edx, 2
+    call .petry
+    jnc .ped
+    jmp .penone
+.petry:                         ; CF = 0: riconosciuto, rcx = fine del resto
+    cmp rsi, rbx
+    jbe .peno
+    cmp byte [rsi - 1], ':'
+    jne .peno
+    call kw_eq
+    test eax, eax
+    jz .peno
+    mov [ar_pe], edx
+    lea rcx, [rsi - 1]
+    cmp rcx, rbx
+    jbe .peyes
+    cmp byte [rcx - 1], ':'
+    jne .peyes
+    dec rcx
+.peyes:
+    clc
+    ret
+.peno:
+    stc
+    ret
+.ped:
+    cmp rcx, rbx
+    ja .pe2
+    lea rbx, [k_star]           ; solo "::before": di ogni elemento
+    lea rcx, [rbx + 1]
+    jmp .penone
+.pe2:
+    mov al, [rcx - 1]
+    cmp al, ' '
+    jbe .skip
+    cmp al, '>'
+    je .skip
+    cmp al, '+'
+    je .skip
+    cmp al, '~'
+    je .skip
+.penone:
     ; specificita', e scarto di cio' che non si sa trattare
     xor r8d, r8d
     mov rsi, rbx
@@ -2320,6 +2393,8 @@ add_rules:
     mov rcx, r15
     sub rcx, r14
     mov [rax + R_DLEN], rcx
+    mov edx, [ar_pe]
+    mov [rax + R_PE], edx
     mov [rax + R_SPEC], r8d
     mov rdx, [css_scope]
     mov [rax + R_SCOPE], rdx
@@ -4691,6 +4766,18 @@ box4:
     je .assign
     call css_len
     jc .assign
+    test r13, r13               ; imbottiture: la percentuale con i centesimi (56.25%)
+    jnz .bp
+    cmp eax, AUTO
+    je .bp
+    test eax, eax
+    js .bp
+    test eax, PCT
+    jz .bp
+    mov eax, [css_pct100]
+    and eax, 0xFFFFFF
+    or eax, PCT
+.bp:
     mov [rsp + rbx*4], eax
     inc ebx
     mov rsi, rcx
@@ -4732,6 +4819,24 @@ box4:
     jne .plain
     or dword [r13 + S_FLAGS], SF_MRAUTO
 .plain:
+    test r13, r13
+    jnz .plm
+    push rax                    ; S_PPT..S_PPL
+    push rcx
+    call .pp
+    mov [r12 + S_PPT - S_PT], eax
+    mov eax, [rsp]
+    call .pp
+    mov [r12 + S_PPT - S_PT + 4], eax
+    mov eax, edx
+    call .pp
+    mov [r12 + S_PPT - S_PT + 8], eax
+    mov eax, r8d
+    call .pp
+    mov [r12 + S_PPT - S_PT + 12], eax
+    pop rcx
+    pop rax
+.plm:
     call .fix
     mov [r12], eax
     mov eax, ecx
@@ -4748,6 +4853,18 @@ box4:
     pop r13
     pop r12
     pop rbx
+    ret
+.pp:
+    cmp eax, AUTO
+    je .ppz
+    test eax, eax
+    js .ppz
+    test eax, PCT
+    jz .ppz
+    and eax, 0xFFFFFF
+    ret
+.ppz:
+    xor eax, eax
     ret
 .fix:                           ; auto e percentuali: zero (i margini automatici stanno nei flag)
     cmp eax, AUTO
@@ -4783,6 +4900,17 @@ p_padding:
     jne .n
     or dword [rdi + S_FLAGS], %3
 .n:
+  %else
+    mov dword [rdi + %2 - S_PT + S_PPT], 0
+    cmp eax, AUTO
+    je .zero
+    test eax, PCT
+    jz .set
+    cmp eax, 0
+    jl .set
+    mov eax, [css_pct100]
+    mov [rdi + %2 - S_PT + S_PPT], eax
+    jmp .zero
   %endif
     cmp eax, AUTO
     je .zero
@@ -5247,6 +5375,266 @@ p_order:
     ret
 
 ; z-index: intero, oppure auto (anche unset/initial/inherit: si torna ad auto)
+; aspect-ratio: "16 / 9", "16/9", "1.5", "auto 2/3"
+p_aspect:
+    mov dword [rdi + S_ASPECT], 0
+    xor r8d, r8d                ; primo numero x 100
+.l:
+    cmp rsi, rdx
+    jae .one
+    movzx eax, byte [rsi]
+    cmp al, '.'
+    je .num
+    sub eax, '0'
+    cmp eax, 9
+    jbe .num
+    inc rsi
+    jmp .l
+.num:
+    xor eax, eax
+    xor r10d, r10d              ; decimali letti (-1 = prima del punto)
+    dec r10d
+.n:
+    cmp rsi, rdx
+    jae .ne
+    movzx ecx, byte [rsi]
+    cmp cl, '.'
+    jne .nd
+    xor r10d, r10d
+    inc rsi
+    jmp .n
+.nd:
+    sub ecx, '0'
+    cmp ecx, 9
+    ja .ne
+    inc rsi
+    cmp r10d, 2
+    je .n
+    cmp eax, 1000000
+    jae .n
+    imul eax, eax, 10
+    add eax, ecx
+    test r10d, r10d
+    js .n
+    inc r10d
+    jmp .n
+.ne:
+    test r10d, r10d
+    jns .ns
+    xor r10d, r10d
+.ns:
+    cmp r10d, 2
+    jae .nv
+    imul eax, eax, 10
+    inc r10d
+    jmp .ns
+.nv:
+    test r8d, r8d
+    jnz .two
+    test eax, eax
+    jz .r
+    mov r8d, eax
+    jmp .l
+.one:
+    test r8d, r8d
+    jz .r
+    mov eax, 100
+.two:
+    imul rax, rax, 10000
+    xor edx, edx
+    div r8
+    cmp rax, 1000000
+    ja .r
+    mov [rdi + S_ASPECT], eax
+.r:
+    ret
+
+; content (solo per ::before e ::after): stringhe e attr(); contatori, url() e caratteri delle font di
+; icone (area privata) non si disegnano, ma il riquadro c'e'
+p_content:
+    cmp dword [sn_pe], 0
+    je .ret
+    push rbx
+    push r12
+    push r13
+    mov r12, rsi
+    mov r13, rdx
+    mov dword [pe_has], 0
+    mov dword [pe_len], 0
+    call token
+    lea rdi, [k_none]
+    call kw_eq
+    test eax, eax
+    jnz .out
+    lea rdi, [k_normal_c]
+    call kw_eq
+    test eax, eax
+    jnz .out
+    mov dword [pe_has], 1
+    lea rdi, [r13 + 16]
+    sub rdi, r12
+    call salloc
+    mov [pe_text], rax
+    mov rbx, rax                ; dove si scrive
+.l:
+    cmp r12, r13
+    jae .end
+    movzx eax, byte [r12]
+    cmp al, '"'
+    je .str
+    cmp al, "'"
+    je .str
+    cmp al, '/'                 ; testo alternativo: non si disegna
+    je .end
+    mov rsi, r12
+    mov rdx, r13
+    call ident_end
+    cmp rcx, r12
+    je .one
+    mov rsi, r12
+    mov r12, rcx
+    cmp rcx, r13
+    jae .end
+    cmp byte [rcx], '('
+    jne .l
+    lea rdi, [k_attr_c]
+    call kw_eq
+    push rax
+    mov rsi, r12
+    mov rdx, r13
+    call paren_end
+    pop rcx
+    lea rsi, [r12 + 1]
+    lea r12, [rax + 1]
+    test ecx, ecx
+    jz .l
+    mov rdx, rax                ; attr(nome)
+    call skip_ws
+    call ident_end
+    sub rcx, rsi
+    jz .l
+    cmp rcx, 60
+    ja .l
+    sub rsp, 64
+    mov rdi, rsp
+    rep movsb
+    mov byte [rdi], 0
+    mov rdi, [pe_el]
+    mov rsi, rsp
+    call get_attr
+    add rsp, 64
+    test rax, rax
+    jz .l
+    push rax                    ; il testo puo' essere piu' lungo del valore CSS: posto nuovo
+    push rdx
+    mov rdi, rbx
+    sub rdi, [pe_text]
+    add rdi, rdx
+    add rdi, r13
+    sub rdi, r12
+    add rdi, 32
+    call salloc
+    mov rdi, rax
+    mov rsi, [pe_text]
+    mov rcx, rbx
+    sub rcx, rsi
+    mov [pe_text], rax
+    rep movsb
+    pop rcx
+    pop rsi
+    rep movsb
+    mov rbx, rdi
+    jmp .l
+.one:
+    inc r12
+    jmp .l
+.str:
+    mov r8d, eax                ; virgoletta
+    inc r12
+.s:
+    cmp r12, r13
+    jae .end
+    movzx eax, byte [r12]
+    inc r12
+    cmp eax, r8d
+    je .l
+    cmp al, 0x5C
+    je .esc
+    mov [rbx], al
+    inc rbx
+    jmp .s
+.esc:
+    xor eax, eax
+    xor ecx, ecx
+.h:
+    cmp r12, r13
+    jae .he
+    movzx edx, byte [r12]
+    cmp dl, '0'
+    jb .he
+    cmp dl, '9'
+    jbe .hd
+    or dl, 0x20
+    cmp dl, 'a'
+    jb .he
+    cmp dl, 'f'
+    ja .he
+    sub dl, 'a' - 10 - '0'
+.hd:
+    sub edx, '0'
+    shl eax, 4
+    add eax, edx
+    inc r12
+    inc ecx
+    cmp ecx, 6
+    jb .h
+.he:
+    test ecx, ecx
+    jnz .hx
+    cmp r12, r13
+    jae .end
+    mov al, [r12]               ; \" e simili
+    inc r12
+    cmp al, 10
+    je .s
+    mov [rbx], al
+    inc rbx
+    jmp .s
+.hx:
+    cmp r12, r13
+    jae .hp
+    cmp byte [r12], ' '
+    jne .hp
+    inc r12
+.hp:
+    cmp eax, 0x20               ; \a (a capo), invisibili, area privata: niente
+    jb .s
+    cmp eax, 0xFEFF
+    je .s
+    cmp eax, 0xF0000
+    jae .s
+    lea edx, [rax - 0x200B]
+    cmp edx, 4
+    jbe .s
+    lea edx, [rax - 0xE000]
+    cmp edx, 0x18FF
+    jbe .s
+    push r8
+    mov rdi, rbx
+    call put_utf8
+    mov rbx, rdi
+    pop r8
+    jmp .s
+.end:
+    sub rbx, [pe_text]
+    mov [pe_len], ebx
+.out:
+    pop r13
+    pop r12
+    pop rbx
+.ret:
+    ret
+
 p_zindex:
     push rdi
     call token                  ; rsi..rcx = il valore
@@ -6086,6 +6474,7 @@ style_node:
     mov rbx, rdi
     mov r12, rsi
     xor r14d, r14d              ; 1 = da stampare (GIRINO_STYLE)
+    mov dword [sn_pemask], 0
     cmp qword [css_dbg_on], 0
     je .nodbg
     mov rdi, rbx
@@ -6197,6 +6586,8 @@ style_node:
     mov [css_pfs], eax
     mov eax, [r13 + S_COLOR]    ; per color: inherit (prima che il tag, es. <a>, lo cambi)
     mov [css_pcolor], eax
+    cmp dword [sn_pe], 0
+    jne .rules
     mov eax, [rbx + N_TAG]      ; valori tipici del tag
     mov rsi, ua
 .find:
@@ -6310,6 +6701,12 @@ style_node:
     cmp edx, [sn_cls + rcx * 4]
     jne .rkl
 .rmm:
+    mov eax, [r12 + R_PE]
+    cmp eax, [sn_pe]
+    je .rmp
+    or [sn_pemask], eax         ; (1 e 2 sono anche i bit)
+    jmp .rn
+.rmp:
     mov rdi, rbx
     mov rsi, [r12 + R_SEL]
     mov rdx, rsi
@@ -6332,6 +6729,8 @@ style_node:
     jmp .r
 .attrs:                         ; attributi di una volta: bgcolor, align, width, color, border
     mov qword [sh_cur], 0
+    cmp dword [sn_pe], 0
+    jne .done
     mov rdi, rbx
     mov rsi, a_bgcolor
     call get_attr
@@ -6843,12 +7242,19 @@ css_collect:
 style_tree:
     push rbx
     push r12
+    push r13
+    push r14
     mov rbx, rdi
     mov r12, rsi
+    xor r14d, r14d              ; pseudo-elementi possibili
+    xor eax, eax                ; il riquadro lo rifa' l'impaginazione
+    mov [rbx + N_X], rax
+    mov [rbx + N_W], rax
     cmp dword [rbx + N_TYPE], NT_ELEMENT
     jne .kids
     call style_node
     mov r12, rax
+    mov r14d, [sn_pemask]
     cmp dword [rbx + N_TAG], T_AUDIO    ; <audio controls>: un pulsante nella riga
     jne .noaud
     cmp byte [r12 + S_DISPLAY], D_NONE
@@ -6874,10 +7280,11 @@ style_tree:
     cmp byte [r12 + S_DISPLAY], D_NONE
     je .out                     ; invisibile: i figli non servono
 .kids:
+    mov r13, rbx
     mov rbx, [rbx + N_FIRST]
 .l:
     test rbx, rbx
-    jz .out
+    jz .pe
     cmp dword [rbx + N_TYPE], NT_ELEMENT
     jne .n
     mov rdi, rbx
@@ -6886,7 +7293,169 @@ style_tree:
 .n:
     mov rbx, [rbx + N_NEXT]
     jmp .l
+.pe:                            ; dopo i figli: :first-child e simili non devono vedere i nodi aggiunti
+    test r14d, 1
+    jz .pe2
+    mov rdi, r13
+    mov esi, 1
+    mov rdx, r12
+    call style_pe
+.pe2:
+    test r14d, 2
+    jz .out
+    mov rdi, r13
+    mov esi, 2
+    mov rdx, r12
+    call style_pe
 .out:
+    pop r14
+    pop r13
     pop r12
     pop rbx
+    ret
+
+; style_pe: rdi = elemento, esi = 1 ::before / 2 ::after, rdx = suo stile. Se le regole danno content, un
+; nodo temporaneo (arena di lavoro) entra come primo o ultimo figlio; pe_remove lo toglie a fine impaginazione
+style_pe:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    mov r12d, esi
+    mov r13, rdx
+    cmp dword [rbx + N_TAG], T_IMG      ; immagini, campi, a capo: niente pseudo-elementi
+    je .out
+    cmp dword [rbx + N_TAG], T_INPUT
+    je .out
+    cmp dword [rbx + N_TAG], T_TEXTAREA
+    je .out
+    cmp dword [rbx + N_TAG], T_SELECT
+    je .out
+    cmp dword [rbx + N_TAG], T_BR
+    je .out
+    cmp dword [rbx + N_TAG], T_SVG
+    je .out
+    mov [sn_pe], r12d
+    mov [pe_el], rbx
+    mov dword [pe_has], 0
+    mov dword [pe_len], 0
+    mov edi, S_SIZEOF
+    call salloc
+    mov [css_into], rax
+    push qword [css_dbg_on]
+    mov qword [css_dbg_on], 0
+    mov rdi, rbx
+    mov rsi, r13
+    call style_node
+    pop qword [css_dbg_on]
+    mov qword [css_into], 0
+    mov dword [sn_pe], 0
+    mov r14, rax
+    cmp dword [pe_has], 0
+    je .out
+    cmp byte [r14 + S_DISPLAY], D_NONE
+    je .out
+    test dword [r14 + S_FLAGS], SF_VHIDDEN | SF_OPAC0
+    jnz .out
+    cmp byte [r14 + S_DISPLAY], D_TABLE ; clearfix: un blocco
+    jne .nt
+    test dword [r14 + S_FLAGS], SF_FLEX
+    jnz .nt
+    mov byte [r14 + S_DISPLAY], D_BLOCK
+.nt:
+    mov eax, [r14 + S_WIDTH]            ; triangoli fatti coi bordi: non si sanno disegnare
+    or eax, [r14 + S_HEIGHT]
+    jnz .ntr
+    cmp dword [r14 + S_BW], 0
+    jg .out
+.ntr:
+    mov edi, N_SIZEOF
+    call salloc
+    mov r15, rax
+    mov dword [r15 + N_TYPE], NT_ELEMENT
+    mov dword [r15 + N_NFLAGS], NF_PSEUDO
+    lea rax, [k_pebefore]
+    mov [r15 + N_TEXT], rax
+    mov qword [r15 + N_TLEN], 6
+    mov [r15 + N_PARENT], rbx
+    mov rax, [rbx + N_SCOPE]
+    mov [r15 + N_SCOPE], rax
+    mov [r15 + N_STYLE], r14
+    mov [r14 + S_NODE], r15
+    cmp dword [pe_len], 0
+    je .link
+    mov edi, N_SIZEOF
+    call salloc
+    mov dword [rax + N_TYPE], NT_TEXT
+    mov dword [rax + N_NFLAGS], NF_PSEUDO
+    mov [rax + N_PARENT], r15
+    mov rcx, [pe_text]
+    mov [rax + N_TEXT], rcx
+    mov ecx, [pe_len]
+    mov [rax + N_TLEN], rcx
+    mov [r15 + N_FIRST], rax
+    mov [r15 + N_LAST], rax
+.link:
+    mov rax, [pe_list]
+    mov [r15 + N_HANDLERS], rax
+    mov [pe_list], r15
+    cmp r12d, 2
+    je .last
+    mov rax, [rbx + N_FIRST]
+    mov [r15 + N_NEXT], rax
+    mov [rbx + N_FIRST], r15
+    test rax, rax
+    jz .f1
+    mov [rax + N_PREV], r15
+    jmp .out
+.f1:
+    mov [rbx + N_LAST], r15
+    jmp .out
+.last:
+    mov rax, [rbx + N_LAST]
+    mov [r15 + N_PREV], rax
+    mov [rbx + N_LAST], r15
+    test rax, rax
+    jz .l1
+    mov [rax + N_NEXT], r15
+    jmp .out
+.l1:
+    mov [rbx + N_FIRST], r15
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; pe_remove: toglie dall'albero i nodi di style_pe, in ordine inverso
+pe_remove:
+    mov rdi, [pe_list]
+.l:
+    test rdi, rdi
+    jz .d
+    mov rax, [rdi + N_PREV]
+    mov rcx, [rdi + N_NEXT]
+    mov rdx, [rdi + N_PARENT]
+    test rax, rax
+    jz .p
+    mov [rax + N_NEXT], rcx
+    jmp .n
+.p:
+    mov [rdx + N_FIRST], rcx
+.n:
+    test rcx, rcx
+    jz .q
+    mov [rcx + N_PREV], rax
+    jmp .m
+.q:
+    mov [rdx + N_LAST], rax
+.m:
+    mov rdi, [rdi + N_HANDLERS]
+    jmp .l
+.d:
+    mov qword [pe_list], 0
     ret
