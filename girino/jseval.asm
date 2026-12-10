@@ -1006,10 +1006,34 @@ get_var:                        ; rdi = ambiente, rsi = nome -> rax
     test rax, rax
     jz .undef
     mov rax, [rax + 8]
-    ret
+    jmp glob_acc
 .undef:
     mov rdi, rsi
     jmp throw_ref
+
+; glob_acc: rax = valore di una proprieta' di window -> se e' un accessore (scrollY), quello che rende il getter
+glob_acc:
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .r
+    mov rcx, PTR_MASK
+    and rcx, rax
+    cmp dword [rcx + O_CLASS], C_ACCESSOR
+    jne .r
+    mov rdi, [rcx + O_X]
+    mov rax, V_UNDEF
+    cmp rdi, rax
+    je .r
+    mov rsi, OBJ_TAG
+    or rsi, [global_obj]
+    sub rsp, 8
+    mov rdx, rsp
+    xor ecx, ecx
+    call call_function
+    add rsp, 8
+.r:
+    ret
 
 ; get_var_soft: come get_var ma ritorna 0 invece di lanciare (per typeof)
 get_var_soft:                   ; -> rax = valore, edx = 1 se esiste
@@ -1028,6 +1052,7 @@ get_var_soft:                   ; -> rax = valore, edx = 1 se esiste
     test rax, rax
     jz .r
     mov rax, [rax + 8]
+    call glob_acc
     mov edx, 1
 .r:
     ret
@@ -1058,6 +1083,29 @@ set_var:                        ; rdi = ambiente, rsi = nome, rdx = valore
     lea rdi, [m_const]
     jmp throw_type
 .global:
+    push rsi
+    push rdx
+    mov rdi, [global_obj]
+    call obj_find
+    pop rdx
+    pop rsi
+    test rax, rax
+    jz .gput
+    mov rax, [rax + 8]
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .gput
+    mov rcx, PTR_MASK
+    and rcx, rax
+    cmp dword [rcx + O_CLASS], C_ACCESSOR
+    jne .gput
+    mov rdi, OBJ_TAG            ; window.x con un setter
+    or rdi, [global_obj]
+    call set_member
+    pop rbx
+    ret
+.gput:
     mov rdi, [global_obj]
     call obj_put
     pop rbx

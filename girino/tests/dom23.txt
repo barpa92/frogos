@@ -1,0 +1,13 @@
+dom: true true true
+dom: SyntaxError
+dom: ro a:100
+dom: io a:true:1.00:0 n:false:0.00:0 z:false:0.00:2100 f:true:1.00:10 true
+dom: margine true
+dom: fuori a sinistra -30 -30 nascosto 0
+dom: subito 1600 -1600 10
+dom: scroll 1600 1600 1600 true
+dom: io a:false:0.00:-1600 z:true:0.50:500 true
+dom: scroll 1620 1620 1620 true
+dom: scroll 0 0 0 true
+dom: ro a:60
+dom: io a:true:1.00:0 z:false:0.00:2060 true

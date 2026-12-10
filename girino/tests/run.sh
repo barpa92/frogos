@@ -6,8 +6,8 @@ for f in girino/tests/t*.js; do
   case $f in *t9.js) continue;; esac          # t9 usa i timer: prova con --run
   if "$G" --js "$f" > $T/g.out 2>&1 && TZ=UTC $NODE "$f" > $T/n.out 2>&1 && cmp -s $T/g.out $T/n.out; then echo "ok   $f"; else echo "DIFF $f"; bad=1; fi
 done
-for f in girino/tests/dom*.html; do           # DOM: righe "dom:" contro il risultato atteso
-  if GIRINO_FONT=girino/tests/font.bin timeout 30 "$G" --run "$PWD/$f" 800 2>&1 | grep '^dom:' | cmp -s - "${f%.html}.txt"; then echo "ok   $f"; else echo "DIFF $f"; bad=1; fi
+for f in girino/tests/dom*.html; do           # DOM: righe "dom:" contro il risultato atteso (<!-- ms=N -->: durata)
+  if GIRINO_FONT=girino/tests/font.bin timeout 30 "$G" --run "$PWD/$f" 800 $(sed -n 's/.*<!-- ms=\([0-9]*\) -->.*/\1/p' "$f") 2>&1 | grep '^dom:' | cmp -s - "${f%.html}.txt"; then echo "ok   $f"; else echo "DIFF $f"; bad=1; fi
 done
 for f in girino/tests/media*.html; do         # CSS: colore e testo di ogni riga contro il risultato atteso
   if GIRINO_FONT=girino/tests/font.bin timeout 30 "$G" --run "$f" 800 2>&1 | sed -n 's/^TESTO [0-9]* [0-9]* [0-9]* [0-9]* \(#[0-9a-f]*\) [0-9]* /\1 /p' | cmp -s - "${f%.html}.txt"; then echo "ok   $f"; else echo "DIFF $f"; bad=1; fi

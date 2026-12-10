@@ -1408,6 +1408,21 @@ view_h:                         ; -> eax altezza della pagina visibile (unita' d
 .r:
     ret
 
+; scroll_js: lo script ha cambiato [scroll]
+global scroll, scroll_js
+scroll_js:
+    cmp dword [win_h], 0        ; --run: niente finestra, si limita alla pagina
+    je .r
+    call clamp_scroll
+    mov byte [dirty], 1
+    ret
+.r:
+    cmp dword [scroll], 0
+    jge .r2
+    mov dword [scroll], 0
+.r2:
+    ret
+
 clamp_scroll:
     call view_h
     mov ecx, [page_h]
@@ -1997,6 +2012,8 @@ redraw:
 relayout:
     cmp qword [root], 0
     je .ret
+    call view_h                 ; la finestra puo' essere cambiata: vh, media query, innerHeight
+    mov [media_h], eax
     call zoom_lw
     mov [view_w], eax
     mov rdi, [root]

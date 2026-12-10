@@ -316,3 +316,9 @@ console.log('nt err', new NE('x') instanceof NE, NA.name, (function nome() {}).n
   console.log("errori derivati", String(e), e + "", Error.prototype.toString.call({ name: "A", message: "b" }), String(new D("", undefined)), String(new D("x", "")), g.length, (function (a, b) {}).length);
   try { Error.prototype.toString.call(1); } catch (x) { console.log(x instanceof TypeError); }
 })();
+// accessori dell'oggetto globale letti e scritti senza "window."
+(function () {
+  var v = 5;
+  Object.defineProperty(globalThis, "accGlob", { configurable: true, get: function () { return v + (this === globalThis ? 1 : 100); }, set: function (x) { v = x * 2; } });
+  var a = accGlob; accGlob = 10; console.log("accessore globale", a, accGlob, typeof accGlob, globalThis.accGlob);
+})();

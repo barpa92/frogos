@@ -210,11 +210,17 @@ __EP.insertAdjacentHTML = function (pos, html) {
     else p.insertBefore(k, ref);
   }
 };
-__EP.getBoundingClientRect = function () {
-  var x = this.offsetLeft || 0, y = this.offsetTop || 0, w = this.offsetWidth || 0, h = this.offsetHeight || 0;   // 0 prima dell'impaginazione
-  return { x: x, y: y, left: x, top: y, width: w, height: h, right: x + w, bottom: y + h };
+function __mkRect(x, y, w, h) { return { x: x, y: y, left: x, top: y, width: w, height: h, right: x + w, bottom: y + h }; }
+__EP.getBoundingClientRect = function () { var r = __rect(this); return r ? __mkRect(r[0], r[1], r[2], r[3]) : __mkRect(0, 0, 0, 0); };
+__EP.scrollIntoView = function (o) {
+  var r = __rect(this), n;
+  if (!r) return;
+  for (n = this.parentNode; n && n.nodeType === 1 && n !== document.body && n !== document.documentElement; n = n.parentNode || n.__host)
+    if (+__cstyle(n).split(',')[14]) return;         // dentro un riquadro che scorre da se': la pagina sta ferma
+  o = o === false ? 'end' : o && typeof o === 'object' && o.block || 'start';
+  if (o === 'nearest' && r[1] >= 0 && r[1] + r[3] <= __vw(1)) return;
+  scrollTo(0, __vw(0) + r[1] - (o === 'center' ? (__vw(1) - r[3]) / 2 : o === 'end' ? __vw(1) - r[3] : 0));
 };
-__EP.scrollIntoView = function () {};
 __EP.getAttributeNames = function () { var a = this.__attrs(), r = [], i; for (i = 0; i < a.length; i += 2) r.push(a[i]); return r; };
 
 // ---- serializzazione --------------------------------------------------------------------------------
@@ -414,6 +420,7 @@ __EP.addEventListener = function (t, f, o) {
   if (f == null) return;
   t = String(t);
   var m = this.__ev || (this.__ev = {}), c = o === true || !!(o && typeof o === 'object' && o.capture), l, i, w;
+  if (t === 'scroll' || t === 'resize') __viewWatch();
   if (c) { __capT[t] = 1; t = '\x01' + t; }
   l = m[t] || (m[t] = []);
   for (i = 0; i < l.length; i++) if (l[i] === f || l[i].__orig === f) return;    // lo stesso ascoltatore una volta sola
@@ -475,6 +482,7 @@ function __fireLoad() {
   b = document.body;
   if (b) { a = b.getAttribute('onload'); if (a !== null && window.onload === undefined) window.onload = __mkfn(a); }
   __callHandlers(window, ev);
+  if (window.onscroll || window.onresize || document.onscroll) __viewWatch();
 }
 
 // ---- finestra e dintorni -------------------------------------------------------------------------------------
@@ -540,8 +548,15 @@ function getComputedStyle(el) {
   if (!o.flexDirection) o.flexDirection = f & 256 ? (f & 1024 ? 'column-reverse' : 'column') : (f & 1024 ? 'row-reverse' : 'row');
   return o;
 }
-function scrollTo() {}
-function scroll() {}
+function scrollTo(x, y) {
+  if (x && typeof x === 'object') y = x.top;
+  if (y === undefined || (y = +y) !== y) return;
+  __scrollSet(Math.max(0, Math.min(y, 0x7fffffff))); __viewWatch();
+}
+function scroll(x, y) { scrollTo(x, y); }
+function scrollBy(x, y) { if (x && typeof x === 'object') y = x.top; scrollTo(0, __vw(0) + (+y || 0)); }
+['scrollY', 'pageYOffset'].forEach(function (k) { Object.defineProperty(window, k, { configurable: true, enumerable: true, get: function () { return __vw(0); } }); });
+window.scrollX = 0; window.pageXOffset = 0;
 function open() { return null; }
 function close() {}
 function focus() {}
@@ -1299,27 +1314,79 @@ var HTMLVideoElement = Node, HTMLAudioElement = Node, HTMLMediaElement = Node, H
     HTMLUListElement = Node, HTMLLIElement = Node, HTMLTableElement = Node, Document = Node, HTMLDocument = Node,
     CharacterData = Node, Comment = Node, ShadowRoot = Node;
 // ---- osservatori ----
-// IntersectionObserver: ogni elemento osservato si considera visibile (cosi' il contenuto "pigro" compare)
+// Scorrimento, misure e osservatori si guardano ogni 50 ms, e solo se l'impaginazione o lo scorrimento sono
+// cambiati (__vw): un giro per tutti, non uno per ogni modifica del DOM. Parte al primo osservatore o ascoltatore
+var __vwOn = false, __vwS = 0, __vwG = -1, __vwNew = false, __ios = [], __ros = [];
+function __viewWatch() { if (!__vwOn) { __vwOn = true; __natST(__viewTick, 0); } }
+function __viewTick() {
+  var s = __vw(0), g = __vw(4), w = __vw(2), h = __vw(1), i, l;
+  __natST(__viewTick, 50);
+  if (w !== innerWidth || h !== innerHeight) {
+    innerWidth = w; innerHeight = h;
+    __dispatch(window, new Event('resize'));
+  }
+  if (s !== __vwS) { __vwS = s; __dispatch(document, new Event('scroll', { bubbles: true })); }
+  else if (g === __vwG && !__vwNew) return;
+  __vwG = g; __vwNew = false;
+  l = __ros.slice(); for (i = 0; i < l.length; i++) l[i].__check();
+  l = __ios.slice(); for (i = 0; i < l.length; i++) l[i].__check();
+}
+function __obsCall(o, q) { try { o.__cb.call(o, q, o); } catch (e) { __reportErr(e); } }
+function __obsOff(list, o) { var k = list.indexOf(o); if (k >= 0) list.splice(k, 1); }
+function IntersectionObserverEntry(o) { for (var k in o) this[k] = o[k]; }
+['time', 'target', 'rootBounds', 'boundingClientRect', 'intersectionRect', 'isIntersecting', 'intersectionRatio'].forEach(function (k) { IntersectionObserverEntry.prototype[k] = undefined; });
 function IntersectionObserver(cb, o) {
   if (!(this instanceof IntersectionObserver)) throw new TypeError("Failed to construct 'IntersectionObserver': Please use the 'new' operator");
-  this.__cb = cb; this.__t = []; this.root = o && o.root || null; this.rootMargin = o && o.rootMargin || '0px';
-  this.thresholds = o && o.threshold !== undefined ? [].concat(o.threshold) : [0];
+  if (typeof cb !== 'function') throw new TypeError("Failed to construct 'IntersectionObserver': parameter 1 is not of type 'Function'.");
+  var t = o && o.threshold !== undefined ? [].concat(o.threshold) : [0], m = String(o && o.rootMargin || '0px').trim().split(/\s+/), i;
+  if (!t.length) t = [0];
+  for (i = 0; i < t.length; i++) { t[i] = +t[i]; if (!(t[i] >= 0 && t[i] <= 1)) throw new RangeError("Failed to construct 'IntersectionObserver': Threshold values must be numbers between 0 and 1"); }
+  for (i = 0; i < m.length; i++) if (!/^[+-]?(\d+\.?\d*|\.\d+)(px|%)$/.test(m[i]) && !/^[+-]?0+$/.test(m[i])) throw new DOMException("Failed to construct 'IntersectionObserver': rootMargin must be specified in pixels or percent.", 'SyntaxError');
+  if (m.length < 2) m[1] = m[0];
+  if (m.length < 3) m[2] = m[0];
+  if (m.length < 4) m[3] = m[1];
+  this.__cb = cb; this.__t = []; this.__q = []; this.__m = m;
+  this.root = o && o.root || null; this.rootMargin = m.join(' ');
+  this.thresholds = t.sort(function (a, b) { return a - b; });
 }
 IntersectionObserver.prototype.observe = function (el) {
-  var self = this;
-  if (this.__t.indexOf(el) >= 0) return;
-  this.__t.push(el);
-  __natST(function () {
-    if (self.__t.indexOf(el) < 0) return;
-    var r = el.getBoundingClientRect();
-    self.__cb([{ target: el, isIntersecting: true, intersectionRatio: 1, boundingClientRect: r, intersectionRect: r,
-                 rootBounds: { x: 0, y: 0, top: 0, left: 0, width: innerWidth, height: innerHeight, right: innerWidth, bottom: innerHeight },
-                 time: performance.now() }], self);
-  }, 0);
+  var i;
+  if (!el || el.nodeType !== 1) throw new TypeError("Failed to execute 'observe' on 'IntersectionObserver': parameter 1 is not of type 'Element'.");
+  for (i = 0; i < this.__t.length; i++) if (this.__t[i].el === el) return;
+  this.__t.push({ el: el, k: -1 });             // k: indice della soglia dell'ultima notifica (-1: mai)
+  if (__ios.indexOf(this) < 0) __ios.push(this);
+  __vwNew = true; __viewWatch();
 };
-IntersectionObserver.prototype.unobserve = function (el) { var k = this.__t.indexOf(el); if (k >= 0) this.__t.splice(k, 1); };
-IntersectionObserver.prototype.disconnect = function () { this.__t = []; };
-IntersectionObserver.prototype.takeRecords = function () { return []; };
+IntersectionObserver.prototype.unobserve = function (el) {
+  this.__t = this.__t.filter(function (t) { return t.el !== el; });
+  if (!this.__t.length) __obsOff(__ios, this);
+};
+IntersectionObserver.prototype.disconnect = function () { this.__t = []; __obsOff(__ios, this); };
+IntersectionObserver.prototype.takeRecords = function () { var q = this.__q; this.__q = []; return q; };
+IntersectionObserver.prototype.__check = function () {
+  var b, m = this.__m, i, j, t, r, x0, y0, x1, y1, w, h, on, q, k, l = this.__t, th = this.thresholds, L, T, R, B;
+  if (this.root && this.root.nodeType === 1) b = __rect(this.root); else b = [0, 0, innerWidth, innerHeight];
+  if (b) {
+    w = function (v, d) { return v.charAt(v.length - 1) === '%' ? parseFloat(v) * d / 100 : parseFloat(v); };
+    T = b[1] - w(m[0], b[3]); R = b[0] + b[2] + w(m[1], b[2]); B = b[1] + b[3] + w(m[2], b[3]); L = b[0] - w(m[3], b[2]);
+  }
+  for (i = 0; i < l.length; i++) {
+    t = l[i]; r = b ? __rect(t.el) : null; on = false; q = 0;
+    if (r) {
+      x0 = Math.max(L, r[0]); y0 = Math.max(T, r[1]); x1 = Math.min(R, r[0] + r[2]); y1 = Math.min(B, r[1] + r[3]);
+      on = x1 >= x0 && y1 >= y0;
+      if (on) q = r[2] * r[3] ? (x1 - x0) * (y1 - y0) / (r[2] * r[3]) : 1;
+    }
+    k = 0;
+    if (on) { for (j = 0; j < th.length && th[j] <= q; j++); k = j; }
+    if (k === t.k) continue;
+    this.__q.push(new IntersectionObserverEntry({ time: performance.now(), target: t.el, isIntersecting: k > 0, intersectionRatio: q,
+      rootBounds: b ? __mkRect(L, T, R - L, B - T) : null, boundingClientRect: r ? __mkRect(r[0], r[1], r[2], r[3]) : __mkRect(0, 0, 0, 0),
+      intersectionRect: on ? __mkRect(x0, y0, x1 - x0, y1 - y0) : __mkRect(0, 0, 0, 0) }));
+    t.k = k;
+  }
+  if (this.__q.length) __obsCall(this, this.takeRecords());
+};
 // MutationObserver: Girino non registra le mutazioni; si osserva senza notifiche
 function MutationObserver(cb) {
   if (!(this instanceof MutationObserver)) throw new TypeError("Failed to construct 'MutationObserver': Please use the 'new' operator");
@@ -1329,22 +1396,36 @@ MutationObserver.prototype.observe = function () {};
 MutationObserver.prototype.disconnect = function () {};
 MutationObserver.prototype.takeRecords = function () { return []; };
 var WebKitMutationObserver = MutationObserver;
-// ResizeObserver: una notifica con le dimensioni dell'impaginazione
+// ResizeObserver: una notifica all'inizio e a ogni cambio di dimensioni
 function ResizeObserver(cb) {
   if (!(this instanceof ResizeObserver)) throw new TypeError("Failed to construct 'ResizeObserver': Please use the 'new' operator");
   this.__cb = cb; this.__t = [];
 }
+function ResizeObserverEntry(t, r) {
+  var s = [{ inlineSize: r[2], blockSize: r[3] }];
+  this.target = t; this.contentRect = __mkRect(0, 0, r[2], r[3]); this.borderBoxSize = s; this.contentBoxSize = s; this.devicePixelContentBoxSize = s;
+}
 ResizeObserver.prototype.observe = function (el) {
-  var self = this;
-  this.__t.push(el);
-  __natST(function () {
-    if (self.__t.indexOf(el) < 0) return;
-    var r = el.getBoundingClientRect(), s = [{ inlineSize: r.width, blockSize: r.height }];
-    self.__cb([{ target: el, contentRect: r, borderBoxSize: s, contentBoxSize: s }], self);
-  }, 0);
+  var i;
+  for (i = 0; i < this.__t.length; i++) if (this.__t[i].el === el) return;
+  this.__t.push({ el: el, w: -1, h: -1 });
+  if (__ros.indexOf(this) < 0) __ros.push(this);
+  __vwNew = true; __viewWatch();
 };
-ResizeObserver.prototype.unobserve = function (el) { var k = this.__t.indexOf(el); if (k >= 0) this.__t.splice(k, 1); };
-ResizeObserver.prototype.disconnect = function () { this.__t = []; };
+ResizeObserver.prototype.unobserve = function (el) {
+  this.__t = this.__t.filter(function (t) { return t.el !== el; });
+  if (!this.__t.length) __obsOff(__ros, this);
+};
+ResizeObserver.prototype.disconnect = function () { this.__t = []; __obsOff(__ros, this); };
+ResizeObserver.prototype.__check = function () {
+  var q = [], l = this.__t, i, t, r;
+  for (i = 0; i < l.length; i++) {
+    t = l[i]; r = __rect(t.el) || [0, 0, 0, 0];
+    if (r[2] === t.w && r[3] === t.h) continue;
+    t.w = r[2]; t.h = r[3]; q.push(new ResizeObserverEntry(t.el, r));
+  }
+  if (q.length) __obsCall(this, q);
+};
 // ---- AbortController / AbortSignal (usati con fetch e con gli ascoltatori) ----
 function AbortSignal() { this.aborted = false; this.reason = undefined; this.onabort = null; this.__l = []; }
 AbortSignal.prototype.addEventListener = function (t, f) { if (t === 'abort' && this.__l.indexOf(f) < 0) this.__l.push(f); };
@@ -2279,7 +2360,16 @@ if (__traceOn()) window.addEventListener('load', function () {
     return el;
   };
   if (!EP.insertAdjacentText) EP.insertAdjacentText = function (w, t) { this.insertAdjacentElement(w, document.createTextNode(t)); };
-  if (!EP.scrollTo) EP.scrollTo = EP.scrollBy = function () {};
+  // scorrimento di un elemento: quello della pagina per <html> (e <body>), altrove si ricorda il valore
+  function pageEl(e) { return e === document.documentElement || (e === document.body && !document.documentElement); }
+  DP(EP, 'scrollTop', { configurable: true, enumerable: true, get: function () { return pageEl(this) ? __vw(0) : this.__sTop || 0; },
+    set: function (v) { v = +v || 0; if (pageEl(this)) scrollTo(0, v); else this.__sTop = Math.max(0, v); } });
+  DP(EP, 'scrollLeft', { configurable: true, enumerable: true, get: function () { return this.__sLeft || 0; }, set: function (v) { if (!pageEl(this)) this.__sLeft = +v || 0; } });
+  DP(EP, 'scrollHeight', { configurable: true, enumerable: true, get: function () { return pageEl(this) ? Math.max(__vw(3), __vw(1)) : this.offsetHeight || 0; } });
+  DP(EP, 'scrollWidth', { configurable: true, enumerable: true, get: function () { return this.clientWidth || 0; } });
+  if (!document.scrollingElement) DP(document, 'scrollingElement', { configurable: true, get: function () { return document.documentElement; } });
+  if (!EP.scrollTo) EP.scrollTo = function (x, y) { if (x && typeof x === 'object') y = x.top; if (y !== undefined) this.scrollTop = y; };
+  if (!EP.scrollBy) EP.scrollBy = function (x, y) { if (x && typeof x === 'object') y = x.top; this.scrollTop += +y || 0; };
   G.__domProtos = [Element.prototype, HTMLElement.prototype, Document.prototype];
   var copies = [];
   function own(P, names) { names.forEach(function (n) { if (typeof EP[n] === 'function') { P[n] = EP[n]; copies.push([P, n]); } }); }

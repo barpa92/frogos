@@ -426,6 +426,10 @@ _start:
     mov rdi, rbx
     call dom_run_scripts
     call dom_fire_load
+    mov byte [dom_dirty], 0     ; come la finestra: la pagina si impagina prima dei timer
+    mov rdi, [dom_root]
+    mov esi, r15d
+    call page_layout_sh
     mov ecx, 50                 ; qualche giro di timer, per vedere cosa fanno
     cmp r12, 5                  ; --run URL LARGHEZZA MS: per MS millisecondi
     jb .tm

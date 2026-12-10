@@ -1,0 +1,21 @@
+<!-- ms=800 --><html><body style="margin:0"><div id=a style="height:100px;background:#eee">a</div><div id=n style="display:none">n</div>
+<div id=sp style="height:2000px">sp</div><div id=z style="height:200px">z</div><div id=f style="position:fixed;top:10px;left:5px;width:50px;height:20px">f</div>
+<div id=neg style="position:absolute;left:-30px;top:0;width:10px;height:10px">g</div><div style="height:3000px">coda</div>
+<script>
+// IntersectionObserver e ResizeObserver veri, scorrimento da script
+function $(x) { return document.getElementById(x); }
+function p() { console.log('dom: ' + Array.prototype.join.call(arguments, ' ')); }
+p('intersectionRatio' in IntersectionObserverEntry.prototype, innerWidth > 0, innerHeight > 0);
+var io = new IntersectionObserver(function (l, o) { p('io', l.map(function (e) { return e.target.id + ':' + e.isIntersecting + ':' + e.intersectionRatio.toFixed(2) + ':' + e.boundingClientRect.top; }).join(' '), o === io); }, { threshold: [0, 0.5] });
+['a', 'n', 'z', 'f'].forEach(function (k) { io.observe($(k)); }); io.observe($('a'));
+var i2 = new IntersectionObserver(function (l) { p('margine', l[0].isIntersecting); i2.disconnect(); }, { rootMargin: '0px 0px 400%' }); i2.observe($('z'));
+var ro = new ResizeObserver(function (l) { p('ro', l.map(function (e) { return e.target.id + ':' + e.contentRect.height; }).join(' ')); }); ro.observe($('a'));
+addEventListener('scroll', function (e) { p('scroll', scrollY, pageYOffset, document.documentElement.scrollTop, e.target === document); });
+try { new IntersectionObserver(function () {}, { rootMargin: '1em' }); } catch (e) { p(e.name); }
+setTimeout(function () {
+  p('fuori a sinistra', $('neg').offsetLeft, $('neg').getBoundingClientRect().left, 'nascosto', $('n').getBoundingClientRect().width);
+  scrollTo(0, 1600 ); p('subito', scrollY, $('a').getBoundingClientRect().top, $('f').getBoundingClientRect().top);
+}, 150);
+setTimeout(function () { scrollTo({ top: 2100 - innerHeight / 1 + 120 }); }, 300);
+setTimeout(function () { $('a').style.height = '60px'; document.documentElement.scrollTop = 0; }, 450);
+</script></body></html>

@@ -24,7 +24,11 @@ R_SCOPE     equ 48              ; shadow root del foglio (0 = documento)
 R_LAST      equ 56              ; inizio dell'ultimo pezzo del selettore (quello dell'elemento)
 R_KTYPE     equ 64              ; dword: chiave dell'ultimo pezzo: 0 nessuna, 1 #id, 2 .classe, 3 tag
 R_KHASH     equ 68              ; dword: hash della chiave (FNV-1a; il tag in minuscolo)
-R_SIZEOF    equ 72
+R_INEXT     equ 72              ; prossima regola dello stesso posto dell'indice (css_ix_build)
+R_SEQ       equ 80              ; dword: posizione nella cascata
+R_SIZEOF    equ 88
+IX_N        equ 8192            ; posti dell'indice delle regole; il posto IX_N e' per quelle senza chiave
+SPEC_N      equ 1024            ; specificita' con l'ultima regola nota (spec_tail)
 
 CV_SLOTS    equ 4096            ; variabili CSS (--nome: valore): hash aperto
 CV_SIZE     equ 32              ; hash (dword), lunghezza nome (dword), nome, valore, lunghezza valore
@@ -37,6 +41,12 @@ sn_idh:     resd 1              ; sn_keys: hash dell'id, del tag e delle classi 
 sn_hasid:   resd 1
 sn_tagh:    resd 1
 sn_ncls:    resd 1
+sn_ncur:    resd 1              ; liste di candidate aperte (-1: si scorrono tutte le regole)
+sn_cur:     resq SN_MAXC + 4    ; testa di ciascuna
+ix_head:    resq IX_N + 1
+ix_tail:    resq IX_N + 1
+spec_tail:  resq SPEC_N         ; ultima regola di ogni specificita': l'inserimento non scorre la lista
+ix_ok:      resb 8              ; 1 = l'indice corrisponde alle regole
 sn_cls:     resd SN_MAXC
 css_cs_buf: resb S_SIZEOF       ; css_computed: lo stile calcolato al volo
 css_cs_txt: resb 512            ; css_cs_text: i suoi numeri
@@ -408,6 +418,11 @@ global css_reset, css_add_sheet, style_tree, style_node, apply_decls, css_color
 
 css_reset:
     mov qword [rules], 0
+    mov byte [ix_ok], 0
+    lea rdi, [spec_tail]
+    mov ecx, SPEC_N
+    xor eax, eax
+    rep stosq
     lea rdi, [cv_tab]           ; via le variabili CSS della pagina di prima
     mov ecx, CV_SLOTS * CV_SIZE / 8
     xor eax, eax
@@ -2327,7 +2342,24 @@ add_rules:
     call rule_key
     pop r8
     pop rax
+    mov byte [ix_ok], 0
     mov rdx, rules              ; dopo tutte quelle non piu' importanti (R_NEXT = 0)
+    cmp r8d, SPEC_N
+    jae .pos
+    mov ecx, r8d
+.tl:                            ; si parte dall'ultima con la stessa specificita', o la prima sotto
+    mov rsi, [spec_tail + rcx * 8]
+    test rsi, rsi
+    jnz .tf
+    dec ecx
+    jns .tl
+    jmp .ts
+.tf:
+    mov rdx, rsi
+.ts:
+    mov [spec_tail + r8 * 8], rax
+    mov rcx, [rdx]
+    jmp .put
 .pos:
     mov rcx, [rdx]
     test rcx, rcx
@@ -2602,6 +2634,136 @@ rule_key:
     pop r13
     pop r12
     pop rbx
+    ret
+
+; ix_slot: eax = hash della chiave, edx = tipo -> eax = posto dell'indice
+ix_slot:
+    mov ecx, eax
+    shr ecx, 15
+    xor eax, ecx
+    imul edx, edx, 0x9E5
+    add eax, edx
+    and eax, IX_N - 1
+    ret
+
+; css_ix_build: divide le regole per chiave; ogni lista resta nell'ordine della cascata (R_SEQ crescente)
+css_ix_build:
+    lea rdi, [ix_head]
+    mov ecx, (IX_N + 1) * 2     ; ix_head e ix_tail, vicini
+    xor eax, eax
+    rep stosq
+    mov rsi, [rules]
+    xor r8d, r8d
+.l:
+    test rsi, rsi
+    jz .d
+    inc r8d
+    mov [rsi + R_SEQ], r8d
+    mov qword [rsi + R_INEXT], 0
+    mov edx, [rsi + R_KTYPE]
+    mov eax, IX_N
+    test edx, edx
+    jz .s
+    mov eax, [rsi + R_KHASH]
+    call ix_slot
+.s:
+    mov rcx, [ix_tail + rax * 8]
+    test rcx, rcx
+    jz .first
+    mov [rcx + R_INEXT], rsi
+    jmp .t
+.first:
+    mov [ix_head + rax * 8], rsi
+.t:
+    mov [ix_tail + rax * 8], rsi
+    mov rsi, [rsi + R_NEXT]
+    jmp .l
+.d:
+    mov byte [ix_ok], 1
+    ret
+
+; ix_open: dopo sn_keys, apre le liste che possono riguardare l'elemento
+ix_open:
+    cmp byte [ix_ok], 0
+    jne .ok
+    call css_ix_build
+.ok:
+    cmp dword [sn_ncls], 0
+    jl .all
+    mov dword [sn_ncur], 0
+    mov eax, IX_N
+    call .add
+    mov eax, [sn_tagh]
+    mov edx, 3
+    call ix_slot
+    call .add
+    cmp dword [sn_hasid], 0
+    je .cls
+    mov eax, [sn_idh]
+    mov edx, 1
+    call ix_slot
+    call .add
+.cls:
+    xor r8d, r8d
+.c:
+    cmp r8d, [sn_ncls]
+    jae .ret
+    mov eax, [sn_cls + r8 * 4]
+    mov edx, 2
+    call ix_slot
+    call .add
+    inc r8d
+    jmp .c
+.all:
+    mov dword [sn_ncur], -1
+.ret:
+    ret
+.add:                           ; una lista una volta sola (classi ripetute, posti in comune)
+    mov rax, [ix_head + rax * 8]
+    test rax, rax
+    jz .ret
+    mov ecx, [sn_ncur]
+    mov edx, ecx
+.a:
+    dec edx
+    js .new
+    cmp [sn_cur + rdx * 8], rax
+    jne .a
+    ret
+.new:
+    mov [sn_cur + rcx * 8], rax
+    inc dword [sn_ncur]
+    ret
+
+; ix_next: -> r12 = prossima regola candidata nell'ordine della cascata (0 = finite)
+ix_next:
+    mov ecx, [sn_ncur]
+    test ecx, ecx
+    js .all
+    xor r12d, r12d
+    mov eax, -1
+    dec ecx
+    js .ret
+.l:
+    mov rdx, [sn_cur + rcx * 8]
+    test rdx, rdx
+    jz .n
+    cmp [rdx + R_SEQ], eax
+    jae .n
+    mov eax, [rdx + R_SEQ]
+    mov r12, rdx
+    mov r8d, ecx
+.n:
+    dec ecx
+    jns .l
+    test r12, r12
+    jz .ret
+    mov rax, [r12 + R_INEXT]
+    mov [sn_cur + r8 * 8], rax
+.ret:
+    ret
+.all:
+    mov r12, [r12 + R_NEXT]
     ret
 
 ; sn_keys: rdi = elemento -> sn_idh, sn_tagh, sn_cls/sn_ncls: gli hash con cui style_node scarta le regole
@@ -6089,7 +6251,10 @@ style_node:
 .rules:
     mov rdi, rbx
     call sn_keys
-    mov r12, [rules]            ; le regole dei fogli di stile, dalla meno importante
+    call ix_open                ; le regole dei fogli di stile, dalla meno importante
+    cmp dword [sn_ncur], 0
+    jge .rn
+    mov r12, [rules]
 .r:
     test r12, r12
     jz .attrs
@@ -6163,7 +6328,7 @@ style_node:
     mov rdx, [r12 + R_DLEN]
     call apply_decls
 .rn:
-    mov r12, [r12 + R_NEXT]
+    call ix_next
     jmp .r
 .attrs:                         ; attributi di una volta: bgcolor, align, width, color, border
     mov qword [sh_cur], 0

@@ -16,4 +16,4 @@ dom: currentScript cs number
 dom: abort on abort true AbortError x false
 dom: textContent  1 nuovo  S
 dom: dopo null
-dom: osservatori io true true number
+dom: osservatori number io true true

@@ -31,7 +31,7 @@ extern nat_media_open, nat_media_info, nat_media_play, nat_media_stop, nat_media
 extern req_method, req_headers, req_body, req_blen, resp_status, resp_hdr, resp_hlen, final_url
 extern doc_ref, report_prefixed, trace_calls, css_collect, css_scope
 extern data_decode, intern_bytes
-extern url_same_doc
+extern url_same_doc, scroll, scroll_js, view_w, media_h, css_gen
 extern fetch, url_resolve, copy_cstr, cur_url, win_w, win_h, page_h, num_to_str, js_typeof
 
 %macro DEFN 3
@@ -1387,10 +1387,25 @@ g_offh:
     mov eax, [rdi + N_H]
     jmp v_num_u
 g_offx:
-    mov eax, [rdi + N_X]
-    jmp v_num_u
+    movsxd rax, dword [rdi + N_X]   ; con segno: caroselli e voci spinte fuori a sinistra
+    jmp v_num_s
 g_offy:
-    mov eax, [rdi + N_Y]
+    movsxd rax, dword [rdi + N_Y]
+v_num_s:
+    cvtsi2sd xmm0, rax
+    movq rax, xmm0
+    mov edx, 1
+    ret
+; clientWidth/Height: per <html> la finestra, non la pagina
+g_cliw:
+    cmp dword [rdi + N_TAG], T_HTML
+    jne g_offw
+    mov eax, [view_w]
+    jmp v_num_u
+g_clih:
+    cmp dword [rdi + N_TAG], T_HTML
+    jne g_offh
+    mov eax, [media_h]
     jmp v_num_u
 
 %macro DOCONLY 2                ; etichetta, tag (T_*) 0 = radice
@@ -2748,6 +2763,90 @@ nat_cstyle:
     mov rax, V_NULL
     ret
 
+; __rect(el) -> [x, y, larghezza, altezza] rispetto alla finestra, null se l'elemento non ha un riquadro
+; nell'ultima impaginazione (display:none, staccato, appena inserito)
+nat_rect:
+    mov rdi, [rsi]
+    call unwrap
+    test rax, rax
+    jz .no
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    jne .no
+    mov rcx, [rax + N_STYLE]
+    test rcx, rcx
+    jz .no
+    cmp [rcx + S_NODE], rax
+    jne .no
+    mov edx, [css_gen]
+    cmp [rcx + S_GEN], edx
+    jne .no
+    cmp byte [rcx + S_DISPLAY], D_NONE
+    je .no
+    push rbx
+    push r12
+    push r13
+    mov rbx, rax
+    xor r13d, r13d
+    cmp dword [rcx + S_LFIX], 0     ; dentro un fixed: fermo nella finestra
+    jne .fx
+    mov r13d, [scroll]
+.fx:
+    mov edi, 4
+    call arr_new
+    mov r12, rax
+    mov eax, [rbx + N_X]
+    call .put
+    mov eax, [rbx + N_Y]
+    sub eax, r13d
+    call .put
+    mov eax, [rbx + N_W]
+    call .put
+    mov eax, [rbx + N_H]
+    call .put
+    mov rax, OBJ_TAG
+    or rax, r12
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.put:
+    cvtsi2sd xmm0, eax
+    movq rsi, xmm0
+    mov rdi, r12
+    jmp arr_push
+.no:
+    mov rax, V_NULL
+    ret
+
+; __vw(i): 0 scorrimento, 1 altezza della finestra, 2 larghezza, 3 altezza della pagina, 4 numero dell'impaginazione
+nat_vw:
+    movq xmm0, [rsi]
+    cvttsd2si ecx, xmm0
+    mov eax, [scroll]
+    cmp ecx, 1
+    jb .r
+    mov eax, [media_h]
+    je .r
+    mov eax, [view_w]
+    cmp ecx, 3
+    jb .r
+    mov eax, [page_h]
+    je .r
+    mov eax, [css_gen]
+.r:
+    cvtsi2sd xmm0, eax
+    movq rax, xmm0
+    ret
+
+; __scrollSet(y): scorre la pagina (window.scrollTo, scrollTop)
+nat_scrollset:
+    movq xmm0, [rsi]
+    cvttsd2si eax, xmm0
+    mov [scroll], eax
+    call scroll_js
+    mov rax, V_UNDEF
+    ret
+
 nat_traceon:
     mov rax, V_FALSE
     cmp byte [js_trace], 0
@@ -3713,6 +3812,9 @@ js_dom_init:
     DEFN [global_obj], "__utf8dec", nat_utf8dec
     DEFN [global_obj], "__traceOn", nat_traceon
     DEFN [global_obj], "__cstyle", nat_cstyle
+    DEFN [global_obj], "__rect", nat_rect
+    DEFN [global_obj], "__vw", nat_vw
+    DEFN [global_obj], "__scrollSet", nat_scrollset
     DEFN [global_obj], "__traceHere", nat_tracehere
     DEFN [global_obj], "__env", nat_env
     DEFN [global_obj], "__referrer", nat_referrer
@@ -3745,12 +3847,12 @@ js_dom_init:
     or rsi, rax
     call global_def
     lea rdi, [c_innerWidth]
-    mov eax, [win_w]
+    mov eax, [view_w]
     cvtsi2sd xmm0, rax
     movq rsi, xmm0
     call global_def
     lea rdi, [c_innerHeight]
-    mov eax, [win_h]
+    mov eax, [media_h]
     cvtsi2sd xmm0, rax
     movq rsi, xmm0
     call global_def
@@ -3857,8 +3959,8 @@ getter_tab:
     G "offsetHeight", g_offh
     G "offsetLeft", g_offx
     G "offsetTop", g_offy
-    G "clientWidth", g_offw
-    G "clientHeight", g_offh
+    G "clientWidth", g_cliw
+    G "clientHeight", g_clih
     G "body", g_body
     G "head", g_head
     G "documentElement", g_docel
