@@ -27,6 +27,7 @@ s_fontenv:  db "GIRINO_FONT="
 s_traceenv: db "GIRINO_TRACE="
 s_colenv:   db "GIRINO_COL="
 s_styleenv: db "GIRINO_STYLE="
+s_kmenv:    db "GIRINO_KEYMAP="
 s_dbgbig:   db "riquadro grande:", 0
 s_caenv:    db "GIRINO_CA="
 s_insenv:   db "GIRINO_INSECURE=1", 0
@@ -50,6 +51,7 @@ section .text
 extern media_pcm
 extern shot_fd
 extern vp8_ivf, vp8_webm, opus_webm, img_decode, ui_shot, font_load, x509_set_ca, tls_insecure
+extern keymap_path
 extern js_trace, env_ptr, css_dbg_sel, css_dbg_len, css_dbg_on, dbg_node
 extern net_msg, fetch, cur_url, copy_cstr, has_scheme, final_url, page_referrer
 global _start
@@ -105,6 +107,13 @@ _start:
     call cstr_len
     mov [css_dbg_len], rax
 .tnext3:
+    mov rdi, [rbx]                  ; GIRINO_KEYMAP=file: tabelle della tastiera fuori da FrogOS (prove)
+    lea rsi, [s_kmenv]
+    mov ecx, 14
+    repe cmpsb
+    jne .tnext4
+    mov [keymap_path], rdi
+.tnext4:
     add rbx, 8
     jmp .tenv
 .tdone:

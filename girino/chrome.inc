@@ -226,11 +226,25 @@ go_back:
     lea rsi, [hist_n]
     lea rdx, [tmp_url]
     call hpop
+    mov edi, -1
+    jmp go_hist
+.r:
+    ret
+
+; go_hist: edi = -1 indietro / 1 avanti verso tmp_url (pile gia' aggiornate): se la voce l'ha creata
+; pushState nello stesso documento, lo script riceve popstate e non si ricarica nulla
+go_hist:
+    lea rsi, [tmp_url]
+    call dom_hist_go
+    test eax, eax
+    jz .nav
+    lea rdi, [tmp_url]
+    mov esi, 4
+    jmp url_same_doc
+.nav:
     lea rdi, [tmp_url]
     xor esi, esi
     jmp navigate
-.r:
-    ret
 
 go_forward:
     cmp dword [fwd_n], 0
@@ -243,9 +257,8 @@ go_forward:
     lea rsi, [fwd_n]
     lea rdx, [tmp_url]
     call hpop
-    lea rdi, [tmp_url]
-    xor esi, esi
-    jmp navigate
+    mov edi, 1
+    jmp go_hist
 .r:
     ret
 

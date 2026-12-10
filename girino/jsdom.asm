@@ -31,6 +31,7 @@ extern nat_media_open, nat_media_info, nat_media_play, nat_media_stop, nat_media
 extern req_method, req_headers, req_body, req_blen, resp_status, resp_hdr, resp_hlen, final_url
 extern doc_ref, report_prefixed, trace_calls, css_collect, css_scope
 extern data_decode, intern_bytes
+extern url_same_doc
 extern fetch, url_resolve, copy_cstr, cur_url, win_w, win_h, page_h, num_to_str, js_typeof
 
 %macro DEFN 3
@@ -58,6 +59,7 @@ c_classList_fn: db "__classList", 0
 c_innerWidth: db "innerWidth", 0
 c_innerHeight: db "innerHeight", 0
 c_location: db "location", 0
+c_histgo:   db "__histGo", 0
 c_click: db "click", 0
 c_src: db "src", 0
 c_modsrc: db "__modsrc", 0
@@ -93,6 +95,7 @@ k_href:         resq 1
 k_csstext:      resq 1
 doc_wrapper:    resq 1
 loc_obj:        resq 1
+hist_url:       resb 2048
 getter_keys:    resq 80
 setter_keys:    resq 40
 style_obj_cache: resq 1
@@ -109,7 +112,7 @@ np_cap:         resq 1
 np_hdr:         resb 1024       ; "Content-Type: ...\r\n"
 
 section .text
-global dom_key, focus_node, focus_col, focus_line, js_dom_init, dom_run_scripts, dom_click, timers_run, timers_delay, nav_pending, nav_is_back, nav_post_arm
+global dom_hist_go, dom_key, focus_node, focus_col, focus_line, js_dom_init, dom_run_scripts, dom_click, timers_run, timers_delay, nav_pending, nav_is_back, nav_post_arm
 
 ; find_global: rdi = nome (C) -> rax = valore, edx = 1 se esiste (ambiente globale, poi window)
 find_global:
@@ -3211,6 +3214,84 @@ dom_click:
     pop rbx
     ret
 
+; dom_hist_go: edi = -1 indietro / 1 avanti, rsi = indirizzo (stringa C) -> eax = 1 se la voce e' dello
+; stesso documento (pushState): __histGo la applica e manda popstate
+dom_hist_go:
+    push rbx
+    push r12
+    mov ebx, edi
+    mov r12, rsi
+    lea rdi, [c_histgo]
+    call find_global
+    test edx, edx
+    jz .no
+    push rax
+    mov rdi, r12
+    call str_from_c
+    mov rcx, STR_TAG
+    or rax, rcx
+    sub rsp, 32
+    mov [rsp + 8], rax
+    cvtsi2sd xmm0, ebx
+    movq [rsp], xmm0
+    mov rdi, [rsp + 32]
+    mov rsi, V_UNDEF
+    mov rdx, rsp
+    mov ecx, 2
+    call js_call_safe
+    add rsp, 40
+    mov rcx, V_TRUE
+    xor edx, edx
+    cmp rax, rcx
+    sete dl
+    mov eax, edx
+    jmp .out
+.no:
+    xor eax, eax
+.out:
+    pop r12
+    pop rbx
+    ret
+
+; __urlSet(indirizzo, modo): pushState (1), replaceState (0), indietro (2) / avanti (3) nello stesso documento
+nat_urlset:
+    push rbx
+    push r12
+    mov rbx, rsi
+    xor r12d, r12d
+    cmp rdx, 2
+    jb .m
+    movq xmm0, [rbx + 8]
+    cvttsd2si r12d, xmm0
+.m:
+    mov rdi, [rbx]
+    call cs_of
+    mov rcx, rdx
+    mov rdx, rax
+    lea rdi, [hist_url]
+    lea rsi, [cur_url]
+    call url_resolve
+    lea rdi, [hist_url]
+    mov esi, r12d
+    call url_same_doc
+    mov rax, V_UNDEF
+    pop r12
+    pop rbx
+    ret
+
+; __dda(oggetto): lo rende come document.all (typeof "undefined", falso, == null)
+nat_dda:
+    mov rax, [rsi]
+    mov rcx, rax
+    shr rcx, 48
+    cmp ecx, 0xFFFB
+    jne .r
+    mov rcx, PTR_MASK
+    and rcx, rax
+    or dword [rcx + O_FLAGS], OF_DDA
+.r:
+    ret
+
 ; dom_key: edi = codice, esi = carattere (0 se nessuno), edx = modificatori, ecx = 0 pressione / 1 rilascio
 ; -> eax = 1 se la pagina ha gestito il tasto (campo di testo, preventDefault)
 dom_key:
@@ -3611,6 +3692,8 @@ js_dom_init:
     DEFN [global_obj], "__fetch", nat_fetchtext
     DEFN [global_obj], "__reload", nat_reload
     DEFN [global_obj], "__back", nat_back
+    DEFN [global_obj], "__urlSet", nat_urlset
+    DEFN [global_obj], "__dda", nat_dda
     DEFN [global_obj], "__media", nat_media
     DEFN [global_obj], "__mediaOpen", nat_media_open
     DEFN [global_obj], "__mediaInfo", nat_media_info

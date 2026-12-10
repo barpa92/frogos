@@ -914,9 +914,7 @@ get_member:
     pop rsi
     pop rdi
     test rax, rax
-    jz .flen
-    mov rax, [rax + 8]
-    ret
+    jnz .plain2                 ; ridefinita: anche con un getter
 .flen:
     mov rcx, [rdi + O_X]
     mov rcx, [rcx + JN_A]
@@ -1928,9 +1926,11 @@ to_bool:                        ; rdi = valore -> eax
     sete al
     movzx eax, al
     ret
-.o:                             ; oggetti: veri, tranne il BigInt 0
+.o:                             ; oggetti: veri, tranne il BigInt 0 e document.all
     mov rax, 0x0000FFFFFFFFFFFF
     and rax, rdi
+    test dword [rax + O_FLAGS], OF_DDA
+    jnz .f
     cmp dword [rax + O_CLASS], C_BIGINT
     jne .t
     mov rcx, [rax + O_X]
@@ -1951,6 +1951,8 @@ js_typeof:                      ; rdi = valore -> rax = stringa
     je .str
     mov rcx, PTR_MASK
     and rdi, rcx
+    test dword [rdi + O_FLAGS], OF_DDA
+    jnz .dda
     mov eax, [rdi + O_CLASS]
     cmp eax, C_PROXY            ; Proxy: "function" se il bersaglio si puo' chiamare
     jne .npx
@@ -1984,6 +1986,9 @@ js_typeof:                      ; rdi = valore -> rax = stringa
     jne .sr
     mov rax, [str_symbol]
 .sr:
+    ret
+.dda:
+    mov rax, [str_undefined]
     ret
 .special:
     cmp edi, 1
@@ -2072,8 +2077,17 @@ loose_eq:                       ; == : rdi, rsi -> eax
     mov rdi, r12
     call cls
     mov r9d, eax
-    ; null e undefined: uguali tra loro e a nient'altro
+    ; null e undefined: uguali tra loro e a nient'altro (e a document.all)
     xor ecx, ecx
+    cmp r8d, 3
+    jne .n0
+    mov rax, PTR_MASK
+    and rax, rbx
+    test dword [rax + O_FLAGS], OF_DDA
+    jz .n1
+    mov ecx, 1
+    jmp .n1
+.n0:
     cmp r8d, 1
     jne .n1
     cmp ebx, 1
@@ -2081,6 +2095,15 @@ loose_eq:                       ; == : rdi, rsi -> eax
     mov ecx, 1
 .n1:
     xor edx, edx
+    cmp r9d, 3
+    jne .n1b
+    mov rax, PTR_MASK
+    and rax, r12
+    test dword [rax + O_FLAGS], OF_DDA
+    jz .n2
+    mov edx, 1
+    jmp .n2
+.n1b:
     cmp r9d, 1
     jne .n2
     cmp r12d, 1

@@ -307,3 +307,12 @@ console.log('nt err', new NE('x') instanceof NE, NA.name, (function nome() {}).n
   for (var gi = 0; gi < 400000; gi++) { junk.push({ a: gi, b: 'x' + gi }); if (junk.length > 50000) junk = []; }
   console.log("albero e GC", tplf(1), tplf('z'), typeof 9n, 0x1fn + 1n);
 })();
+// Error.prototype.toString su oggetti che ereditano da Error; length di una funzione ridefinita con un getter
+(function () {
+  function D(m, n) { this.message = m; this.name = n; }
+  D.prototype = Object.create(Error.prototype); D.prototype.constructor = D;
+  var e = new D("ciao", "Sec"), g = function (a, b) {};
+  Object.defineProperty(g, "length", { get: function () { return 7; } });
+  console.log("errori derivati", String(e), e + "", Error.prototype.toString.call({ name: "A", message: "b" }), String(new D("", undefined)), String(new D("x", "")), g.length, (function (a, b) {}).length);
+  try { Error.prototype.toString.call(1); } catch (x) { console.log(x instanceof TypeError); }
+})();

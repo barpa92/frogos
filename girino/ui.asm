@@ -12,6 +12,7 @@ extern set_referrer, page_referrer, dump_items, out_flush
 extern rt_init, palloc, page_reset, cstr_len, str_eq_c, utf8_next, memcpy_
 extern html_parse, get_attr, css_reset, css_collect, page_layout_sh, page_layout, page_h, page_bg, items_head
 extern js_page_init, js_lib_init, js_dom_init, dom_run_scripts, dom_fire_load, dom_click, dom_key, focus_node, focus_col, focus_line
+extern dom_hist_go
 extern timers_run, timers_delay, nav_pending, pending_nav, dom_root, dom_dirty, nav_post_arm
 extern req_method, req_headers, req_body, req_blen
 extern img_reset, view_w, media_h, pf_page, media_reset, media_redraw
@@ -676,7 +677,7 @@ now_ms:                         ; -> rax millisecondi
     ret
 
 load_keymap:
-    mov edi, s_keymap
+    mov rdi, [keymap_path]
     xor esi, esi
     SYS 2
     test eax, eax
@@ -1429,6 +1430,8 @@ clamp_scroll:
 ; ui_shot: rdi = lista di disegno, esi = larghezza, edx = altezza della pagina -> scrive su stdout larghezza, altezza (dword) e i pixel
 global ui_shot, shot_fd
 section .data
+global keymap_path
+keymap_path: dq s_keymap      ; /proc/keymap o $GIRINO_KEYMAP
 shot_fd:    dd 1                ; dove scrive --shot (--runshot: la copia di stdout)
 section .text
 ui_shot:
@@ -2303,6 +2306,75 @@ show_doc:
     call tab_loading
     call star_check
     call tab_publish
+    pop rbx
+    ret
+
+; url_same_doc: rdi = indirizzo assoluto (stringa C), esi = modo: 1 pushState (la pagina attuale va nella
+; cronologia), 0 replaceState, 2 indietro e 3 avanti dentro lo stesso documento (history.back() dello script).
+; Cambia cur_url senza ricaricare e aggiorna la barra.
+global url_same_doc
+url_same_doc:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12d, esi
+    cmp r12d, 2
+    je .back
+    cmp r12d, 3
+    je .fwd
+    cmp r12d, 4                 ; 4: pile gia' sistemate (indietro/avanti della barra)
+    je .cp
+    test r12d, r12d
+    jz .cp
+    cmp byte [cur_url], 0
+    je .cp
+    lea rdi, [cur_url]
+    mov rsi, rbx
+    call fr_streq
+    test eax, eax
+    jnz .cp
+    mov rdi, [hist_p]
+    lea rsi, [hist_n]
+    lea rdx, [cur_url]
+    call hpush
+    mov dword [fwd_n], 0
+    jmp .cp
+.back:
+    cmp dword [hist_n], 0
+    je .cp
+    mov rdi, [fwd_p]
+    lea rsi, [fwd_n]
+    lea rdx, [cur_url]
+    call hpush
+    mov eax, [hist_n]
+    dec eax
+    mov [hist_n], eax
+    jmp .cp
+.fwd:
+    cmp dword [fwd_n], 0
+    je .cp
+    mov rdi, [hist_p]
+    lea rsi, [hist_n]
+    lea rdx, [cur_url]
+    call hpush
+    mov eax, [fwd_n]
+    dec eax
+    mov [fwd_n], eax
+.cp:
+    lea rdi, [cur_url]
+    cmp rdi, rbx
+    je .pub
+    mov rsi, rbx
+    call copy_cstr
+.pub:
+    cmp byte [focus_addr], 0    ; chi sta scrivendo nella barra non perde il testo
+    jne .nf
+    call addr_from_cur
+.nf:
+    call star_check
+    call tab_publish
+    mov byte [dirty], 1
+    pop r12
     pop rbx
     ret
 

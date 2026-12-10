@@ -458,6 +458,16 @@ document.createDocumentFragment = function () { return document.createElement('d
 document.createElementNS = function (ns, t) { return document.createElement(t); };
 document.write = function (s) { var b = document.body; if (b) b.insertAdjacentHTML('beforeend', s); };
 document.hasFocus = function () { return true; };
+// document.all: oggetto "falso" come nei browser (typeof undefined, == null), con item/namedItem e length;
+// i sanificatori (polymer_resin di YouTube) distinguono `x === document.all` da undefined
+(function () {
+  var all = function (k) { return all.namedItem(k); };
+  all.item = function (i) { return typeof i === 'number' ? document.querySelectorAll('*')[i] || null : all.namedItem(i); };
+  all.namedItem = function (k) { return document.getElementById(String(k)) || document.querySelector('[name="' + String(k).replace(/["\\]/g, '') + '"]'); };
+  Object.defineProperty(all, 'length', { get: function () { return document.querySelectorAll('*').length; } });
+  __dda(all);
+  Object.defineProperty(document, 'all', { configurable: true, enumerable: true, get: function () { return all; } });
+})();
 document.activeElement = null;
 document.defaultView = window;
 function alert(m) { console.log('[alert] ' + m); }
@@ -540,7 +550,67 @@ var performance = {
 };
 var navigator = { userAgent: 'Girino/0.2 (FrogOS; x86_64)', language: 'it-IT', languages: ['it-IT', 'it', 'en-US', 'en'], platform: 'Frog', onLine: true, cookieEnabled: true };
 var screen = { width: innerWidth, height: innerHeight, availWidth: innerWidth, availHeight: innerHeight, colorDepth: 24 };
-var history = { length: 1, back: function () { __back(); }, forward: function () {}, go: function () {}, pushState: function () {}, replaceState: function () {} };
+// cronologia: pushState/replaceState cambiano l'indirizzo (e la barra) senza ricaricare; indietro/avanti tra
+// voci dello stesso documento mandano popstate (anche dai pulsanti della barra, tramite __histGo)
+var __hs = [{ url: location.href, state: null }], __hi = 0;
+function __histUrl(u) {
+  var a = u === undefined || u === null ? location.href : __absUrl(u), o = location.origin, h = location.href, c;
+  if (location.protocol === 'file:') {          // file aperto per percorso: si cambiano solo ? e #
+    c = a.charAt(0); h = h.split('#')[0]; if (c !== '#') h = h.split('?')[0];
+    if (c === '#' || c === '?') return h + a;
+    if (a.split(/[?#]/)[0] === h) return a;
+    o = h;
+  }
+  if (a.slice(0, o.length) !== o || (a.length > o.length && '/?#'.indexOf(a.charAt(o.length)) < 0)) {
+    var e = new DOMException("Failed to execute 'pushState' on 'History': A history state object with URL '" + a + "' cannot be created in a document with origin '" + o + "'", 'SecurityError');
+    throw e;
+  }
+  return a;
+}
+function __histTo(i) {
+  var old = location.href, nu, ev;
+  __hi = i; nu = __hs[i].url; __locSync();
+  __natST(function () {
+    ev = new Event('popstate'); ev.state = __hs[__hi] ? __hs[__hi].state : null;
+    if (typeof PopStateEvent === 'function') try { var p = new PopStateEvent('popstate', { state: ev.state }); ev = p; } catch (x) {}
+    window.dispatchEvent(ev);
+    if (old.split('#')[0] === nu.split('#')[0] && old !== nu) {
+      var hc = new Event('hashchange'); hc.oldURL = old; hc.newURL = nu; window.dispatchEvent(hc);
+    }
+  }, 0);
+}
+function __histGo(d, u) {
+  var j = __hi + d;
+  if (j < 0 || j >= __hs.length || __hs[j].url !== u) return false;
+  __histTo(j);
+  return true;
+}
+var history = {
+  get length() { return __hs.length; },
+  get state() { return __hs[__hi].state; },
+  scrollRestoration: 'auto',
+  pushState: function (st, t, u) {
+    var a = __histUrl(u);
+    __hs.length = __hi + 1; __hs.push({ url: a, state: st === undefined ? null : st }); __hi++;
+    __urlSet(a, 1); __locSync();
+  },
+  replaceState: function (st, t, u) {
+    var a = __histUrl(u);
+    __hs[__hi] = { url: a, state: st === undefined ? null : st };
+    __urlSet(a, 0); __locSync();
+  },
+  go: function (n) {
+    n = n | 0;
+    if (!n) { __reload(); return; }
+    var j = __hi + n, k;
+    if (j < 0 || j >= __hs.length) { if (n < 0) __back(); return; }
+    for (k = __hi - 1; k >= j; k--) __urlSet(__hs[k].url, 2);
+    for (k = __hi + 1; k <= j; k++) __urlSet(__hs[k].url, 3);
+    __histTo(j);
+  },
+  back: function () { this.go(-1); },
+  forward: function () { this.go(1); }
+};
 function __makeStorage() {
   var d = {}, s = {};
   s.getItem = function (k) { return __hasOwn(d, k) ? d[k] : null; };
@@ -553,7 +623,7 @@ function __makeStorage() {
 }
 var localStorage = __makeStorage();
 var sessionStorage = __makeStorage();
-(function () {
+function __locSync() {
   var h = location.href, i = h.indexOf('://'), rest, j, hp;
   location.protocol = i >= 0 ? h.slice(0, i + 1) : 'file:';
   rest = i >= 0 ? h.slice(i + 3) : h;
@@ -570,6 +640,9 @@ var sessionStorage = __makeStorage();
   location.search = i >= 0 ? rest.slice(i) : '';
   location.pathname = i >= 0 ? rest.slice(0, i) : rest;
   location.origin = location.protocol + '//' + hp;
+}
+(function () {
+  __locSync();
   location.assign = function (u) { __navigate(u); };
   location.replace = function (u) { __navigate(u); };
   location.reload = function () { __reload(); };

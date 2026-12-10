@@ -1797,6 +1797,13 @@ RegExp.prototype.exec = function (str) {
   return a;
 };
 RegExp.prototype.test = function (str) { return this.exec(str) !== null; };
+// anche per gli oggetti che ereditano da Error senza esserlo (DOMException, errori di Closure)
+Object.defineProperty(Error.prototype, "toString", { configurable: true, writable: true, enumerable: false, value: function () {
+  if (this === null || this === undefined || (typeof this !== "object" && typeof this !== "function")) throw new TypeError("Error.prototype.toString requires that 'this' be a JSReceiver");
+  var n = this.name, m = this.message;
+  n = n === undefined ? "Error" : String(n); m = m === undefined ? "" : String(m);
+  return n === "" ? m : m === "" ? n : n + ": " + m;
+} });
 RegExp.prototype.toString = function () { return "/" + this.source + "/" + this.flags; };
 function __regex(lit) { var i = lit.lastIndexOf("/"); return new RegExp(lit.slice(1, i), lit.slice(i + 1)); }
 

@@ -1,0 +1,23 @@
+<html><body><div id=a>x</div><input name=q>
+<script>
+// document.all "falso" e cronologia nello stesso documento
+function p() { console.log('dom: ' + Array.prototype.join.call(arguments, ' ')); }
+p(typeof document.all, !!document.all, document.all == null, undefined == document.all, document.all === undefined, document.all === document.all, document.all ? 'si' : 'no');
+p(document.all('a').id, document.all.namedItem('q').tagName, document.all.length > 3, document.all == document.all, document.all == 0, document.all == '');
+var f = function (v) { return v || v === document.all ? 'S' : 'P'; };
+p(f(undefined), f(null), f(0), f('x'), f(document.all), (document.all ?? 1) === document.all);
+var base = location.href, n = history.length;
+history.replaceState({ a: 1 }, '', '#uno');
+p(location.hash, JSON.stringify(history.state), history.length - n);
+history.pushState({ b: 2 }, '', '?x=1#due');
+p(location.search, location.hash, JSON.stringify(history.state), history.length - n);
+history.pushState(undefined, '');
+p(location.hash, history.state, history.length - n);
+addEventListener('popstate', function (e) { p('popstate', JSON.stringify(e.state), location.search + location.hash, history.state === e.state); });
+history.go(-2);
+p('dopo go', location.hash);
+setTimeout(function () {
+  history.forward();
+  setTimeout(function () { history.pushState({ c: 3 }, '', '#tre'); p('taglio', history.length - n, location.search + location.hash); }, 50);
+}, 50);
+</script></body></html>

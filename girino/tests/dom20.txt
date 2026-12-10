@@ -1,0 +1,10 @@
+dom: undefined false true true false true no
+dom: a INPUT true true false false
+dom: P P P S S true
+dom: #uno {"a":1} 0
+dom: ?x=1 #due {"b":2} 1
+dom: #due  2
+dom: dopo go #uno
+dom: popstate {"a":1} #uno true
+dom: popstate {"b":2} ?x=1#due true
+dom: taglio 2 ?x=1#tre
