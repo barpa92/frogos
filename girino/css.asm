@@ -3022,15 +3022,29 @@ match_compound:
     jmp .rest
 .id:
     call ident_end
-    mov rax, rcx
-    sub rax, r12
-    cmp rax, [rbx + N_IDLEN]
-    jne .no
-    mov rsi, r12
+    mov rsi, r12                ; confronto con \x = x
     mov rdi, [rbx + N_ID]
+    mov r9, [rbx + N_IDLEN]
+    add r9, rdi
     mov r12, rcx
-    mov rcx, rax
-    repe cmpsb
+.idc:
+    cmp rsi, rcx
+    jae .ide
+    mov al, [rsi]
+    cmp al, 0x5C
+    jne .idc1
+    inc rsi
+    mov al, [rsi]
+.idc1:
+    cmp rdi, r9
+    jae .no
+    cmp al, [rdi]
+    jne .no
+    inc rsi
+    inc rdi
+    jmp .idc
+.ide:
+    cmp rdi, r9
     jne .no
     jmp .rest
 .class:
@@ -3237,7 +3251,7 @@ match_compound:
     je .tr5
     mov rdi, rbx
     mov rsi, r8
-    call match_compound
+    call match_sel
 .tr5:
     pop r10
     pop r9

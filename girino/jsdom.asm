@@ -274,6 +274,7 @@ nat_muton:
     ret
 
 %include "shadow.inc"
+%include "domfast.inc"
 
 ; unwrap: rdi = valore -> rax = nodo, 0 se non e' un elemento
 unwrap:
@@ -1524,16 +1525,11 @@ dom_hook_get:
     mov rdi, [rbx + O_X]
     test rdi, rdi
     jz .no
-    xor ecx, ecx
-.s:
-    mov rax, [getter_keys + rcx*8]
-    test rax, rax
-    jz .no
-    cmp rax, r12
-    je .found
-    inc ecx
-    jmp .s
-.found:
+    lea rdi, [kh_get]
+    mov rsi, r12
+    call kh_find
+    test ecx, ecx
+    js .no
     push rcx
     mov rdi, rbx
     mov rsi, r12
@@ -1623,16 +1619,11 @@ dom_hook_set:
     mov rdi, [rbx + O_X]
     test rdi, rdi
     jz .no
-    xor ecx, ecx
-.s:
-    mov rax, [setter_keys + rcx*8]
-    test rax, rax
-    jz .no
-    cmp rax, r12
-    je .found
-    inc ecx
-    jmp .s
-.found:
+    lea rdi, [kh_set]
+    mov rsi, r12
+    call kh_find
+    test ecx, ecx
+    js .no
     push rcx
     mov rdi, rbx
     mov rsi, r12
@@ -2115,6 +2106,7 @@ clone_node:
     mov [r13 + N_MGEN], rax     ; e N_SGEN
     mov [r13 + N_HANDLERS], rax
     mov [r13 + N_SHADOW], rax
+    mov [r13 + N_HOST], rax
     mov [r13 + N_ATTRS], rax
     lea r14, [r13 + N_ATTRS]
     mov rax, [rbx + N_ATTRS]
@@ -3795,6 +3787,9 @@ js_dom_init:
     jmp .gk
 .gdone:
     mov qword [getter_keys + r12*8], 0
+    lea rdi, [kh_get]
+    lea rdx, [getter_keys]
+    call kh_build
     lea rbx, [setter_tab]
     xor r12d, r12d
 .sk:
@@ -3808,6 +3803,9 @@ js_dom_init:
     jmp .sk
 .sdone:
     mov qword [setter_keys + r12*8], 0
+    lea rdi, [kh_set]
+    lea rdx, [setter_keys]
+    call kh_build
     lea rdi, [c_href_s]
     call intern_c
     mov [k_href], rax
@@ -3829,6 +3827,11 @@ js_dom_init:
     DEFN rbx, "removeAttribute", nat_rmattr
     DEFN rbx, "__attrs", nat_attrs
     DEFN rbx, "appendChild", nat_append
+    DEFN rbx, "contains", nat_contains
+    DEFN rbx, "__qs", nat_qs
+    DEFN rbx, "__qsa", nat_qsa
+    DEFN rbx, "__mt", nat_mt
+    DEFN rbx, "__cl", nat_cl
     DEFN rbx, "insertBefore", nat_insertbefore
     DEFN rbx, "removeChild", nat_removechild
     DEFN rbx, "remove", nat_remove
@@ -3879,6 +3882,9 @@ js_dom_init:
     DEFN [global_obj], "__scriptStarted", nat_scriptstarted
     DEFN [global_obj], "__utf8enc", nat_utf8enc
     DEFN [global_obj], "__nodeProtos", nat_nodeprotos
+    DEFN [global_obj], "__inDoc", nat_indoc
+    DEFN [global_obj], "__rootOf", nat_rootof
+    DEFN [global_obj], "__ceList", nat_celist
     DEFN [global_obj], "__setShadow", nat_setshadow
     DEFN [global_obj], "__nodeGet", nat_nodeget
     DEFN [global_obj], "__mutOn", nat_muton
@@ -3978,6 +3984,7 @@ getter_tab:
     G "nodeType", g_nodetype
     G "nodeName", g_nodename
     G "tagName", g_nodename
+    G "localName", g_lname
     G "id", g_id
     G "className", g_class
     G "textContent", g_text

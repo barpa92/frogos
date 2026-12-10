@@ -1,0 +1,12 @@
+dom: i,EM,1a:b i  i,EM
+dom: true true false r  true
+dom: 1a:b EM 4 SECTION
+dom: SECTION,EM,1a:b 1a:b SECTION,i
+dom: true true false false true true false
+dom: i  
+dom: 1 rgb(255, 0, 0) rgb(0, 0, 0) rgb(0, 0, 0) rgb(0, 255, 255)
+dom: +x1 +x2 -x1 -x2 +x1 +x2 -x1 -x2
+dom: 2 rgb(255, 0, 0) rgb(0, 0, 0) rgb(0, 0, 0) rgb(0, 255, 255)
+dom: 3 rgb(0, 0, 0) rgb(0, 255, 0) rgb(0, 0, 255) rgb(0, 0, 0) rgb(0, 255, 255)
+dom: 4 rgb(255, 0, 0) rgb(0, 0, 0) rgb(0, 0, 0) rgb(0, 255, 255)
+dom: 5 rgb(0, 0, 0)

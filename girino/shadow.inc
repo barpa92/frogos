@@ -360,6 +360,7 @@ nat_setshadow:
     call sel_touch
     test rax, rax
     jz .r
+    mov [rax + N_HOST], rbx
     mov byte [sh_on], 1
     mov byte [dom_dirty], 1
 .r:

@@ -29,19 +29,7 @@ function __isNameCh(c) {
   var k = c.charCodeAt(0);
   return (k >= 97 && k <= 122) || (k >= 65 && k <= 90) || (k >= 48 && k <= 57) || k === 45 || k === 95 || k > 127;
 }
-function __descendants(root) {
-  var out = [], n = root.firstChild;
-  while (n) {
-    if (n.nodeType === 1) out.push(n);
-    if (n.firstChild) n = n.firstChild;
-    else {
-      while (n !== root && !n.nextSibling) n = n.parentNode;
-      if (n === root) break;
-      n = n.nextSibling;
-    }
-  }
-  return out;
-}
+function __descendants(root) { return root.__qsa('*'); }
 
 // ---- selettori CSS -----------------------------------------------------------------------------
 function __parseSel(s) {
@@ -153,38 +141,45 @@ function __matchAny(el, alts) {
   for (i = 0; i < alts.length; i++) if (__ms(el, alts[i], alts[i].length - 1)) return true;
   return false;
 }
-__EP.matches = function (s) { return __matchAny(this, __sel(s)); };
+// il motore dei fogli di stile (domfast.inc) per quasi tutti i selettori; le pseudo-classi che guardano lo
+// stato (:checked, :disabled...) e quelle sconosciute restano qui
+var __selN = {}, __selJs = /:(?!not\(|is\(|where\(|has\(|first-child|last-child|only-child|nth-child|nth-of-type|first-of-type|last-of-type|empty|root)/;
+function __nat(s) { var r = __selN[s]; return r === undefined ? (__selN[s] = s.trim() !== '' && s.length < 4000 && !__selJs.test(s)) : r; }
+__EP.matches = function (s) { s = String(s); return __nat(s) ? this.__mt(s) : __matchAny(this, __sel(s)); };
 __EP.closest = function (s) {
+  s = String(s);
+  if (__nat(s)) return this.__cl(s);
   var alts = __sel(s), n = this;
   while (n && n.nodeType === 1) { if (__matchAny(n, alts)) return n; n = n.parentNode; }
   return null;
 };
 __EP.querySelectorAll = function (s) {
+  s = String(s);
+  if (__nat(s)) return this.__qsa(s);
   var alts = __sel(s), all = __descendants(this), r = [], i;
   for (i = 0; i < all.length; i++) if (__matchAny(all[i], alts)) r.push(all[i]);
   return r;
 };
 __EP.querySelector = function (s) {
+  s = String(s);
+  if (__nat(s)) return this.__qs(s);
   var alts = __sel(s), all = __descendants(this), i;
   for (i = 0; i < all.length; i++) if (__matchAny(all[i], alts)) return all[i];
   return null;
 };
-__EP.getElementsByTagName = function (t) {
-  var all = __descendants(this), r = [], i;
-  t = t.toUpperCase();
-  for (i = 0; i < all.length; i++) if (t === '*' || all[i].tagName === t) r.push(all[i]);
-  return r;
-};
+var __escC = {};
+function __selEsc(s) {             // un nome dentro un selettore: \\ davanti ai caratteri speciali
+  var r = __escC[s], i;
+  if (r !== undefined) return r;
+  for (r = '', i = 0; i < s.length; i++) r += (__isNameCh(s[i]) ? '' : '\\') + s[i];
+  return __escC[s] = r;
+}
+__EP.getElementsByTagName = function (t) { t = String(t); return this.__qsa(t === '*' ? t : __selEsc(t)); };
 __EP.getElementsByClassName = function (c) {
-  var all = __descendants(this), r = [], i, w = __words(c), j, ok, have;
-  for (i = 0; i < all.length; i++) {
-    have = __words(all[i].className); ok = w.length > 0;
-    for (j = 0; j < w.length; j++) if (have.indexOf(w[j]) < 0) ok = false;
-    if (ok) r.push(all[i]);
-  }
-  return r;
+  var w = __words(c), s = '', i;
+  for (i = 0; i < w.length; i++) s += '.' + __selEsc(w[i]);
+  return s ? this.__qsa(s) : [];
 };
-__EP.contains = function (o) { while (o) { if (o === this) return true; o = o.parentNode; } return false; };
 __EP.hasChildNodes = function () { return this.firstChild !== null; };
 __EP.hasAttributes = function () { return this.__attrs().length > 0; };
 __EP.replaceChild = function (n, o) { this.insertBefore(n, o); this.removeChild(o); return o; };
@@ -2423,14 +2418,7 @@ if (__traceOn()) window.addEventListener('load', function () {
   });
   // ---- utilita' composte (shadow DOM) ----
   function isSR(n) { return n !== null && typeof n === 'object' && n.__host !== undefined && n.nodeType === 11; }
-  function connected(n) {
-    while (n) {
-      if (n === document) return true;
-      if (n.nodeType === 9) return n === document;
-      n = n.parentNode || (isSR(n) ? n.__host : null);
-    }
-    return false;
-  }
+  function connected(n) { return __inDoc(n); }
   var svgTags = { svg: 1, g: 1, path: 1, circle: 1, rect: 1, line: 1, polyline: 1, polygon: 1, ellipse: 1, use: 1, symbol: 1, defs: 1, text: 1, tspan: 1, stop: 1, lineargradient: 1, radialgradient: 1, clippath: 1, mask: 1, pattern: 1 };
   DP(EP, 'localName', { configurable: true, get: function () { return this.nodeType === 1 ? this.tagName.toLowerCase() : null; } });
   DP(EP, 'namespaceURI', { configurable: true, get: function () {
@@ -2485,7 +2473,7 @@ if (__traceOn()) window.addEventListener('load', function () {
   DP(EP, 'shadowRoot', { configurable: true, get: function () { var s = this.__sr; return s && s.mode === 'open' ? s : null; } });
   DP(ShadowRoot.prototype, 'host', { configurable: true, get: function () { return this.__host; } });
   DP(ShadowRoot.prototype, 'activeElement', { configurable: true, get: function () { return null; } });
-  ShadowRoot.prototype.getElementById = function (id) { return this.querySelector('#' + CSS.escape(id)); };
+  ShadowRoot.prototype.getElementById = function (id) { return this.__qs('#' + __selEsc(String(id))); };
   DP(ShadowRoot.prototype, 'adoptedStyleSheets', { configurable: true,
     get: function () { return this.__ass || (this.__ass = []); },
     set: function (l) { this.__ass = Array.from(l); adopt(this); } });
@@ -2659,26 +2647,17 @@ if (__traceOn()) window.addEventListener('load', function () {
     }
     if (connected(el)) { el.__conn = true; call(el, 'connectedCallback'); }
   }
-  // tutti gli elementi di un albero, shadow root comprese, in ordine
-  function walk(root, f, inclRoot) {
-    if (inclRoot && root.nodeType === 1) f(root);
-    if (root.__sr) walk(root.__sr, f, false);
-    for (var c = root.firstChild; c; c = c.nextSibling) {
-      if (c.nodeType !== 1) continue;
-      f(c);
-      if (c.__sr) walk(c.__sr, f, false);
-      if (c.firstChild) walk(c, f, false);
-    }
-  }
+  // i possibili custom elements di un albero (__ceList: shadow root comprese, in ordine)
+  function each(l, f) { for (var i = 0; i < l.length; i++) f(l[i]); }
   function onConnect(n) {
-    walk(n, function (el) {
+    each(__ceList(n, null, true), function (el) {
       if (!el.__ce) { if (anyDef) upgrade(el); return; }
-      if (el.__ce === 2 && !el.__conn) { el.__conn = true; call(el, 'connectedCallback'); }
+      if (el.__ce === 2 && !el.__conn && __inDoc(el)) { el.__conn = true; call(el, 'connectedCallback'); }
       if (el.__sr && el.__sr.__assPending) { el.__sr.__assPending = false; adopt(el.__sr); }
-    }, true);
+    });
   }
   function onDisconnect(n) {
-    walk(n, function (el) { if (el.__ce === 2 && el.__conn) { el.__conn = false; call(el, 'disconnectedCallback'); } }, true);
+    each(__ceList(n, null, true), function (el) { if (el.__ce === 2 && el.__conn && !__inDoc(el)) { el.__conn = false; call(el, 'disconnectedCallback'); } });
   }
   var customElements = {
     define: function (name, ctor, o) {
@@ -2692,7 +2671,7 @@ if (__traceOn()) window.addEventListener('load', function () {
        'formResetCallback', 'formDisabledCallback'].forEach(function (c) { if (typeof P[c] === 'function') d[c] = P[c]; });
       if (d.attributeChangedCallback) { var oa = ctor.observedAttributes; if (oa) d.observed = Array.from(oa, String); }
       defs[name] = d; byCtor.set(ctor, d); anyDef = true; hooks();
-      walk(document, function (el) { if (!el.__ce && defOf(el) === d) upgrade(el); }, false);
+      each(__ceList(document, name, false), function (el) { if (!el.__ce && defOf(el) === d) upgrade(el); });
       if (pending[name]) { pending[name].res(ctor); delete pending[name]; }
     },
     get: function (n) { var d = defs[n]; return d ? d.ctor : undefined; },
@@ -2704,15 +2683,15 @@ if (__traceOn()) window.addEventListener('load', function () {
       if (!pending[n]) { var r, p = new Promise(function (res) { r = res; }); pending[n] = { p: p, res: r }; }
       return pending[n].p;
     },
-    upgrade: function (root) { if (anyDef) walk(root, upgrade, true); }
+    upgrade: function (root) { if (anyDef) each(__ceList(root, null, true), upgrade); }
   };
   G.__ceAfterClone = function (src, c) {
     if (!anyDef) return;
     for (var r = src; r.parentNode; r = r.parentNode);
-    if (!r.__inert) walk(c, upgrade, true);
+    if (!r.__inert) each(__ceList(c, null, true), upgrade);
   };
   var IN = document.importNode;
-  document.importNode = function (n, deep) { var c = IN.call(this, n, deep); if (anyDef) walk(c, upgrade, true); return c; };
+  document.importNode = function (n, deep) { var c = IN.call(this, n, deep); if (anyDef) each(__ceList(c, null, true), upgrade); return c; };
   function CustomElementRegistry() { illegal(); }
   CustomElementRegistry.prototype = Object.getPrototypeOf(customElements);
   SP(customElements, CustomElementRegistry.prototype = { constructor: CustomElementRegistry });
@@ -2728,7 +2707,7 @@ if (__traceOn()) window.addEventListener('load', function () {
   };
   document.createElementNS = function (ns, t) { var i = t.indexOf(':'); return document.createElement(i >= 0 ? t.slice(i + 1) : t); };
   // ---- MutationObserver ----
-  var observers = [], mq = [], mqT = false;
+  var CO = __EP.contains, observers = [], mq = [], mqT = false;
   function MutationObserver(cb) {
     if (!new.target) throw new TypeError("Failed to construct 'MutationObserver': Please use the 'new' operator");
     if (typeof cb !== 'function') throw new TypeError("Failed to construct 'MutationObserver': parameter 1 is not of type 'Function'.");
@@ -2760,8 +2739,7 @@ if (__traceOn()) window.addEventListener('load', function () {
         if (type === 'childList' && !o.childList || type === 'attributes' && !o.attributes || type === 'characterData' && !o.characterData) continue;
         if (t.n !== target) {
           if (!o.subtree) continue;
-          for (n = target; n && n !== t.n; n = n.parentNode);
-          if (!n) continue;
+          if (!CO.call(t.n, target)) continue;
         }
         if (type === 'attributes' && o.attributeFilter && o.attributeFilter.indexOf(an) < 0) continue;
         rec = { type: type, target: target, addedNodes: extra && extra.added || [], removedNodes: extra && extra.removed || [],
@@ -2791,7 +2769,7 @@ if (__traceOn()) window.addEventListener('load', function () {
     record('childList', parent, { added: nodes, prev: prev, next: next });
     if (parent.__sr) slotChange(parent);
     if (connected(parent)) {
-      var root = parent.getRootNode();
+      var root = __rootOf(parent);
       for (var i = 0; i < nodes.length; i++) {
         if (nodes[i].nodeType !== 1) continue;
         if (isSR(root) && (nodes[i].tagName === 'STYLE' || nodes[i].tagName === 'LINK' || nodes[i].querySelector('style,link'))) __addSheet(nodes[i], root);

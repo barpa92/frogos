@@ -1051,3 +1051,144 @@ sel_check:
     pop rbp
     ret
 %endif
+
+; ---- selettori di JavaScript (querySelector, matches...): domfast.inc ----
+QS_MAX      equ 48                  ; selettori di una lista
+section .bss
+alignb 16
+qs_tab:     resb QS_MAX * R_SIZEOF  ; solo R_SEL, R_SLEN, R_LAST
+qs_n:       resd 2
+
+section .text
+global sel_prep, sel_test
+; sel_prep: rsi..rdx = lista di selettori -> qs_tab; eax = quanti (-1 = troppi)
+sel_prep:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov r12, rsi
+    mov r13, rdx
+    mov dword [qs_n], 0
+    mov qword [sh_cur], 0
+.part:
+    mov rbx, r12                    ; inizio della parte
+    xor ecx, ecx
+.l:
+    cmp r12, r13
+    jae .end
+    movzx eax, byte [r12]
+    cmp al, 0x5C
+    jne .n0
+    add r12, 2
+    jmp .l
+.n0:
+    cmp al, '"'
+    je .q
+    cmp al, "'"
+    je .q
+    cmp al, '('
+    je .o
+    cmp al, '['
+    je .o
+    cmp al, ')'
+    je .c
+    cmp al, ']'
+    je .c
+    cmp al, ','
+    jne .n
+    test ecx, ecx
+    jz .end
+.n:
+    inc r12
+    jmp .l
+.o:
+    inc ecx
+    jmp .n
+.c:
+    dec ecx
+    jmp .n
+.q:
+    inc r12
+    cmp r12, r13
+    jae .end
+    cmp [r12], al
+    jne .q
+    jmp .n
+.end:                               ; rbx..r12 = un selettore
+    cmp r12, r13
+    jbe .e1
+    mov r12, r13
+.e1:
+    mov r14, r12
+.t1:
+    cmp rbx, r14
+    jae .next
+    cmp byte [rbx], ' '
+    ja .t2
+    inc rbx
+    jmp .t1
+.t2:
+    cmp byte [r14 - 1], ' '
+    ja .t3
+    dec r14
+    jmp .t2
+.t3:
+    mov ecx, [qs_n]
+    cmp ecx, QS_MAX
+    jae .many
+    imul ecx, ecx, R_SIZEOF
+    lea rdi, [qs_tab]
+    add rdi, rcx
+    mov [rdi + R_SEL], rbx
+    mov rax, r14
+    sub rax, rbx
+    mov [rdi + R_SLEN], rax
+    mov rsi, rbx
+    mov rdx, r14
+    call sel_last
+    mov [rdi + R_LAST], rax
+    inc dword [qs_n]
+.next:
+    inc r12
+    cmp r12, r13
+    jb .part
+    mov eax, [qs_n]
+    jmp .out
+.many:
+    mov eax, -1
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; sel_test: rdi = elemento -> eax = 1 se uno dei selettori di sel_prep vale
+sel_test:
+    push rbx
+    push r12
+    push r13
+    mov rbx, rdi
+    lea r12, [qs_tab]
+    mov r13d, [qs_n]
+.l:
+    dec r13d
+    js .no
+    mov rdi, rbx
+    mov rsi, [r12 + R_SEL]
+    mov rdx, rsi
+    add rdx, [r12 + R_SLEN]
+    mov rcx, [r12 + R_LAST]
+    call match_sel_at
+    test eax, eax
+    jnz .out
+    add r12, R_SIZEOF
+    jmp .l
+.no:
+    xor eax, eax
+.out:
+    pop r13
+    pop r12
+    pop rbx
+    ret

@@ -34,7 +34,8 @@ NF_PSEUDO   equ 0x40000000      ; N_NFLAGS: nodo di ::before/::after, vive solo 
 N_MLIST     equ 168             ; regole CSS che gli valgono: dword posti, dword quante, puntatori (selfast.inc)
 N_MGEN      equ 176             ; dword: sel_gen di quando e' stata fatta la lista
 N_SGEN      equ 180             ; dword: timbro dell'ultima modifica che puo' cambiare le regole
-N_SIZEOF    equ 184
+N_HOST      equ 184             ; shadow root: il suo host
+N_SIZEOF    equ 192
 
 NT_ELEMENT  equ 1
 NT_TEXT     equ 3

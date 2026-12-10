@@ -1,0 +1,35 @@
+<!-- ms=600 --><style>.a .b.c i { color: #ff0000 } .on + p { color: #00ff00 } .w:has(.k) { color: #0000ff } li:first-child { color: #00ffff }</style>
+<div id="r" class="a"><section class="b c"><i id="i">x</i><em>y</em></section><p id="1a:b" class="p:q">z</p></div>
+<div id="s"></div><p id="t">t</p><div class="w" id="w"><b id="k">k</b></div><ul id="u"><li id="l1">1</li></ul>
+<script>
+// selettori di querySelector nel motore nativo, e regole CSS ricordate che devono cambiare con il DOM
+function L() { console.log('dom: ' + Array.prototype.join.call(arguments, ' ')); }
+function ids(l) { return Array.from(l, function (e) { return e.id || e.tagName; }).join(','); }
+function col(id) { return getComputedStyle(document.getElementById(id)).color; }
+var r = document.getElementById('r'), i = document.getElementById('i');
+L(ids(r.querySelectorAll('i, p , em')), r.querySelector('.b > i').id, r.querySelector('.z'), ids(document.querySelectorAll('#r section.b.c *')));
+L(i.matches('.a i'), i.matches('p, .c > i'), i.matches('#s i'), i.closest('.a').id, i.closest('.zz'), i.closest('i') === i);
+L(ids(document.getElementsByClassName('p:q')), ids(r.getElementsByTagName('EM')), r.getElementsByTagName('*').length, ids(r.getElementsByClassName(' c  b ')));
+L(ids(r.querySelectorAll(':not(.a i)')), ids(r.querySelectorAll('[id^="1"]')), ids(r.querySelectorAll('[class="b c"] , i:first-child')));
+L(r.contains(i), r.contains(r), i.contains(r), r.contains(null), document.contains(i), i.isConnected, document.createElement('b').isConnected);
+L(i.localName, document.localName, i.firstChild.localName);
+L('1', col('i'), col('t'), col('w'), col('l1'));
+setTimeout(function () {                     // dopo la prima impaginazione
+  L('2', col('i'), col('t'), col('w'), col('l1'));
+  r.className = ''; document.getElementById('s').className = 'on'; document.getElementById('k').className = 'k';
+  var li = document.createElement('li'); li.id = 'l0'; document.getElementById('u').insertBefore(li, document.getElementById('l1'));
+  setTimeout(function () {
+    L('3', col('i'), col('t'), col('w'), col('l1'), col('l0'));
+    r.className = 'q a'; document.getElementById('s').removeAttribute('class'); document.getElementById('k').remove();
+    document.getElementById('l0').remove();
+    setTimeout(function () { L('4', col('i'), col('t'), col('w'), col('l1')); var c = i.cloneNode(true); c.id = 'c'; document.body.appendChild(c); L('5', col('c')); }, 60);
+  }, 60);
+}, 60);
+// custom elements: definiti dopo, dentro un frammento, spostati
+var ev = [];
+document.getElementById('s').innerHTML = '<x-a id="x1"><x-a id="x2"></x-a></x-a>';
+class XA extends HTMLElement { connectedCallback() { ev.push('+' + this.id); } disconnectedCallback() { ev.push('-' + this.id); } }
+customElements.define('x-a', XA);
+var x1 = document.getElementById('x1'); r.appendChild(x1); x1.remove();
+L(ev.join(' '));
+</script>
