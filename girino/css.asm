@@ -5990,20 +5990,56 @@ over_val:                       ; -> eax = 1 se non visibile
     pop rdi
     ret
 p_over:
+    call over_hid               ; -> r8d = 12 se hidden o clip
+    push r8
     call over_val
+    pop r8
     imul eax, eax, 3
+    or eax, r8d
     mov [rdi + S_OVER], al
     ret
 p_overx:
+    call over_hid
+    push r8
     call over_val
-    and byte [rdi + S_OVER], 2
+    pop r8
+    and r8d, 4
+    or eax, r8d
+    and byte [rdi + S_OVER], 2 | 8
     or [rdi + S_OVER], al
     ret
 p_overy:
+    call over_hid
+    push r8
     call over_val
+    pop r8
     shl eax, 1
-    and byte [rdi + S_OVER], 1
+    and r8d, 8
+    or eax, r8d
+    and byte [rdi + S_OVER], 1 | 4
     or [rdi + S_OVER], al
+    ret
+; over_hid: valore di overflow (rsi, rdx) -> r8d = 12 se comincia per hidden o clip, altrimenti 0. Tiene rsi, rdi, rdx
+over_hid:
+    push rdi
+    push rsi
+    call token
+    xor r8d, r8d
+    mov rax, rcx
+    sub rax, rsi
+    cmp rax, 4
+    jb .r
+    mov eax, [rsi]
+    or eax, 0x20202020
+    cmp eax, 'hidd'
+    je .y
+    cmp eax, 'clip'
+    jne .r
+.y:
+    mov r8d, 12
+.r:
+    pop rsi
+    pop rdi
     ret
 
 p_radius:

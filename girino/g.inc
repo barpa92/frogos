@@ -136,7 +136,8 @@ S_GAPR      equ 184             ; row-gap px (o PCT)
 S_GAPC      equ 188             ; column-gap
 S_ORDER     equ 192             ; order (con segno)
 S_BOXS      equ 196             ; byte: 1 = box-sizing: border-box
-S_OVER      equ 197             ; byte: 1 = overflow non visibile (hidden, auto, scroll, clip)
+S_OVER      equ 197             ; byte: overflow non visibile (hidden, auto, scroll, clip): 1 in x, 2 in y;
+                                ; hidden o clip: 4 in x, 8 in y (gli altri non si scorrono: il contenuto resta visibile)
 S_RADIUS    equ 200             ; border-radius px
 S_GRID      equ 208             ; qword: testo di grid-template-columns (0 = nessuno)
 S_GRIDL     equ 216             ; dword: sua lunghezza
@@ -162,7 +163,9 @@ S_TXP       equ 296             ; translate di transform: word con segno, x in p
 S_TXC       equ 298
 S_TYP       equ 300             ; y in px e in %
 S_TYC       equ 302
-S_SIZEOF    equ 304
+S_CC2       equ 304             ; impaginazione: ritaglio orizzontale per i figli, x minima...
+S_CC3       equ 308             ; ...e massima
+S_SIZEOF    equ 312
 JC_START    equ 0
 JC_END      equ 1
 JC_CENTER   equ 2
@@ -225,7 +228,9 @@ I_FY        equ 64              ; fixed: y nella finestra (I_Y = I_FY + scorrime
 I_FIX       equ 68              ; 1 = dentro un elemento fixed
 I_CY0       equ 72              ; ritaglio verticale (overflow non visibile): da y...
 I_CY1       equ 76              ; ...a y (coordinate della pagina)
-I_SIZEOF    equ 80
+I_CX0       equ 80              ; ritaglio orizzontale
+I_CX1       equ 84
+I_SIZEOF    equ 88
 OVF_MIN    equ -0x40000000
 OVF_MAX    equ 0x3FFFFFFF
 IT_RECT     equ 1               ; rettangolo pieno

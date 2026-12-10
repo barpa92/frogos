@@ -62,6 +62,10 @@ buffer_id:  resd 1
 pool_id:    resd 1
 clip_y0:    resd 1
 clip_y1:    resd 1
+clip_x0:    resd 1              ; ritaglio orizzontale: solo durante draw_page
+section .data
+clip_x1:    dd OVF_MAX
+section .bss
 g_scale:    resd 1
 g_color:    resd 1
 g_bold:     resd 1
@@ -785,16 +789,21 @@ make_buffer:
 ; ============================================================================
 ; fill_rect: edi = x, esi = y, edx = larghezza, ecx = altezza, r8d = colore
 fill_rect:
-    test edi, edi
-    jns .x1
-    add edx, edi
-    xor edi, edi
+    mov eax, [clip_x0]          ; mai negativo
+    cmp edi, eax
+    jge .x1
+    sub eax, edi
+    sub edx, eax
+    mov edi, [clip_x0]
 .x1:
     mov eax, edi
     add eax, edx
-    cmp eax, [win_w]
+    mov r9d, [win_w]
+    cmp r9d, [clip_x1]
+    cmovg r9d, [clip_x1]
+    cmp eax, r9d
     jle .x2
-    mov edx, [win_w]
+    mov edx, r9d
     sub edx, edi
 .x2:
     test edx, edx
@@ -1748,6 +1757,15 @@ draw_page:
     mov [clip_y1], eax
     cmp eax, [clip_y0]
     jle .next
+    mov eax, [rbx + I_CX0]
+    xor ecx, ecx
+    test eax, eax
+    cmovs eax, ecx
+    mov [clip_x0], eax
+    mov ecx, [rbx + I_CX1]
+    mov [clip_x1], ecx
+    cmp ecx, eax
+    jle .next
     mov eax, [rbx + I_TYPE]
     cmp eax, IT_RECT
     je .rect
@@ -1862,6 +1880,8 @@ draw_page:
     mov rbx, [rbx + I_NEXT]
     jmp .item
 .bar:
+    mov dword [clip_x0], 0
+    mov dword [clip_x1], OVF_MAX
     mov dword [clip_y0], TOOL_H
     mov eax, [win_h]
     mov [clip_y1], eax
@@ -3066,7 +3086,10 @@ draw_image:
     jae .nextrow
     mov eax, [rbx + I_X]
     add eax, r13d
-    js .nextcol
+    cmp eax, [clip_x0]
+    jl .nextcol
+    cmp eax, [clip_x1]
+    jge .nextrow
     cmp eax, [win_w]
     jge .nextrow
     mov r10d, eax

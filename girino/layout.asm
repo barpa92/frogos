@@ -307,6 +307,8 @@ item_new:
     mov dword [rax + I_FIX], 0
     mov dword [rax + I_CY0], OVF_MIN
     mov dword [rax + I_CY1], OVF_MAX
+    mov dword [rax + I_CX0], OVF_MIN
+    mov dword [rax + I_CX1], OVF_MAX
     mov dword [rax + I_BG], NOCOLOR
     mov qword [rax + I_TLEN], 0     ; immagini: passo = larghezza (salloc non azzera)
     mov rcx, [items_tail]
@@ -2642,7 +2644,16 @@ layout_block:
     mov ecx, [ly]
     add ecx, [lpend]
     cmp ecx, eax
-    jge .h2
+    jl .hset
+    test byte [r12 + S_OVER], 8 ; overflow: hidden: l'altezza chiesta e' quella, il resto si ritaglia
+    jz .h2
+    cmp dword B_MYH, AUTO
+    je .h2
+    cmp dword [rbx + N_TAG], T_BODY
+    je .h2
+    cmp dword [rbx + N_TAG], T_HTML
+    je .h2
+.hset:
     mov [ly], eax
     mov dword [lpend], 0
 .h2:
@@ -4764,12 +4775,60 @@ paint_order:
     pop rbx
     ret
 
-; clip_items: rdi = radice: gli elementi con overflow non visibile ritagliano (in verticale) i
-; discendenti; S_CC0/S_CC1 = il ritaglio per i figli, poi ogni elemento della lista prende quello
-; del genitore del suo nodo. html e body no (il loro overflow vale per la finestra).
+; clip_src: rdi = nodo, r12 = radice -> rax = stile dell'antenato il cui S_CC vale per lui (0 = nessuno):
+; il genitore; per un absolute l'antenato posizionato (un overflow in mezzo non lo ritaglia); fixed nessuno
+clip_src:
+    mov rax, [rdi + N_PARENT]
+    cmp dword [rdi + N_TYPE], NT_ELEMENT
+    jne .up
+    mov rcx, [rdi + N_STYLE]
+    test rcx, rcx
+    jz .up
+    cmp dword [rcx + S_POS], POS_FIXED
+    je .no
+    cmp dword [rcx + S_POS], POS_ABSOLUTE
+    jne .up
+.abs:
+    call .st
+    jz .no
+    cmp dword [rcx + S_POS], POS_STATIC
+    jne .got
+    mov rax, [rax + N_PARENT]
+    jmp .abs
+.up:
+    call .st
+    jz .no
+.got:
+    mov rax, rcx
+    ret
+.no:
+    xor eax, eax
+    ret
+.st:                            ; rax = antenato -> rcx = suo stile, ZF se si e' arrivati in cima
+    xor ecx, ecx
+    test rax, rax
+    jz .z
+    cmp rax, r12
+    je .z
+    cmp dword [rax + N_TYPE], NT_ELEMENT
+    jne .shadow
+    mov rcx, [rax + N_STYLE]
+.z:
+    test rcx, rcx
+    ret
+.shadow:
+    xor ecx, ecx
+    test ecx, ecx
+    ret
+
+; clip_items: rdi = radice: gli elementi con overflow non visibile ritagliano i discendenti;
+; S_CC0..S_CC3 = il ritaglio per i figli, poi ogni elemento della lista prende quello che vale per
+; il suo nodo. html e body no (il loro overflow vale per la finestra).
 clip_items:
     push rbx
     push r12
+    push r13
+    push r14
     mov r12, rdi
     mov rbx, [r12 + N_FIRST]
     test rbx, rbx
@@ -4782,18 +4841,16 @@ clip_items:
     jz .next
     mov r9d, OVF_MIN
     mov r10d, OVF_MAX
-    mov rax, [rbx + N_PARENT]
-    test rax, rax
-    jz .p0
-    cmp rax, r12
-    je .p0
-    cmp dword [rax + N_TYPE], NT_ELEMENT
-    jne .p0
-    mov rax, [rax + N_STYLE]
+    mov r13d, r9d
+    mov r14d, r10d
+    mov rdi, rbx
+    call clip_src
     test rax, rax
     jz .p0
     mov r9d, [rax + S_CC0]
     mov r10d, [rax + S_CC1]
+    mov r13d, [rax + S_CC2]
+    mov r14d, [rax + S_CC3]
 .p0:
     cmp byte [r8 + S_OVER], 0
     je .set
@@ -4815,9 +4872,24 @@ clip_items:
     sub eax, [r8 + S_BW]
     cmp eax, r10d
     cmovl r10d, eax
+    test byte [r8 + S_OVER], 4
+    jz .set
+    cmp dword [rbx + N_W], 0
+    jle .set
+    mov eax, [rbx + N_X]
+    add eax, [r8 + S_BW]
+    cmp eax, r13d
+    cmovg r13d, eax
+    mov eax, [rbx + N_X]
+    add eax, [rbx + N_W]
+    sub eax, [r8 + S_BW]
+    cmp eax, r14d
+    cmovl r14d, eax
 .set:
     mov [r8 + S_CC0], r9d
     mov [r8 + S_CC1], r10d
+    mov [r8 + S_CC2], r13d
+    mov [r8 + S_CC3], r14d
     cmp byte [r8 + S_DISPLAY], D_NONE
     je .next
     mov rax, [rbx + N_FIRST]
@@ -4843,27 +4915,26 @@ clip_items:
 .it:
     test rbx, rbx
     jz .r
-    mov rax, [rbx + I_NODE]
-    test rax, rax
+    mov rdi, [rbx + I_NODE]
+    test rdi, rdi
     jz .in
-    mov rax, [rax + N_PARENT]
-    test rax, rax
-    jz .in
-    cmp rax, r12
-    je .in
-    cmp dword [rax + N_TYPE], NT_ELEMENT
-    jne .in
-    mov rax, [rax + N_STYLE]
+    call clip_src
     test rax, rax
     jz .in
     mov ecx, [rax + S_CC0]
     mov [rbx + I_CY0], ecx
     mov ecx, [rax + S_CC1]
     mov [rbx + I_CY1], ecx
+    mov ecx, [rax + S_CC2]
+    mov [rbx + I_CX0], ecx
+    mov ecx, [rax + S_CC3]
+    mov [rbx + I_CX1], ecx
 .in:
     mov rbx, [rbx + I_NEXT]
     jmp .it
 .r:
+    pop r14
+    pop r13
     pop r12
     pop rbx
     ret

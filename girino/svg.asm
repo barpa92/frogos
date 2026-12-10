@@ -41,6 +41,7 @@ sv_w:       resd 1
 sv_h:       resd 1
 sv_evenodd: resd 1
 sub_open:   resd 1              ; 1 = c'e' un sottopercorso da chiudere
+mask_deep:  resd 1
 no_style:   resb S_SIZEOF          ; stile vuoto (nessun *SET)
 use_depth:  resd 1
 root_vw:    resq 1
@@ -109,6 +110,7 @@ a_href:     db "href", 0
 a_stopc:    db "stop-color", 0
 a_style:    db "style", 0
 a_display:  db "display", 0
+a_mask:     db "mask", 0
 k_fill:     db "fill", 0
 k_stroke:   db "stroke", 0
 a_xhref:    db "xlink:href", 0
@@ -777,6 +779,118 @@ tag_is:
     mov eax, 1
     ret
 
+; mask_empty: rbx = elemento -> CF = 1 se ha mask="url(#id)" e la maschera non contiene niente di visibile
+; (le animazioni Lottie ferme). Le maschere vere non si applicano: l'elemento si disegna intero.
+mask_empty:
+    mov rdi, rbx
+    lea rsi, [a_mask]
+    call get_attr
+    test rax, rax
+    jz .no
+    cmp rdx, 7                  ; url(#x)
+    jb .no
+    cmp dword [rax], 'url('
+    jne .no
+    cmp byte [rax + 4], '#'
+    jne .no
+    lea rsi, [rax + 5]
+    sub rdx, 6
+    call id_from
+    test rax, rax
+    jz .no
+    mov dword [mask_deep], 0
+    mov rdi, rax
+    call mask_vis
+    test eax, eax
+    jnz .no
+    stc
+    ret
+.no:
+    clc
+    ret
+
+; id_from: rbx = elemento, rsi, rdx = id -> rax = nodo del documento con quell'id (0 = nessuno)
+id_from:
+    mov rdi, rbx
+.up:
+    mov rax, [rdi + N_PARENT]
+    test rax, rax
+    jz svg_find_id
+    mov rdi, rax
+    jmp .up
+
+; mask_vis: rdi = elemento -> eax = 1 se lui o un discendente si disegna (segue <use>)
+mask_vis:
+    push rbx
+    mov rbx, rdi
+    inc dword [mask_deep]
+    cmp dword [mask_deep], 500  ; giri di <use>: si considera visibile
+    ja .yes
+    mov rdi, rbx                ; solo style=: <mask> e <defs> sono nascosti di loro
+    lea rsi, [a_style]
+    call get_attr
+    test rax, rax
+    jz .use
+    cmp rdx, 12
+    jb .use
+    mov rcx, 'display:'
+    cmp [rax], rcx
+    jne .use
+    lea rdx, [rax + 8]
+    cmp byte [rdx], ' '
+    jne .v
+    inc rdx
+.v:
+    cmp dword [rdx], 'none'
+    je .no
+.use:
+    TAGIS "use"
+    jnz .kids
+    mov rdi, rbx
+    lea rsi, [a_href]
+    call get_attr
+    test rax, rax
+    jnz .h
+    mov rdi, rbx
+    lea rsi, [a_xhref]
+    call get_attr
+    test rax, rax
+    jz .no
+.h:
+    cmp rdx, 2
+    jb .no
+    lea rsi, [rax + 1]
+    dec rdx
+    call id_from
+    test rax, rax
+    jz .no
+    mov rdi, rax
+    call mask_vis
+    jmp .r
+.kids:
+    mov rbx, [rbx + N_FIRST]
+    test rbx, rbx
+    jz .yes                     ; una forma
+.l:
+    cmp dword [rbx + N_TYPE], NT_ELEMENT
+    jne .n
+    mov rdi, rbx
+    call mask_vis
+    test eax, eax
+    jnz .r
+.n:
+    mov rbx, [rbx + N_NEXT]
+    test rbx, rbx
+    jnz .l
+.no:
+    xor eax, eax
+    jmp .r
+.yes:
+    mov eax, 1
+.r:
+    pop rbx
+    ret
+
 ; svg_el: rdi = elemento dell'SVG
 svg_el:
     push rbx
@@ -801,6 +915,8 @@ svg_el:
     mov rdi, rbx
     call paint_update
     jc .restore                 ; style="display:none"
+    call mask_empty
+    jc .restore                 ; maschera senza niente di visibile: nasconde tutto
     call svg_transform
     TAGIS "g"
     jz .group
