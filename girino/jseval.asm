@@ -10,6 +10,7 @@ bits 64
 %include "g.inc"
 %include "js.inc"
 
+extern fast_tab
 extern px_call, gc_blk_cap, galloc_str, concat_needs_merge
 extern gc_free_last, galloc, palloc, str_new, str_from_c, str_concat, intern_c, intern_str, intern_bytes
 extern def_accessor
@@ -1197,6 +1198,17 @@ call_function:
     cmp eax, C_FUNCTION
     jne .notfn
     ; ---- funzione scritta in JavaScript ----
+    mov ecx, [r12 + O_ACAP]     ; con una scorciatoia nativa (jsfast.inc)?
+    test ecx, ecx
+    jz .nofast
+    cmp dword [new_flag], 0
+    jne .nofast
+    mov rdi, rbp
+    mov rsi, r13
+    mov rdx, r14
+    call [fast_tab + rcx * 8]
+    jnc .out
+.nofast:
     mov eax, [new_flag]
     mov [nt_called], eax
     mov dword [new_flag], 0

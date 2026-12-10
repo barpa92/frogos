@@ -2038,9 +2038,45 @@ nat_create:
 
 ; ---- stringhe (a byte) -----------------------------------------------------------------
 %macro STRARG 2                 ; STRARG registro, indice -> puntatore alla stringa
-    mov %1, [rsi + %2*8]
-    and %1, r10
+  %ifidn %1, rdi
+    mov rdi, [rsi + %2*8]
+    call strarg
+  %else
+    push rdi
+    mov rdi, [rsi + %2*8]
+    call strarg
+    mov %1, rdi
+    pop rdi
+  %endif
 %endmacro
+strarg:                         ; rdi = valore -> rdi = stringa. Conserva gli altri registri
+    push rax
+    mov rax, rdi
+    shr rax, 48
+    cmp eax, 0xFFFA
+    jne .conv                   ; String.prototype.slice.call(12345)
+    and rdi, r10
+    pop rax
+    ret
+.conv:
+    push rcx
+    push rdx
+    push rsi
+    push r8
+    push r9
+    push r10
+    push r11
+    call to_string
+    mov rdi, rax
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rsi
+    pop rdx
+    pop rcx
+    pop rax
+    ret
 
 ; __runScript(testo): esegue codice come uno script (usato dal caricatore dei moduli e da Function)
 ; __runScript(testo, url): con l'URL gli errori e le tracce dicono [url:riga] (moduli)
@@ -2080,6 +2116,8 @@ nat_runscript:
     pop r12
     pop rbx
     ret
+
+%include "jsfast.inc"
 
 nat_isascii:                    ; __isAscii(s)
     mov r10, PTR_MASK
@@ -2562,6 +2600,7 @@ js_lib_init:
     DEF [global_obj], "eval", nat_eval
     DEF [global_obj], "__fromCharCode", nat_fromcharcode
     DEF [global_obj], "__slice", nat_slice
+    DEF [global_obj], "__fast", nat_fast
     DEF [global_obj], "__indexOf", nat_indexof
     DEF [global_obj], "__upper", nat_upper
     DEF [global_obj], "__lower", nat_lower

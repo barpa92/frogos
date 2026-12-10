@@ -328,3 +328,19 @@ console.log('nt err', new NE('x') instanceof NE, NA.name, (function nome() {}).n
   console.log("zero", z[k], z.a, z[i], z["b3"], z[null], typeof z["toFixed"], z["toFixed"](2), Object.keys(z).length, (0)["constructor"] === Number);
   try { console.log("in", "a" in z); } catch (e) { console.log(e.name); }
 })();
+// scorciatoie native dei metodi delle stringhe: casi comuni e casi ai margini
+(function () {
+  var a = ['', 'a', 'Abc def', 'perché sì', 'aaaaab'], n = [undefined, 0, 1, 2.7, -1, -2, 99, NaN, Infinity, -Infinity, '1', null, true], r = [];
+  a.forEach(function (s) {
+    n.forEach(function (i) {
+      r.push(s.charAt(i), s.charCodeAt(i), s.slice(i), s.substring(i), s.indexOf('a', i), s.includes('b', i), s.startsWith('b', i), s.endsWith('c', i));
+      n.forEach(function (j) { r.push(s.slice(i, j), s.substring(i, j)); });
+    });
+    a.forEach(function (t) { r.push(s.indexOf(t), s.includes(t), s.startsWith(t), s.endsWith(t)); });
+    r.push(s.toLowerCase(), s.toString(), s.charAt(), s.charCodeAt(), s.slice(), s.substring(), s.indexOf(), s.includes('undefined'));
+  });
+  console.log(JSON.stringify(r));
+  console.log(String(), String(1.5), String(null), String(undefined), String(true), String([1, 2]), String({}), String(Symbol('x')), typeof new String('a'), new String('ab').length, String(new String('q')));
+  console.log(Boolean(), Boolean(''), Boolean('a'), Boolean(0), Boolean(NaN), Boolean([]), typeof new Boolean(false), Number(), Number('12'), Number(' 0x1f '), Number(7), Number(null), typeof new Number(3), Number(new Number(4)));
+  console.log(new String('abc').charAt(1), String.prototype.slice.call(12345, 1, 3), String.prototype.indexOf.call([1, 2], 2), ['a', 'B'].map(String.prototype.toLowerCase.call, String.prototype.toLowerCase), [0, 1, '', 'x'].filter(Boolean), [1, 2].map(String));
+})();

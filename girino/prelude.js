@@ -336,7 +336,7 @@ __SP.charCodeAt = function (i) { i = Math.trunc(i) || 0; if (i < 0 || i >= this.
 __SP.codePointAt = function (i) { i = Math.trunc(i) || 0; if (i < 0 || i >= this.length) return undefined; return __codePointAt(this, i); };
 __SP.at = function (i) { if (i < 0) i += this.length; return this.charAt(i); };
 __SP.indexOf = function (s, from) {
-  from = __clampIdx(from, this.length, 0);
+  from = Math.min(Math.max(Math.trunc(from) || 0, 0), this.length);   // negativo: da 0, non dalla fine
   return __indexOf(this, String(s), from);
 };
 __SP.lastIndexOf = function (s, from) {
@@ -357,7 +357,7 @@ __SP.lastIndexOf = function (s, from) {
 };
 __SP.includes = function (s, from) { return this.indexOf(s, from) >= 0; };
 __SP.startsWith = function (s, pos) {
-  pos = pos || 0; s = String(s);
+  pos = Math.max(Math.trunc(pos) || 0, 0); s = String(s);
   return pos + s.length <= this.length && __slice(this, pos, pos + s.length) === s;
 };
 __SP.endsWith = function (s, end) {
@@ -3256,3 +3256,7 @@ Object.isExtensible = function (o) { return (typeof o === "object" && o !== null
 Object.defineProperty(Object.prototype, "__proto__", { get: function () { return Object.getPrototypeOf(this); },
   set: function (p) { if (p === null || typeof p === "object" || typeof p === "function") Object.setPrototypeOf(this, p); },
   enumerable: false, configurable: true });
+// ---- scorciatoie native dei casi comuni (jsfast.inc) ----
+__fast(String, 1); __fast(Boolean, 2); __fast(Number, 3);
+['charAt', 'charCodeAt', 'indexOf', 'includes', 'startsWith', 'endsWith', 'slice', 'substring', 'toLowerCase', 'toString'].forEach(function (k, i) { __fast(__SP[k], 4 + i); });
+delete globalThis.__fast;
