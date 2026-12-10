@@ -748,6 +748,8 @@ token:
 .ret:
     ret
 
+%include "calc.inc"
+
 ; css_len: rsi = inizio, rcx = fine del pezzo -> eax = px, AUTO o PCT | n;
 ; CF = 1 se non e' una lunghezza. r9d = corpo del testo in px (per em). Tiene rsi, rcx, rdx.
 css_len:
@@ -763,6 +765,11 @@ css_len:
     xor ebx, ebx                ; segno
     cmp rsi, r11
     jae .bad
+    cmp byte [r11 - 1], ')'     ; calc(), min(), max(), clamp()
+    jne .plain
+    call css_calc
+    jmp .out
+.plain:
     cmp byte [rsi], '-'
     jne .p
     inc ebx
@@ -5710,6 +5717,7 @@ p_zindex:
 p_flex:
     push rbx
     push r12
+    push r13
     mov rbx, rdi
     mov r12, rdx
     call token
@@ -5724,7 +5732,7 @@ p_flex:
     mov dword [rbx + S_GROW], 100
     mov dword [rbx + S_SHRINK], 100
     mov dword [rbx + S_BASIS], 0
-    xor r8d, r8d                ; numeri visti
+    xor r13d, r13d              ; numeri visti (r8 lo usa token)
 .l:
     mov rdx, r12
     call token
@@ -5738,13 +5746,13 @@ p_flex:
     jns .n1
     xor eax, eax
 .n1:
-    inc r8d
-    cmp r8d, 1
+    inc r13d
+    cmp r13d, 1
     jne .sh
     mov [rbx + S_GROW], eax
     jmp .next
 .sh:
-    cmp r8d, 2
+    cmp r13d, 2
     jne .bz
     mov [rbx + S_SHRINK], eax
     jmp .next
@@ -5771,6 +5779,7 @@ p_flex:
     mov dword [rbx + S_SHRINK], 100
     mov dword [rbx + S_BASIS], AUTO
 .out:
+    pop r13
     pop r12
     pop rbx
     ret

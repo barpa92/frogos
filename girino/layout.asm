@@ -278,11 +278,18 @@ resolve:
     js .zero
     test eax, PCT
     jz .ret
+    push rax
     and eax, 0xFFFF
     imul eax, ecx
     mov r11d, 100
     div r11d
+    pop r11
+    shl r11d, 2                 ; i px di calc(100% - 20px): bit 16-29, con segno
+    sar r11d, 18
+    add eax, r11d
     mov edx, 1
+    jns .ret
+    xor eax, eax
 .ret:
     ret
 .zero:
@@ -3845,11 +3852,16 @@ off_val:
     and edx, 0xC0000000
     cmp edx, PCT
     jne .r
+    push rax
     and eax, 0xFFFF
     imul eax, ecx
     cdq
     mov r11d, 100
     idiv r11d
+    pop rdx
+    shl edx, 2                  ; e i px di calc()
+    sar edx, 18
+    add eax, edx
 .r:
     ret
 

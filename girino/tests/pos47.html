@@ -1,0 +1,24 @@
+<style>*{margin:0;padding:0}
+.w{width:640px;--h:9;--w:16;--px:1px}
+#a{padding-top:calc(var(--h) / var(--w) * 100%);background:#eee;position:relative}
+#b{padding-top:calc(9/16*100%)}
+#c{padding-top:calc(100% * 9 / 16)}
+#d{padding-top:56.25%}
+#e{padding:calc(25% / 2) 0 10px}
+#f{height:calc((3 + 1) * 10px);width:calc(100% / 4)}
+#g{padding-top:calc(var(--nonce, 1) * 10%)}
+</style>
+<div class=w><div id=a></div><div id=b></div><div id=c></div><div id=d></div><div id=e></div><div id=f></div><div id=g></div></div>
+<script>'abcdefg'.split('').forEach(function(k){var r=document.getElementById(k).getBoundingClientRect();console.log(k,r.width,r.height)})</script>
+<style>
+#j{width:calc(100% - 240px);height:calc(2em + 1rem)}
+#k{position:absolute;left:calc(50% - 100px);top:calc(100% - 30px);width:200px;height:10px}
+#l{width:min(100%, 300px);height:max(10px, 1em)}
+#m{width:clamp(100px, 50%, 250px);height:clamp(10px, 5px, 20px)}
+#n{width:calc(-1 * (10px - 60px));height:calc(10px*2 + 50px/5)}
+#o{width:100px;width:calc(10px * 3px);height:10px}
+#q{margin-left:calc(-1 * 8px);width:-webkit-calc(50% + 1px);height:5px}
+#s{flex:0 0 calc(25% - 10px);height:8px}
+</style>
+<div class=w style="position:relative;height:200px"><div id=j></div><div id=k></div><div id=l></div><div id=m></div><div id=n></div><div id=o></div><div id=q></div><div style="display:flex"><div id=s></div></div><div style="display:flex"><div id=t style="flex:0 0 25%;height:5px"></div><div id=u style="flex:1 0 auto;height:5px"></div></div></div>
+<script>'jklmnoqstu'.split('').forEach(function(k){var e=document.getElementById(k),r=e.getBoundingClientRect(),p=e.parentNode.getBoundingClientRect();console.log(k,r.left,k==='k'?r.top-p.top:'',r.width,r.height)})</script>
