@@ -1,0 +1,28 @@
+<html><body>
+<input id=i><div id=d tabindex="-1"><span id=s>x</span></div><a id=a href="#q">l</a><a id=nh>n</a><p id=p>t</p><b id=via>v</b><button id=b disabled>b</button>
+<label id=lb for=i>e</label>
+<script>
+// clic dell'utente (mousedown prima del click) e fuoco su link ed elementi con tabindex
+function $(x) { return document.getElementById(x); }
+var log = [];
+function p() { console.log('dom: ' + Array.prototype.join.call(arguments, ' ') + ' | ' + log.join(' ')); log = []; }
+function att() { return document.activeElement.id || document.activeElement.tagName; }
+['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'].forEach(function (t) { document.addEventListener(t, function (e) { log.push(t + ':' + e.target.id + ':' + e.buttons + (e instanceof PointerEvent ? 'P' : 'M')); }); });
+['i', 'd', 'a'].forEach(function (k) { ['focus', 'blur'].forEach(function (t) { $(k).addEventListener(t, function (e) { log.push(t + ':' + k + '<' + (e.relatedTarget ? e.relatedTarget.id : '-')); }); }); });
+$('a').addEventListener('click', function (e) { e.preventDefault(); });
+$('i').focus(); p('input', att());
+$('d').focus(); p('tabindex', att());
+$('a').focus(); p('link', att());
+$('nh').focus(); $('p').focus(); $('b').focus(); p('non focalizzabili', att());
+__userClick($('s'), 'click', 5, 6); p('clic dentro tabindex', att());
+__userClick($('lb'), 'click', 5, 6); p('clic su label', att());
+$('p').onmousedown = function (e) { e.preventDefault(); };
+__userClick($('p'), 'click', 5, 6); p('mousedown impedito', att());
+$('p').click(); p('click() non toglie il fuoco', att());
+$('p').onmousedown = null;
+__userClick($('p'), 'click', 5, 6); p('clic fuori', att());
+$('via').onmousedown = function () { this.remove(); };
+p('sparito', __userClick($('via'), 'click', 1, 1));
+$('i').addEventListener('blur', function () { $('a').focus(); });
+$('i').focus(); log = []; $('d').focus(); p('blur che sposta', att());
+</script></body></html>

@@ -1,0 +1,10 @@
+dom: risale | wc1 dc1 ac1 tc2 tb2 ab3 wb3
+dom: non risale | wc1 dc1 ac1 tc2 tb2
+dom: focus | focus catturato c
+dom: fermato in cattura | wc1 dc1 stop
+dom: tolto senza capture: resta | wc1 dc1 stop
+dom: tolto | wc1 dc1 ac1 tc2 tb2
+dom: once 1 | hetrue
+dom: errore e doppioni | f2 f2 dopo2
+dom: percorso fisso | b via a3
+dom: signal | s2

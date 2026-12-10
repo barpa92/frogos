@@ -360,55 +360,80 @@ function __mkEvent(type, tgt, x, y) {
   ev.target = tgt; ev.currentTarget = tgt; ev.clientX = x; ev.clientY = y; ev.pageX = x; ev.pageY = y; ev.button = 0;
   return ev;
 }
-function __callHandlers(n, ev) {
-  var m = n.__ev, l, i, h, a, r;
-  ev.currentTarget = n;
-  try {
-    h = n['on' + ev.type];
-    if (h == null && n.nodeType === 1) {
-      a = n.getAttribute('on' + ev.type);
-      if (a !== null) { h = __mkfn(a); n['on' + ev.type] = h; }
-    }
-    if (typeof h === 'function') { r = h.call(n, ev); if (r === false) ev.preventDefault(); }
-    if (m && m[ev.type]) {
-      l = m[ev.type].slice();
-      for (i = 0; i < l.length && !ev._stopNow; i++) {
-        h = l[i];
-        if (h.__once) __EP.removeEventListener.call(n, ev.type, h.__once === true ? h : h.__once);
-        if (typeof h === 'function') h.call(n, ev); else if (h && typeof h.handleEvent === 'function') h.handleEvent(ev);
-      }
-    }
-  } catch (e) {
-    console.error('Uncaught ' + e);
+// gli ascoltatori di cattura stanno in __ev sotto "\x01tipo"; __capT conta i tipi che ne hanno
+var __capT = {};
+function __runList(n, ev, l) {
+  var i, h;
+  l = l.slice();
+  for (i = 0; i < l.length && !ev._stopNow; i++) {
+    h = l[i];
+    if (h.__once) { var k = h.__list.indexOf(h); if (k >= 0) h.__list.splice(k, 1); }
+    try {
+      if (typeof h === 'function') h.call(n, ev); else if (h && typeof h.handleEvent === 'function') h.handleEvent(ev);
+    } catch (e) { __reportErr(e); }              // un gestore che sbaglia non ferma gli altri
   }
 }
+function __reportErr(e) { console.error('Uncaught ' + e); }
+// ph: 1 cattura, 2 bersaglio (tutti), 3 risalita
+function __callHandlers(n, ev, ph) {
+  var m = n.__ev, h, a, r, t = ev.type;
+  ev.currentTarget = n; ev.eventPhase = ph || 2;
+  if (ph !== 3 && m && __capT[t] && m['\x01' + t]) __runList(n, ev, m['\x01' + t]);
+  if (ph === 1 || ev._stopNow) return;
+  try {
+    h = n['on' + t];
+    if (h == null && n.nodeType === 1) {
+      a = n.getAttribute('on' + t);
+      if (a !== null) { h = __mkfn(a); n['on' + t] = h; }
+    }
+    if (typeof h === 'function') { r = h.call(n, ev); if (r === false) ev.preventDefault(); }
+  } catch (e) { __reportErr(e); }
+  if (m && m[t] && !ev._stopNow) __runList(n, ev, m[t]);
+}
+// il percorso si fissa prima di cominciare: un gestore puo' spostare o togliere i nodi
+function __evPath(target, ev) {
+  var p = [], n = target;
+  while (n) { p.push(n); n = n.parentNode || (n === document ? (ev.type === 'load' ? null : window) : null); }
+  return p;
+}
 function __dispatch(target, type, x, y) {
-  var ev = typeof type === 'object' ? type : __mkEvent(type, target, x, y), n = target;
+  var ev = typeof type === 'object' ? type : __mkEvent(type, target, x, y), p, i, cap = __capT[ev.type];
   ev.target = target;
-  while (n) {
-    __callHandlers(n, ev);
-    if (ev._stop || !ev.bubbles) break;
-    n = n.parentNode || (n === document ? window : null);
+  if (!cap && !ev.bubbles) __callHandlers(target, ev, 2);
+  else {
+    p = __evPath(target, ev);
+    if (cap) for (i = p.length - 1; i > 0 && !ev._stop; i--) __callHandlers(p[i], ev, 1);
+    if (!ev._stop) __callHandlers(target, ev, 2);
+    if (ev.bubbles) for (i = 1; i < p.length && !ev._stop; i++) __callHandlers(p[i], ev, 3);
   }
+  ev.currentTarget = null; ev.eventPhase = 0;
   if (ev.type === 'click' && !ev.defaultPrevented && target !== window && target !== document) __clickDefault(target);
   return !ev.defaultPrevented;
 }
 __EP.addEventListener = function (t, f, o) {
   if (f == null) return;
-  var m = this.__ev || (this.__ev = {}), l = m[t] || (m[t] = []);
-  if (l.indexOf(f) >= 0) return;                       // lo stesso ascoltatore una volta sola
+  t = String(t);
+  var m = this.__ev || (this.__ev = {}), c = o === true || !!(o && typeof o === 'object' && o.capture), l, i, w;
+  if (c) { __capT[t] = 1; t = '\x01' + t; }
+  l = m[t] || (m[t] = []);
+  for (i = 0; i < l.length; i++) if (l[i] === f || l[i].__orig === f) return;    // lo stesso ascoltatore una volta sola
   if (o && typeof o === 'object') {
-    if (o.once) { var f0 = f, w = function (e) { return typeof f0 === 'function' ? f0.call(this, e) : f0.handleEvent(e); }; w.__once = f0; w.__orig = f0; f = w; }
-    if (o.signal && typeof o.signal.addEventListener === 'function') { var me = this, ff = f; o.signal.addEventListener('abort', function () { __EP.removeEventListener.call(me, t, ff); }); }
+    if (o.signal) {
+      if (o.signal.aborted) return;
+      if (typeof o.signal.addEventListener === 'function') { var me = this, tt = c ? t.slice(1) : t; o.signal.addEventListener('abort', function () { __EP.removeEventListener.call(me, tt, f, c); }); }
+    }
+    if (o.once) {
+      w = typeof f === 'function' ? function (ev) { return f.call(this, ev); } : { handleEvent: function (ev) { return f.handleEvent(ev); } };
+      w.__once = true; w.__orig = f; w.__list = l; l.push(w); return;
+    }
   }
   l.push(f);
 };
-__EP.removeEventListener = function (t, f) {
-  var m = this.__ev, l, k;
-  if (!m || !m[t]) return;
-  k = m[t].indexOf(f);
-  if (k < 0) for (var j = 0; j < m[t].length; j++) if (m[t][j].__orig === f) { k = j; break; }
-  if (k >= 0) m[t].splice(k, 1);
+__EP.removeEventListener = function (t, f, o) {
+  var m = this.__ev, l, i;
+  if (!m) return;
+  l = m[(o === true || (o && typeof o === 'object' && o.capture) ? '\x01' : '') + t];
+  if (l) for (i = 0; i < l.length; i++) if (l[i] === f || l[i].__orig === f) { l.splice(i, 1); return; }
 };
 // le proprieta' on<evento> esistono (null) sugli elementi: le librerie le cercano con "onclick" in el
 ['click', 'dblclick', 'input', 'change', 'submit', 'reset', 'keydown', 'keyup', 'keypress', 'focus', 'blur', 'focusin', 'focusout',
@@ -421,14 +446,15 @@ __EP.removeEventListener = function (t, f) {
 __EP.dispatchEvent = function (ev) { return __dispatch(this, ev); };
 __EP.click = function () {
   var h;
-  if (__dispatch(this, 'click', 0, 0) && this.tagName === 'A') {
+  if (__dispatch(this, new PointerEvent('click', { bubbles: true, cancelable: true, composed: true, view: window, detail: 1 })) && this.tagName === 'A') {
     h = this.getAttribute('href');
     if (h) __navigate(h);
   }
 };
 window.__ev = {};
-function addEventListener(t, f) { var m = window.__ev; (m[t] || (m[t] = [])).push(f); }
-function removeEventListener(t, f) { var m = window.__ev, k; if (m[t]) { k = m[t].indexOf(f); if (k >= 0) m[t].splice(k, 1); } }
+var __aEL = __EP.addEventListener, __rEL = __EP.removeEventListener;
+function addEventListener(t, f, o) { __aEL.call(window, t, f, o); }
+function removeEventListener(t, f, o) { __rEL.call(window, t, f, o); }
 function dispatchEvent(ev) { return __dispatch(window, ev); }
 function __fireLoad() {
   var ev, b, a, l, i, k;
@@ -926,9 +952,11 @@ function __isTextField(el) {
 }
 function __focusable(el) {
   var t = __tag(el);
-  if (el.hasAttribute('disabled')) return false;
-  if (t === 'INPUT') return __ftype(el) !== 'hidden';
-  return t === 'TEXTAREA' || t === 'SELECT' || t === 'BUTTON';
+  if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT' || t === 'BUTTON') return !el.hasAttribute('disabled') && (t !== 'INPUT' || __ftype(el) !== 'hidden');
+  if ((t === 'A' || t === 'AREA') && el.hasAttribute('href')) return true;
+  if (t === 'IFRAME' || t === 'SUMMARY') return true;
+  t = el.getAttribute('contenteditable');
+  return (t !== null && t !== 'false') || /^\s*[+-]?\d/.test(el.getAttribute('tabindex') || '');
 }
 function __closest(el, tag) {
   while (el && el.nodeType === 1) { if (__tag(el) === tag) return el; el = el.parentNode; }
@@ -949,7 +977,9 @@ function __caretOf(el) {
 }
 function __updateCaret() {
   var el = __focus, v, c, b, line, col, gs, size;
-  if (!el || !__isTextField(el)) { __setfocus(el, 0, -1); return; }
+  if (!el || !__isTextField(el)) {              // cornice del fuoco solo sui controlli, non sui riquadri con tabindex
+    v = __tag(el); __setfocus(v === 'INPUT' || v === 'SELECT' || v === 'BUTTON' ? el : null, 0, -1); return;
+  }
   v = el.value; c = __caretOf(el); b = v.slice(0, c);
   if (__tag(el) === 'TEXTAREA') {
     line = b.split('\n').length - 1;
@@ -966,19 +996,21 @@ function __updateCaret() {
   __setfocus(el, col - gs, -1);
 }
 function __setFocus(el) {
-  var old = __focus;
+  var old = __focus, rt = { relatedTarget: el || null, composed: true };
   if (old === el) return;
   if (old) {
     if (old.__fv !== undefined && old.value !== old.__fv) __fire(old, 'change', true);
     __focus = null;
     document.activeElement = document.body;
-    __fire(old, 'blur', false); __fire(old, 'focusout', true);
+    __fire(old, 'blur', false, rt); __fire(old, 'focusout', true, rt);
+    if (__focus) return;                        // un gestore di blur ha gia' spostato il fuoco altrove
   }
   __focus = el;
   if (el) {
     document.activeElement = el;
     if (__isTextField(el)) { el.__fv = el.value; el.__caret = el.value.length; } else el.__fv = undefined;
-    __fire(el, 'focus', false); __fire(el, 'focusin', true);
+    rt = { relatedTarget: old || null, composed: true };
+    __fire(el, 'focus', false, rt); if (__focus === el) __fire(el, 'focusin', true, rt);
   }
   __updateCaret();
 }
@@ -987,8 +1019,8 @@ __EP.blur = function () { if (__focus === this) __setFocus(null); };
 __EP.select = function () { if (__isTextField(this)) { this.__caret = this.value.length; this.selectionStart = 0; this.selectionEnd = this.value.length; if (__focus === this) __updateCaret(); } };
 __EP.setSelectionRange = function (a, b) { this.__caret = b; this.selectionStart = a; this.selectionEnd = b; if (__focus === this) __updateCaret(); };
 function __focusables() {
-  var all = document.querySelectorAll('input, textarea, select, button'), r = [], i;
-  for (i = 0; i < all.length; i++) if (__focusable(all[i])) r.push(all[i]);
+  var all = document.querySelectorAll('input, textarea, select, button, a[href], [tabindex], [contenteditable]'), r = [], i;
+  for (i = 0; i < all.length; i++) if (__focusable(all[i]) && !/^\s*-/.test(all[i].getAttribute('tabindex') || '')) r.push(all[i]);
   return r;
 }
 function __options(sel) { return sel.querySelectorAll('option'); }
@@ -1066,6 +1098,27 @@ function __submitForm(form, submitter, noEvent) {
 }
 __EP.submit = function () { if (this.tagName === 'FORM') __submitForm(this, null, true); };
 __EP.requestSubmit = function (s) { if (this.tagName === 'FORM') __submitForm(this, s || null); };
+// clic dell'utente: pointerdown, mousedown (se nessuno lo impedisce il fuoco va al primo antenato che lo accetta,
+// o a nessuno), pointerup, mouseup, click. Se il bersaglio sparisce durante il mousedown il click non arriva
+function __userClick(t, type, x, y) {
+  var md, n;
+  function mk(C, ty, b) {
+    var e = new C(ty, { bubbles: true, cancelable: true, composed: true, view: window, detail: C === PointerEvent && ty !== 'click' ? 0 : 1, clientX: x, clientY: y, screenX: x, screenY: y, button: 0, buttons: b, pointerId: 1, isPrimary: true, pressure: b ? 0.5 : 0 });
+    e.pageX = x; e.pageY = y; e.isTrusted = true;
+    return e;
+  }
+  __dispatch(t, mk(PointerEvent, 'pointerdown', 1));
+  md = __dispatch(t, mk(MouseEvent, 'mousedown', 1));
+  if (md) {
+    for (n = t; n; n = n.parentNode || n.__host) if (n.nodeType === 1 && (__focusable(n) || __tag(n) === 'LABEL')) break;
+    if (!n) __setFocus(null); else if (__tag(n) !== 'LABEL') __setFocus(n);
+  }
+  if (!t.isConnected) return false;
+  __dispatch(t, mk(PointerEvent, 'pointerup', 0));
+  __dispatch(t, mk(MouseEvent, 'mouseup', 0));
+  if (!t.isConnected) return false;
+  return __dispatch(t, mk(PointerEvent, 'click', 0));
+}
 function __clickDefault(t) {
   var el = t, tag, ty, form, r, i, name, all;
   for (r = t; r && r.nodeType === 1; r = r.parentNode) {      // <audio controls>, <video>: un clic avvia o mette in pausa
@@ -1077,7 +1130,7 @@ function __clickDefault(t) {
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'BUTTON' || tag === 'LABEL') break;
     el = el.parentNode;
   }
-  if (!el || el.nodeType !== 1) { if (__focus) __setFocus(null); return; }
+  if (!el || el.nodeType !== 1) return;
   if (el.hasAttribute('disabled')) return;
   if (tag === 'LABEL') {
     var f = el.getAttribute('for'), target = f ? document.getElementById(f) : el.querySelector('input, textarea, select');
@@ -1127,7 +1180,7 @@ function __editKey(el, key, ev) {
     return false;
   }
   if (!__isTextField(el)) {
-    if (key === ' ' || key === 'Enter') { el.click(); return true; }
+    if (t === 'A' || t === 'AREA' ? key === 'Enter' : (key === ' ' || key === 'Enter') && (t === 'INPUT' || t === 'BUTTON' || t === 'SUMMARY')) { el.click(); return true; }
     return false;
   }
   v = el.value; c = __caretOf(el); ro = el.hasAttribute('readonly') || el.hasAttribute('disabled');
@@ -2316,16 +2369,10 @@ if (__traceOn()) window.addEventListener('load', function () {
     return 2;
   };
   // eventi: dalla shadow root si prosegue verso l'host
-  __dispatch = function (target, type, x, y) {
-    var ev = typeof type === 'object' ? type : __mkEvent(type, target, x, y), n = target;
-    ev.target = target;
-    while (n) {
-      __callHandlers(n, ev);
-      if (ev._stop || !ev.bubbles) break;
-      n = n.parentNode || (n === document ? window : (isSR(n) && ev.composed !== false ? n.__host : null));
-    }
-    if (ev.type === 'click' && !ev.defaultPrevented && target !== window && target !== document) __clickDefault(target);
-    return !ev.defaultPrevented;
+  __evPath = function (target, ev) {
+    var p = [], n = target, c = ev.composed !== false;
+    while (n) { p.push(n); n = n.parentNode || (n === document ? (ev.type === 'load' ? null : window) : (c && isSR(n) ? n.__host : null)); }
+    return p;
   };
   Event.prototype.composedPath = function () {
     var p = [], n = this.target;

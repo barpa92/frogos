@@ -1,0 +1,30 @@
+<html><body><div id=a><p id=b><input id=c></p></div>
+<script>
+// fase di cattura, once, errori nei gestori, percorso fisso
+function $(x) { return document.getElementById(x); }
+var log = [];
+function p(t) { console.log('dom: ' + t + ' | ' + log.join(' ')); log = []; }
+function L(n) { return function (e) { log.push(n + e.eventPhase); }; }
+window.addEventListener('x', L('wc'), true); window.addEventListener('x', L('wb'));
+document.addEventListener('x', L('dc'), { capture: true }); $('a').addEventListener('x', L('ab')); $('a').addEventListener('x', L('ac'), true);
+$('c').addEventListener('x', L('tb')); $('c').addEventListener('x', L('tc'), true);
+$('c').dispatchEvent(new Event('x', { bubbles: true })); p('risale');
+$('c').dispatchEvent(new Event('x')); p('non risale');
+document.addEventListener('focus', function (e) { log.push('focus catturato ' + e.target.id); }, true);
+$('c').focus(); p('focus');
+var st = function (e) { e.stopPropagation(); log.push('stop'); };
+document.addEventListener('x', st, true);
+$('c').dispatchEvent(new Event('x', { bubbles: true })); p('fermato in cattura');
+document.removeEventListener('x', st); $('c').dispatchEvent(new Event('x')); p('tolto senza capture: resta');
+document.removeEventListener('x', st, true); $('c').dispatchEvent(new Event('x')); p('tolto');
+var n = 0; addEventListener('y', function () { n++; }, { once: true }); dispatchEvent(new Event('y')); dispatchEvent(new Event('y'));
+var h = { handleEvent: function (e) { log.push('he' + (this === h)); } }; $('a').addEventListener('y', h, { once: true });
+$('a').dispatchEvent(new Event('y')); $('a').dispatchEvent(new Event('y')); p('once ' + n);
+var f = L('f'); $('a').addEventListener('z', f); $('a').addEventListener('z', f); $('a').addEventListener('z', f, true);
+$('a').addEventListener('z', function () { throw new Error('gestore'); }); $('a').addEventListener('z', L('dopo'));
+$('a').dispatchEvent(new Event('z')); p('errore e doppioni');
+$('b').addEventListener('k', function () { this.remove(); log.push('b via'); }); $('a').addEventListener('k', L('a'));
+$('c').dispatchEvent(new Event('k', { bubbles: true })); p('percorso fisso');
+var ac = new AbortController(); $('a').addEventListener('s', L('s'), { signal: ac.signal, capture: true });
+$('a').dispatchEvent(new Event('s')); ac.abort(); $('a').dispatchEvent(new Event('s')); p('signal');
+</script></body></html>

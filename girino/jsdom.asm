@@ -48,7 +48,7 @@ section .rodata
 c_proto_element: db "__proto_element", 0
 c_mutset: db "__mutSet", 0
 c_document: db "document", 0
-c_dispatch: db "__dispatch", 0
+c_dispatch: db "__userClick", 0
 c_keyevent: db "__keyEvent", 0
 c_valueattr: db "value", 0
 c_selattr: db "selected", 0

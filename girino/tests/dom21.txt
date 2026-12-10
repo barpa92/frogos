@@ -1,0 +1,11 @@
+dom: input i | focus:i<-
+dom: tabindex d | blur:i<d focus:d<i
+dom: link a | blur:d<a focus:a<d
+dom: non focalizzabili a | 
+dom: clic dentro tabindex d | pointerdown:s:1P mousedown:s:1M blur:a<d focus:d<a pointerup:s:0P mouseup:s:0M click:s:0P
+dom: clic su label i | pointerdown:lb:1P mousedown:lb:1M pointerup:lb:0P mouseup:lb:0M click:lb:0P blur:d<i focus:i<d
+dom: mousedown impedito i | pointerdown:p:1P mousedown:p:1M pointerup:p:0P mouseup:p:0M click:p:0P
+dom: click() non toglie il fuoco i | click:p:0P
+dom: clic fuori BODY | pointerdown:p:1P mousedown:p:1M blur:i<- pointerup:p:0P mouseup:p:0M click:p:0P
+dom: sparito false | pointerdown:via:1P mousedown:via:1M
+dom: blur che sposta a | blur:i<d focus:a<-
