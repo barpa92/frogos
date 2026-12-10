@@ -1,0 +1,19 @@
+a 70 30 60 40 absolute
+b 0 100 200 100 absolute
+d 80 205 80 20 static
+e 12 217 80 16 static
+f 10 246 80 20 static
+g 0 256 80 16 static
+h 3 272 80 16 relative
+pagina altezza=288 sfondo=#ffffff
+TESTO 0 256 8 16 #000000 256 "g"
+RETT 0 0 200 100 #eeeeee
+RETT 70 30 60 40 #ff0000
+TESTO 70 30 8 16 #000000 256 "a"
+RETT 0 100 200 100 #eeeeee
+TESTO 0 100 8 16 #000000 256 "b"
+RETT 80 205 80 20 #00ff00
+TESTO 152 205 8 16 #000000 258 "d"
+TESTO 12 217 8 16 #000000 256 "e"
+TESTO 10 246 7 16 #000000 256 "f"
+TESTO 3 272 8 16 #000000 256 "h"

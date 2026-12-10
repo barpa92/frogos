@@ -1,0 +1,9 @@
+<style>*{margin:0;padding:0}.c{position:relative;width:200px;height:100px;background:#eee}</style>
+<div class=c><div id=a style="position:absolute;left:50%;top:50%;width:60px;height:40px;background:#f00;transform:translate(-50%,-50%) scale(1)">a</div></div>
+<div class=c><div id=b style="position:absolute;top:50%;width:100%;height:100%;transform:translateY(-50%)">b</div></div>
+<div id=d style="width:80px;height:20px;background:#0f0;transform:translate3d(100%, 5px, 0)"><i style="position:absolute;right:0;top:0">d</i></div>
+<div id=e style="width:80px;transform:matrix(1, 0, 0, 1, 12, -3)">e</div>
+<div id=f style="width:80px;height:20px;translate:10px 50%">f</div>
+<div id=g style="width:80px;transform:translateX(50px);transform:none">g</div>
+<div id=h style="position:relative;left:5px;width:80px;transform:rotate(3deg) translateX(-2px)">h</div>
+<script>'abdefgh'.split('').forEach(function(k){var e=document.getElementById(k),r=e.getBoundingClientRect();console.log(k,r.left,r.top,r.width,r.height,getComputedStyle(e).position)})</script>

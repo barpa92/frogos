@@ -3902,6 +3902,49 @@ shift_boxes:
 .r:
     ret
 
+; tr_off: rbx = elemento impaginato, rsi = ultimo elemento di disegno prima di lui -> edx, ecx = spostamento
+; di transform (le percentuali sono del suo riquadro). Tocca anche rax, rsi, r8, r11.
+tr_off:
+    mov r8, [rbx + N_STYLE]
+    xor edx, edx
+    xor ecx, ecx
+    cmp qword [r8 + S_TXP], 0
+    je .r
+    mov r11d, [rbx + N_W]
+    mov eax, [rbx + N_H]
+    cmp byte [r8 + S_ATOM], 0   ; immagini e campi: il loro primo elemento di disegno
+    je .b
+    test rsi, rsi
+    jz .h
+    mov rsi, [rsi + I_NEXT]
+    jmp .i
+.h:
+    mov rsi, [items_head]
+.i:
+    test rsi, rsi
+    jz .b
+    mov r11d, [rsi + I_W]
+    mov eax, [rsi + I_H]
+.b:
+    movsx ecx, word [r8 + S_TYC]
+    imul eax, ecx
+    cdq
+    mov ecx, 100
+    idiv ecx
+    movsx ecx, word [r8 + S_TYP]
+    add ecx, eax
+    push rcx
+    movsx eax, word [r8 + S_TXC]
+    imul eax, r11d
+    cdq
+    mov ecx, 100
+    idiv ecx
+    movsx edx, word [r8 + S_TXP]
+    add edx, eax
+    pop rcx
+.r:
+    ret
+
 ; rel_shift: rdi = elemento relative appena impaginato, rsi = ultimo elemento di disegno prima di lui
 rel_shift:
     push rbx
@@ -3937,6 +3980,10 @@ rel_shift:
 .dy:
     mov r10d, eax
 .go:
+    mov rsi, r12
+    call tr_off
+    add r9d, edx
+    add r10d, ecx
     mov eax, r9d
     or eax, r10d
     jz .r
@@ -4233,8 +4280,20 @@ layout_abs:
     mov rdi, rbx
     xor edx, edx
     call shift_boxes
-    jmp .ymax
 .nob:
+    mov rsi, A_TAIL             ; transform: translate(...)
+    call tr_off
+    mov eax, edx
+    or eax, ecx
+    jz .ymax
+    mov rsi, A_TAIL
+    push rdx
+    push rcx
+    call shift_items
+    pop rcx
+    pop rdx
+    mov rdi, rbx
+    call shift_boxes
 .ymax:
     cmp dword [r12 + S_POS], POS_FIXED
     je .rest

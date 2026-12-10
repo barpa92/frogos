@@ -180,7 +180,7 @@ props:
     db "order", 0, "box-sizing", 0, "overflow", 0, "overflow-x", 0, "overflow-y", 0
     db "border-radius", 0, "grid-template-columns", 0, "grid-column", 0, "grid-column-start", 0
     db "grid-column-end", 0, "inset-inline", 0, "inset-block", 0, "vertical-align", 0, "z-index", 0
-    db "content", 0, "aspect-ratio", 0, 0
+    db "content", 0, "aspect-ratio", 0, "transform", 0, "translate", 0, 0
 align 8
 handlers:
     dq p_color, p_bgcolor, p_bg, p_fontsize, p_weight
@@ -202,7 +202,7 @@ handlers:
     dq p_order, p_boxs, p_over, p_overx, p_overy
     dq p_radius, p_gridcols, p_gcol, p_gcs
     dq p_gce, p_inset_i, p_inset_b, p_valign, p_zindex
-    dq p_content, p_aspect
+    dq p_content, p_aspect, p_transform, p_translate
 colors:
 %macro COL 2
     db %1, 0
@@ -6107,6 +6107,227 @@ p_gcol:                         ; grid-column: inizio [/ fine]
     pop rbx
     ret
 
+; transform: solo gli spostamenti (translate, translateX/Y, translate3d, matrix), anche in mezzo ad altre
+; funzioni; scala e rotazione si ignorano. Il riquadro si sposta dopo l'impaginazione (layout.asm, tr_shift).
+p_transform:
+    push rbx
+    push r12
+    push r13
+    push r14
+    mov rbx, rdi
+    mov r12, rdx
+    mov qword [rbx + S_TXP], 0
+.f:                             ; nome della funzione
+    mov rdx, r12
+    call skip_ws
+    mov r13, rsi
+.n:
+    cmp rsi, r12
+    jae .out
+    cmp byte [rsi], '('
+    je .open
+    inc rsi
+    jmp .n
+.open:
+    mov r14, rsi
+    sub r14, r13                ; lunghezza del nome
+    inc rsi
+    xor r10d, r10d              ; argomento numero
+    mov eax, [r13]
+    or eax, 0x20202020
+    cmp eax, 'tran'
+    je .tr
+    cmp eax, 'matr'
+    jne .skip
+    cmp r14, 6                  ; matrix(a, b, c, d, x, y)
+    jne .skip
+.ma:
+    call .arg
+    cmp r10d, 4
+    jne .ma1
+    add [rbx + S_TXP], ax
+.ma1:
+    cmp r10d, 5
+    jne .ma2
+    add [rbx + S_TYP], ax
+.ma2:
+    inc r10d
+    test r11d, r11d
+    jz .ma
+    jmp .f
+.tr:
+    cmp r14, 10                 ; translateX, translateY, translateZ
+    jne .t2
+    mov al, [r13 + 9]
+    or al, 0x20
+    cmp al, 'x'
+    je .t2
+    cmp al, 'y'
+    jne .skip
+    inc r10d
+.t2:
+    call .arg
+    cmp r10d, 1
+    ja .t3
+    je .ty
+    add [rbx + S_TXP], ax
+    add [rbx + S_TXC], dx
+    jmp .t3
+.ty:
+    add [rbx + S_TYP], ax
+    add [rbx + S_TYC], dx
+.t3:
+    inc r10d
+    test r11d, r11d
+    jz .t2
+    jmp .f
+.skip:                          ; fino alla parentesi che chiude
+    xor ecx, ecx
+.s:
+    cmp rsi, r12
+    jae .out
+    mov al, [rsi]
+    inc rsi
+    cmp al, '('
+    jne .s1
+    inc ecx
+.s1:
+    cmp al, ')'
+    jne .s
+    dec ecx
+    jns .s
+    jmp .f
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+; .arg: un argomento da rsi -> ax = px, dx = %, r11d = 1 se era l'ultimo; rsi dopo la virgola o la parentesi
+.arg:
+    mov rdx, r12
+    call skip_ws
+    mov rcx, rsi
+    xor r8d, r8d
+.a:
+    cmp rcx, r12
+    jae .ae
+    mov al, [rcx]
+    cmp al, '('
+    jne .a1
+    inc r8d
+.a1:
+    cmp al, ')'
+    jne .a2
+    dec r8d
+    js .ae
+.a2:
+    cmp al, ','
+    jne .a3
+    test r8d, r8d
+    jz .ae
+.a3:
+    inc rcx
+    jmp .a
+.ae:
+    push rcx
+.trim:
+    cmp rcx, rsi
+    jbe .te
+    cmp byte [rcx - 1], ' '
+    ja .te
+    dec rcx
+    jmp .trim
+.te:
+    call tr_len
+    pop rcx
+    mov r11d, 1
+    lea rsi, [rcx + 1]
+    cmp rcx, r12
+    jae .last
+    cmp byte [rcx], ','
+    jne .ar
+    xor r11d, r11d
+.ar:
+    ret
+.last:
+    mov rsi, r12
+    ret
+
+; translate: x [y]
+p_translate:
+    push rbx
+    push r12
+    mov rbx, rdi
+    mov r12, rdx
+    mov qword [rbx + S_TXP], 0
+    call token
+    call tr_len
+    mov [rbx + S_TXP], ax
+    mov [rbx + S_TXC], dx
+    mov rsi, rcx
+    mov rdx, r12
+    call token
+    call tr_len
+    mov [rbx + S_TYP], ax
+    mov [rbx + S_TYC], dx
+    pop r12
+    pop rbx
+    ret
+
+; tr_len: rsi..rcx = lunghezza o percentuale, anche negativa -> eax = px, edx = %. Tiene rcx, r9, r10.
+tr_len:
+    push rsi
+    push rcx
+    push r9
+    push r10
+    xor eax, eax
+    xor edx, edx
+    cmp rsi, rcx
+    jae .r
+    xor r10d, r10d
+    cmp byte [rcx - 1], '%'
+    jne .len
+    cmp byte [rsi], '-'         ; css_len non conosce le percentuali negative
+    jne .len
+    inc rsi
+    inc r10d
+.len:
+    push r10
+    call css_len
+    pop r10
+    mov edx, 0
+    jc .zero
+    cmp eax, AUTO
+    je .zero
+    mov ecx, eax
+    and ecx, 0xC0000000
+    cmp ecx, PCT
+    jne .px
+    movzx edx, ax
+    test r10d, r10d
+    jz .p1
+    neg edx
+.p1:
+    xor eax, eax
+    jmp .r
+.px:
+    mov ecx, 30000              ; stanno in una word
+    cmp eax, ecx
+    cmovg eax, ecx
+    neg ecx
+    cmp eax, ecx
+    cmovl eax, ecx
+    jmp .r
+.zero:
+    xor eax, eax
+.r:
+    pop r10
+    pop r9
+    pop rcx
+    pop rsi
+    ret
+
 p_inset_i:                      ; inset-inline: sinistra [destra]
     push rbx
     mov rbx, rdi
@@ -7245,6 +7466,17 @@ style_tree:
     jz .noaud
     mov byte [r12 + S_DISPLAY], D_INLINE
 .noaud:
+    cmp qword [r12 + S_TXP], 0  ; transform: contenitore degli absolute e spostato dopo, come relative
+    je .notr
+    cmp dword [r12 + S_POS], POS_STATIC
+    jne .notr
+    mov dword [r12 + S_POS], POS_RELATIVE
+    mov eax, AUTO
+    mov [r12 + S_TOP], eax
+    mov [r12 + S_RIGHT], eax
+    mov [r12 + S_BOTTOM], eax
+    mov [r12 + S_LEFT], eax
+.notr:
     mov eax, [r12 + S_FLAGS]    ; opacity: 0 e visibility: hidden: spazio si', disegno no (item_boxes)
     test eax, SF_OPAC0
     jz .vis

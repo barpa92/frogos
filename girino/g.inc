@@ -158,6 +158,10 @@ S_PPFIX     equ 292             ; byte: imbottiture gia' tradotte (flex, absolut
 S_ATOM      equ 293             ; byte: impaginato da flow_atomic (il riquadro viene dalla lista di disegno)
 S_BOXED     equ 294             ; byte: impaginato da layout_block (N_X.. gia' a posto)
 S_INVIS     equ 295             ; byte: opacity 0, sua o di un antenato: occupa spazio ma non si disegna
+S_TXP       equ 296             ; translate di transform: word con segno, x in px e in % del riquadro,
+S_TXC       equ 298
+S_TYP       equ 300             ; y in px e in %
+S_TYC       equ 302
 S_SIZEOF    equ 304
 JC_START    equ 0
 JC_END      equ 1
