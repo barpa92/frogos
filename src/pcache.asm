@@ -35,6 +35,7 @@ PC_MIN      equ 1 << 14             ; voci della tabella: almeno...
 PC_MAX      equ 1 << 21             ; ...e al massimo
 PTE_P       equ 1
 PTE_COW     equ 1 << 9
+PTE_SHARED  equ 1 << 11
 PTE_FILE_B  equ 52                  ; PTE assente: pagina di un file (vedi sopra)
 FS_MAX      equ 4096                ; slot dei file mappati (12 bit nella PTE)
 PG_MAX      equ 1 << 24             ; pagine di un file nella PTE (64 GiB)
@@ -44,6 +45,8 @@ extern kmalloc, kfree, pmm_alloc, pmm_free, pmm_share, pmm_refs
 extern pmm_total_frames, pmm_free_frames, vmm_map, ext2_kpread, yield_disk
 extern vmm_pte, nx_mask, cur_task, disk_owner, disk_lock, disk_unlock, inode_put
 global pc_mmap, pc_purge, pc_shrink, pc_live, pc_hits, pc_misses
+extern inode_new, pmm_alloc_zero, shm_pages
+global pc_anon
 global pc_fault, fs_ref, fs_put, fs_gc, pc_faults
 
 section .bss
@@ -593,6 +596,84 @@ pc_mmap:
     pop rbx
     ret
 
+; pc_anon: rdi = indirizzo, rsi = byte (pagine intere) -> memoria anonima
+; MAP_SHARED: PTE pigre di un inode DEV_SHM senza nome, con la tabella dei
+; frame vuota. Il primo accesso, di chiunque l'abbia ereditata con fork, crea
+; il frame (pc_fault); senza piu' PTE pigre l'inode sparisce, e i frame restano
+; a chi li mappa. -> rax = 0 o -ENOMEM (chi chiama toglie quanto mappato)
+pc_anon:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    mov r12, rdi
+    mov r13, rsi
+    shr r13, 12                     ; pagine
+    cmp r13, PG_MAX
+    ja .nomem
+    mov edi, S_IFREG | 0o600
+    call inode_new
+    test rax, rax
+    jz .nomem
+    mov rbx, rax
+    mov qword [rbx + I_DEV], DEV_SHM
+    lea rdi, [r13*8]
+    call kmalloc
+    test rax, rax
+    jz .drop
+    mov [rbx + I_DATA], rax
+    mov rdi, rax
+    mov rcx, r13
+    xor eax, eax
+    rep stosq
+    lea rax, [r13*8]
+    mov [rbx + I_CAP], rax
+    mov rax, r13
+    shl rax, 12
+    mov [rbx + I_SIZE], rax
+    mov rdi, rbx
+    call fs_get
+    cmp eax, -1
+    je .drop
+    mov ebp, eax
+    xor r14d, r14d
+.l:
+    cmp r14, r13
+    jae .ok
+    mov rdx, r14
+    shl rdx, 28
+    mov eax, ebp
+    shl rax, 12
+    or rdx, rax
+    bts rdx, PTE_FILE_B
+    or rdx, PTE_LAZY | PTE_U        ; i permessi veri li mette apply_prot
+    mov rdi, r14
+    shl rdi, 12
+    add rdi, r12
+    xor esi, esi
+    call vmm_map
+    test rax, rax
+    jnz .nomem                      ; l'inode lo rende fs_gc
+    inc qword [fs_count + rbp*8]
+    inc r14
+    jmp .l
+.ok:
+    xor eax, eax
+    jmp .out
+.drop:
+    mov rdi, rbx
+    call inode_put
+.nomem:
+    mov rax, -ENOMEM
+.out:
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
 ; pc_lfill: come pc_fill, col lock del disco: il buffer di lettura (pc_stage)
 ; e' uno solo, e chi legge puo' dormire; si rilegge solo se la pagina manca
 ; ancora (un altro thread puo' averla portata nel frattempo).
@@ -725,6 +806,8 @@ pc_fault:
     mov rdi, [fs_inode + r14*8]
     test rdi, rdi
     jz .no
+    cmp qword [rdi + I_DEV], DEV_SHM
+    je .shm
     mov rsi, r15
     call pc_find
     test rax, rax
@@ -801,6 +884,30 @@ pc_fault:
 .nn:
     inc ebp
     jmp .near
+.shm:                               ; memoria anonima condivisa (pc_anon)
+    mov rbp, [rdi + I_DATA]
+    lea rbp, [rbp + r15*8]
+    cmp qword [rbp], 0
+    jne .shave
+    call pmm_alloc_zero
+    test rax, rax
+    jz .no
+    mov [rbp], rax
+    inc qword [shm_pages]
+.shave:
+    mov rdi, [rbp]
+    call pmm_share                  ; un proprietario in piu': questa PTE
+    jc .no
+    mov rdx, [rbp]
+    or rdx, PTE_P | PTE_U | PTE_SHARED
+    mov rcx, [nx_mask]
+    or rcx, PTE_W
+    and rcx, r13
+    or rdx, rcx
+    mov [rbx], rdx
+    invlpg [r12]
+    mov edi, r14d
+    call fs_put
 .again:
     mov eax, 1
     jmp .out

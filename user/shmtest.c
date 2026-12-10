@@ -2,6 +2,9 @@
 // e un file di /tmp mappato condiviso.
 #define _GNU_SOURCE
 #include <stdio.h>
+#include <errno.h>
+#include <time.h>
+#include <linux/futex.h>
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
@@ -9,7 +12,47 @@
 #include <sys/wait.h>
 #include <sys/syscall.h>
 
+// memoria anonima condivisa: le pagine nascono al primo accesso di chiunque
+static int anonima(void) {
+    size_t n = 25 << 20;
+    char *m = mmap(0, n, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (m == MAP_FAILED) return 0;
+    m[0] = 'P';                                      // toccata prima della fork
+    int *fx = (int *)(m + 3 * 4096);                 // mai toccata prima della fork
+    pid_t p = fork();
+    if (p == 0) {
+        if (m[0] != 'P') _exit(1);
+        struct timespec t = {5, 0};
+        if (syscall(SYS_futex, fx, 0, 0, &t, 0, 0) < 0 && errno == ETIMEDOUT) _exit(2);
+        if (*fx != 7) _exit(3);
+        strcpy(m + n - 4096, "dal figlio");
+        m[0] = 'F';
+        pid_t q = fork();                            // anche il nipote
+        if (q == 0) { m[5 * 4096] = 'N'; _exit(0); }
+        waitpid(q, 0, 0);
+        _exit(0);
+    }
+    usleep(300000);
+    *fx = 7;
+    syscall(SYS_futex, fx, 1, 1, 0, 0, 0);
+    int st = -1;
+    waitpid(p, &st, 0);
+    int ok = st == 0 && m[0] == 'F' && m[5 * 4096] == 'N' && m[9 * 4096] == 0
+             && strcmp(m + n - 4096, "dal figlio") == 0;
+    madvise(m, 4096, MADV_DONTNEED);                 // condivisa: il contenuto resta
+    ok = ok && m[0] == 'F';
+    if (!ok) printf("anonima: stato %x\n", st);
+    return munmap(m, n) == 0 && ok;
+}
+
 int main(void) {
+    int ok7 = anonima();
+    for (int i = 0; i < 200; i++) {                  // niente perdite: 5 GB in tutto
+        char *m = mmap(0, 25 << 20, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        if (m == MAP_FAILED) { ok7 = 0; break; }
+        for (int k = 0; k < 25 << 20; k += 4096) m[k] = 1;
+        munmap(m, 25 << 20);
+    }
     int fd = syscall(SYS_memfd_create, "prova", 0);
     if (fd < 0) { perror("memfd_create"); return 1; }
     if (ftruncate(fd, 3 * 4096 + 100) < 0) { perror("ftruncate"); return 1; }
@@ -41,7 +84,7 @@ int main(void) {
     read(f2, b2, 10);
     int ok6 = strcmp(b2, "Z123456789") == 0;
     munmap(a, 4 * 4096); munmap(b, 4096); close(fd);
-    printf("shm: %d %d %d %d %d %d\n", ok1, ok2, ok3, ok4, ok5, ok6);
-    puts(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 ? "SHM OK" : "SHM FALLITO");
+    printf("shm: %d %d %d %d %d %d %d\n", ok1, ok2, ok3, ok4, ok5, ok6, ok7);
+    puts(ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 ? "SHM OK" : "SHM FALLITO");
     return 0;
 }

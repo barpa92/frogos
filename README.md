@@ -198,6 +198,8 @@ sta **dentro il kernel**, in assembly. Un programma apre il socket
 kernel. Ogni richiesta e' una chiamata di sistema eseguita subito: nessun
 cambio di contesto tra chi disegna e chi mostra, nessun processo "server".
 
+- **memoria anonima condivisa** (`pc_anon` in `src/pcache.asm`): `mmap(MAP_SHARED | MAP_ANONYMOUS)` resta in comune
+  coi processi creati con fork; ogni pagina nasce al primo accesso di chiunque (prova: `shmtest`);
 - **memoria condivisa** (`src/shm.asm`): `memfd_create` e `mmap(MAP_SHARED)`
   veri. I pixel di una finestra non si copiano mai: il compositore li legge
   dalle stesse pagine fisiche in cui il programma li scrive;

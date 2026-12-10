@@ -584,7 +584,27 @@ futex_key:
     jz .virt
     mov rcx, [rax]
     test cl, 1
+    jnz .there
+    bt rcx, 52                  ; pagina condivisa che questo processo non ha
+    jnc .virt                   ; ancora toccato: prima la si fa arrivare
+    push rdi
+    push rsi
+    push rdx
+    push rax                    ; la PTE
+    sub rsp, 8
+    mov rsi, rdi
+    mov rdi, rsp
+    mov edx, 4
+    call copy_from_user
+    add rsp, 8
+    pop rax
+    pop rdx
+    pop rsi
+    pop rdi
+    mov rcx, [rax]
+    test cl, 1
     jz .virt
+.there:
     test ecx, FUTEX_SHPTE
     jz .virt
     mov rax, 0x000FFFFFFFFFF000

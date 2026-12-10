@@ -18,7 +18,7 @@ bits 64
 
 extern putc, puts, put_dec, put_hex, getc
 extern sys_inotify_init, sys_inotify_init1, sys_inotify_add_watch, sys_inotify_rm_watch
-extern fs_gc, fs_put
+extern fs_gc, fs_put, pc_anon
 extern pmm_alloc_zero, pmm_free, vmm_map, vmm_unmap
 extern cur_kstack_top, uaccess_fixup, ticks, cur_task, timer_chan, tty_fg_pgrp, mticks
 extern do_exit, getc, kbd_avail, sleep_on, wakeup, signal_pending, signal_deliver, isr_return
@@ -1252,8 +1252,8 @@ sys_mmap:
     cmp rax, -4095
     jae .out
     mov r14, rax
-    mov [mmap_flags], rcx
 .anon:
+    mov [mmap_flags], rcx
     lea r13, [rsi + PAGE_SIZE - 1]
     and r13, -PAGE_SIZE         ; lunghezza in pagine intere
     jz .nomem_pop
@@ -1297,6 +1297,21 @@ sys_mmap:
     mov [mm_val], rax
     test r14, r14
     jnz .file
+    test qword [mmap_flags], MAP_SHARED
+    jz .private
+    cmp qword [mmap_prot], 0    ; condivisa coi figli: pagine di un file senza
+    jne .shanon                 ; nome, create al primo accesso di chiunque
+    cmp r13, 1 << 30            ; (le riserve enormi PROT_NONE restano riserve)
+    ja .private
+.shanon:
+    mov rdi, rbx
+    mov rsi, r13
+    call pc_anon
+    test rax, rax
+    jz .done
+    mov r12, r13
+    jmp .undo
+.private:
     cmp qword [mmap_prot], 0    ; riserva anonima PROT_NONE (i motori JavaScript
     jne .page                   ; ne fanno anche di 16 GiB): nessuna PTE, le
     mov rdi, rbx                ; crea mprotect quando servono. Si annota fra
@@ -2145,6 +2160,8 @@ sys_madvise:
     jz .next
     test cl, PTE_U
     jz .next
+    test ecx, PTE_SHARED        ; condivisa: il contenuto resta (come Linux)
+    jnz .next
     mov rdx, rcx                ; permessi che restano: W (anche se COW), U, NX
     and edx, PTE_W | PTE_U
     test ecx, 1 << 9
