@@ -3142,9 +3142,7 @@ next_cell:
     cmp byte [rcx + S_DISPLAY], D_NONE
     je .next
     cmp dword [rcx + S_POS], POS_ABSOLUTE
-    jae .next
-    test dword [rcx + S_FLAGS], SF_VHIDDEN
-    jz .ret
+    jb .ret
 .next:
     mov rax, [rax + N_NEXT]
     jmp .l
@@ -3856,8 +3854,8 @@ layout_abs:
     jae .done
     mov rbx, [abs_node + r15 * 8]
     mov r12, [rbx + N_STYLE]
-    test dword [r12 + S_FLAGS], SF_CLIP0 | SF_OPAC0 ; nascosto ai soli occhi, o livello invisibile
-    jnz .skip                   ; sopra un'etichetta (opacity: 0): non si disegna
+    test dword [r12 + S_FLAGS], SF_CLIP0    ; nascosto ai soli occhi: non si disegna
+    jnz .skip
     mov eax, [r12 + S_WIDTH]    ; 1x1 px (o 0): idem (sr-only, visually-hidden)
     cmp eax, 1
     jbe .skip
@@ -4113,6 +4111,10 @@ layout_abs:
 .ymax:
     cmp dword [r12 + S_POS], POS_FIXED
     je .rest
+    test dword [r12 + S_FLAGS], SF_VHIDDEN  ; menu nascosti: non allungano la pagina
+    jnz .rest
+    cmp byte [r12 + S_INVIS], 0
+    jne .rest
     mov eax, [rbx + N_Y]
     add eax, [rbx + N_H]
     cmp eax, [abs_maxy]
@@ -4699,6 +4701,9 @@ fix_items:
 ; campi, elementi in riga); gli elementi di ::before/::after passano al loro elemento (clic)
 item_boxes:
     push rbx
+    push r12
+    push r13
+    xor r12d, r12d              ; elemento di disegno prima di questo
     mov rbx, [items_head]
 .l:
     test rbx, rbx
@@ -4725,14 +4730,39 @@ item_boxes:
     mov r9d, [rbx + I_H]
     call box_union
 .ps:
+    test rsi, rsi               ; invisibile: il riquadro resta, l'elemento di disegno no
+    jz .ps2
+    test dword [rsi + S_FLAGS], SF_VHIDDEN
+    jnz .drop
+    cmp byte [rsi + S_INVIS], 0
+    je .ps2
+.drop:
+    mov rax, [rbx + I_NEXT]
+    test r12, r12
+    jz .dh
+    mov [r12 + I_NEXT], rax
+    jmp .dt
+.dh:
+    mov [items_head], rax
+.dt:
+    test rax, rax
+    jnz .dn
+    mov [items_tail], r12
+.dn:
+    mov rbx, rax
+    jmp .l
+.ps2:
     test dword [rdi + N_NFLAGS], NF_PSEUDO
     jz .n
     mov rdi, [rdi + N_PARENT]
     mov [rbx + I_NODE], rdi
 .n:
+    mov r12, rbx
     mov rbx, [rbx + I_NEXT]
     jmp .l
 .d:
+    pop r13
+    pop r12
     pop rbx
     ret
 

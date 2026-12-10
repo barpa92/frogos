@@ -6569,6 +6569,11 @@ style_node:
     mov [r13 + S_BCOLOR], eax
     mov eax, [r12 + S_LH]
     mov [r13 + S_LH], eax
+    mov eax, [r12 + S_FLAGS]    ; visibility si eredita
+    and eax, SF_VHIDDEN
+    mov [r13 + S_FLAGS], eax
+    mov al, [r12 + S_INVIS]
+    mov [r13 + S_INVIS], al
     mov eax, [r12 + S_FILL]         ; SVG: fill, stroke, stroke-width
     mov [r13 + S_FILL], eax
     mov eax, [r12 + S_STROKE]
@@ -7266,16 +7271,19 @@ style_tree:
     jz .noaud
     mov byte [r12 + S_DISPLAY], D_INLINE
 .noaud:
-    test dword [r12 + S_FLAGS], SF_VHIDDEN
-    jnz .hide
-    mov eax, [r12 + S_FLAGS]    ; opacity: 0 anche nel flusso (pannelli che compaiono al passaggio del
-    and eax, SF_OPAC0 | SF_ANIM ; mouse), ma non se un'animazione lo deve far apparire
-    cmp eax, SF_OPAC0
-    jne .vis
+    mov eax, [r12 + S_FLAGS]    ; opacity: 0 e visibility: hidden: spazio si', disegno no (item_boxes)
+    test eax, SF_OPAC0
+    jz .vis
+    cmp dword [r12 + S_POS], POS_ABSOLUTE
+    je .hide
+    cmp dword [r12 + S_POS], POS_FIXED
+    je .hide
+    test eax, SF_ANIM           ; un'animazione lo deve far apparire: si vede
+    jnz .vis
     cmp byte [r12 + S_DISPLAY], D_INLINE    ; in riga resta (spesso e' l'inizio di un'animazione)
     je .vis
 .hide:
-    mov byte [r12 + S_DISPLAY], D_NONE
+    mov byte [r12 + S_INVIS], 1
 .vis:
     cmp byte [r12 + S_DISPLAY], D_NONE
     je .out                     ; invisibile: i figli non servono

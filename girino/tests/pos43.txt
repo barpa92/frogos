@@ -1,0 +1,4 @@
+dom: 0,88,50,60 0,0,800,40 visible
+pagina altezza=148 sfondo=#ffffff
+TESTO 68 0 53 16 #000000 257 "visibile"
+TESTO 0 72 32 16 #000000 256 "dopo"
