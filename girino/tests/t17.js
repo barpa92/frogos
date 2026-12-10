@@ -322,3 +322,9 @@ console.log('nt err', new NE('x') instanceof NE, NA.name, (function nome() {}).n
   Object.defineProperty(globalThis, "accGlob", { configurable: true, get: function () { return v + (this === globalThis ? 1 : 100); }, set: function (x) { v = x * 2; } });
   var a = accGlob; accGlob = 10; console.log("accessore globale", a, accGlob, typeof accGlob, globalThis.accGlob);
 })();
+// proprieta' del numero 0 (tutti i bit a zero: non e' un puntatore)
+(function () {
+  var z = 0, k = "", i = 3; z[k] = 1; z.a = 2; z[i] = 4; z["b" + i] = 5; z[{}] = 6; z[k] += 1; z.c++; delete z[k];
+  console.log("zero", z[k], z.a, z[i], z["b3"], z[null], typeof z["toFixed"], z["toFixed"](2), Object.keys(z).length, (0)["constructor"] === Number);
+  try { console.log("in", "a" in z); } catch (e) { console.log(e.name); }
+})();

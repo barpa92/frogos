@@ -1574,6 +1574,8 @@ set_index:
     mov rsi, rax
     mov rdi, rbx
     mov rax, rbx
+    test rax, rax               ; il numero 0, non un puntatore
+    jz .tagged
     shr rax, 48
     jnz .tagged                 ; gia' un valore con marcatore
     mov rcx, OBJ_TAG
