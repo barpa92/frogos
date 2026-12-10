@@ -3741,6 +3741,11 @@ run_text:
 ; ---- avvio del mondo dei documenti ----
 js_dom_init:
     mov qword [focus_node], 0
+    xor eax, eax                ; i prototipi della pagina di prima puntano a un heap gia' svuotato
+    lea rdi, [proto_map]
+    mov ecx, 7
+    rep stosq
+    mov [mut_on], rax
     push rbx
     push r12
     lea rax, [dom_hook_get]

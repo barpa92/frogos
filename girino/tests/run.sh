@@ -36,4 +36,6 @@ pix girino/tests/pos9.html 50,60,80007f 50,80,660000 50,100,7f8000 50,120,ff0000
 pix girino/tests/dom18.html 5,45,666666 200,50,666666
 # SVG in linea: rect (attributo e CSS), circle currentColor, contorni di line e path ereditati
 pix girino/tests/svg1.html 30,65,ff0000 30,40,0000ff 10,62,008000 5,92,ffff00 20,80,ff00ff 60,50,ffffff
+# due pagine di fila nella stessa scheda
+python3 girino/tests/nav.py "$G" || bad=1
 exit $bad
