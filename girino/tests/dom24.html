@@ -1,0 +1,12 @@
+<html><body style="margin:0"><div id=a style="width:300px"></div>
+<script>
+// misure subito dopo una modifica (impaginazione sincrona)
+function p() { console.log('dom: ' + Array.prototype.join.call(arguments, ' ')); }
+var a = document.getElementById('a'), d = document.createElement('div');
+d.style.width = '120px'; d.style.height = '40px'; a.appendChild(d);
+p('inserito', d.offsetWidth, d.offsetHeight, a.offsetHeight);
+d.style.height = '90px'; var r = d.getBoundingClientRect(); p('cambiato', r.height, r.bottom, a.clientHeight);
+d.style.display = 'none'; p('nascosto', d.offsetWidth, d.getBoundingClientRect().height, a.offsetHeight);
+d.style.display = ''; d.style.position = 'fixed'; d.style.left = (innerWidth - d.offsetWidth) / 2 + 'px'; p('centrato', d.getBoundingClientRect().left * 2 + d.offsetWidth === innerWidth);
+a.remove(); p('staccato', a.getBoundingClientRect().width);
+</script></body></html>

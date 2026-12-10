@@ -981,6 +981,8 @@ get_member:
     pop rdi
     test rax, rax
     jnz .ret
+    cmp edx, 1                  ; il numero 0 ha tutti i bit a zero: conta edx
+    je .ret
 .plain:
     cmp rdi, [global_obj]       ; window.x: le variabili globali (var,
     jne .plain2                 ; function, librerie) sono sue proprieta'

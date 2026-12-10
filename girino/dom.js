@@ -530,7 +530,7 @@ function getComputedStyle(el) {
   o.display = d;
   o.position = __csPos[n[2]] || 'static';
   o.top = __csLen(n[3]); o.right = __csLen(n[4]); o.bottom = __csLen(n[5]); o.left = __csLen(n[6]);
-  var w = el.offsetWidth, h = el.offsetHeight;
+  var w = __rect(el, 1), h = w ? w[3] : 0; w = w ? w[2] : 0;      // senza reimpaginare: si chiama spesso per altro
   o.width = w > 0 ? w + 'px' : __csLen(n[7]); o.height = h > 0 ? h + 'px' : __csLen(n[8]);
   o.backgroundColor = __csCol(n[9]); o.color = __csCol(n[10]);
   o.zIndex = n[11] === 2147483647 ? 'auto' : String(n[11]);
@@ -1365,13 +1365,13 @@ IntersectionObserver.prototype.disconnect = function () { this.__t = []; __obsOf
 IntersectionObserver.prototype.takeRecords = function () { var q = this.__q; this.__q = []; return q; };
 IntersectionObserver.prototype.__check = function () {
   var b, m = this.__m, i, j, t, r, x0, y0, x1, y1, w, h, on, q, k, l = this.__t, th = this.thresholds, L, T, R, B;
-  if (this.root && this.root.nodeType === 1) b = __rect(this.root); else b = [0, 0, innerWidth, innerHeight];
+  if (this.root && this.root.nodeType === 1) b = __rect(this.root, 1); else b = [0, 0, innerWidth, innerHeight];
   if (b) {
     w = function (v, d) { return v.charAt(v.length - 1) === '%' ? parseFloat(v) * d / 100 : parseFloat(v); };
     T = b[1] - w(m[0], b[3]); R = b[0] + b[2] + w(m[1], b[2]); B = b[1] + b[3] + w(m[2], b[3]); L = b[0] - w(m[3], b[2]);
   }
   for (i = 0; i < l.length; i++) {
-    t = l[i]; r = b ? __rect(t.el) : null; on = false; q = 0;
+    t = l[i]; r = b ? __rect(t.el, 1) : null; on = false; q = 0;
     if (r) {
       x0 = Math.max(L, r[0]); y0 = Math.max(T, r[1]); x1 = Math.min(R, r[0] + r[2]); y1 = Math.min(B, r[1] + r[3]);
       on = x1 >= x0 && y1 >= y0;
@@ -1420,7 +1420,7 @@ ResizeObserver.prototype.disconnect = function () { this.__t = []; __obsOff(__ro
 ResizeObserver.prototype.__check = function () {
   var q = [], l = this.__t, i, t, r;
   for (i = 0; i < l.length; i++) {
-    t = l[i]; r = __rect(t.el) || [0, 0, 0, 0];
+    t = l[i]; r = __rect(t.el, 1) || [0, 0, 0, 0];
     if (r[2] === t.w && r[3] === t.h) continue;
     t.w = r[2]; t.h = r[3]; q.push(new ResizeObserverEntry(t.el, r));
   }

@@ -65,6 +65,9 @@ g_scale:    resd 1
 g_color:    resd 1
 g_bold:     resd 1
 scroll:     resd 1
+alignb 8
+sync_t0:    resq 1              ; layout_sync: inizio del secondo in corso e ms gia' spesi
+sync_ms:    resq 1
 mods:       resd 1
 locked:     resd 1
 rep_key:    resd 1
@@ -1406,6 +1409,76 @@ view_h:                         ; -> eax altezza della pagina visibile (unita' d
     cdq
     idiv dword [zoom]
 .r:
+    ret
+
+; layout_sync: lo script chiede una misura e il DOM e' cambiato: si impagina subito, come i browser.
+; Al massimo SYNC_MS millisecondi ogni secondo: chi alterna scritture e misure riceve quelle di prima.
+; Conserva tutti i registri generali
+SYNC_MS     equ 300
+global layout_sync
+layout_sync:
+    cmp byte [dom_dirty], 0
+    jne .go
+    ret
+.go:
+    push rax
+    push rcx
+    push rdx
+    push rbx
+    push rsi
+    push rdi
+    push rbp
+    push r8
+    push r9
+    push r10
+    push r11
+    push r12
+    push r13
+    push r14
+    push r15
+    call now_ms
+    mov r12, rax
+    mov rcx, rax
+    sub rcx, [sync_t0]
+    cmp rcx, 1000
+    jb .w
+    mov [sync_t0], rax
+    mov qword [sync_ms], 0
+.w:
+    cmp qword [sync_ms], SYNC_MS
+    jae .out
+    mov byte [dom_dirty], 0
+    cmp dword [win_h], 0
+    je .run
+    call relayout
+    mov byte [dirty], 1
+    jmp .t
+.run:                           ; --run: niente finestra
+    mov rdi, [dom_root]
+    test rdi, rdi
+    jz .out
+    mov esi, [view_w]
+    call page_layout_sh
+.t:
+    call now_ms
+    sub rax, r12
+    add [sync_ms], rax
+.out:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop r11
+    pop r10
+    pop r9
+    pop r8
+    pop rbp
+    pop rdi
+    pop rsi
+    pop rbx
+    pop rdx
+    pop rcx
+    pop rax
     ret
 
 ; scroll_js: lo script ha cambiato [scroll]

@@ -1,0 +1,5 @@
+dom: inserito 120 40 40
+dom: cambiato 90 90 90
+dom: nascosto 0 0 0
+dom: centrato true
+dom: staccato 0

@@ -31,7 +31,7 @@ extern nat_media_open, nat_media_info, nat_media_play, nat_media_stop, nat_media
 extern req_method, req_headers, req_body, req_blen, resp_status, resp_hdr, resp_hlen, final_url
 extern doc_ref, report_prefixed, trace_calls, css_collect, css_scope
 extern data_decode, intern_bytes
-extern url_same_doc, scroll, scroll_js, view_w, media_h, css_gen
+extern layout_sync, url_same_doc, scroll, scroll_js, view_w, media_h, css_gen
 extern fetch, url_resolve, copy_cstr, cur_url, win_w, win_h, page_h, num_to_str, js_typeof
 
 %macro DEFN 3
@@ -1380,17 +1380,43 @@ JSCALL g_outerhtml, "__outerHTML"
 JSCALL g_classlist, "__classList"
 JSCALL g_dataset, "__dataset"
 
+; has_box: rdi = nodo -> eax = -1 se ha un riquadro nell'ultima impaginazione, 0 altrimenti
+has_box:
+    xor eax, eax
+    mov rcx, [rdi + N_STYLE]
+    test rcx, rcx
+    jz .r
+    cmp [rcx + S_NODE], rdi
+    jne .r
+    mov edx, [css_gen]
+    cmp [rcx + S_GEN], edx
+    jne .r
+    cmp byte [rcx + S_DISPLAY], D_NONE
+    je .r
+    dec eax
+.r:
+    ret
 g_offw:
-    mov eax, [rdi + N_W]
+    call layout_sync
+    call has_box
+    and eax, [rdi + N_W]
     jmp v_num_u
 g_offh:
-    mov eax, [rdi + N_H]
+    call layout_sync
+    call has_box
+    and eax, [rdi + N_H]
     jmp v_num_u
 g_offx:
-    movsxd rax, dword [rdi + N_X]   ; con segno: caroselli e voci spinte fuori a sinistra
+    call layout_sync
+    call has_box
+    and eax, [rdi + N_X]
+    cdqe                        ; con segno: caroselli e voci spinte fuori a sinistra
     jmp v_num_s
 g_offy:
-    movsxd rax, dword [rdi + N_Y]
+    call layout_sync
+    call has_box
+    and eax, [rdi + N_Y]
+    cdqe                        ; con segno: caroselli e voci spinte fuori a sinistra
 v_num_s:
     cvtsi2sd xmm0, rax
     movq rax, xmm0
@@ -2766,6 +2792,10 @@ nat_cstyle:
 ; __rect(el) -> [x, y, larghezza, altezza] rispetto alla finestra, null se l'elemento non ha un riquadro
 ; nell'ultima impaginazione (display:none, staccato, appena inserito)
 nat_rect:
+    cmp rdx, 2                  ; __rect(el, 1): com'e' ora, senza reimpaginare (osservatori)
+    jae nat_rect0
+    call layout_sync
+nat_rect0:
     mov rdi, [rsi]
     call unwrap
     test rax, rax
