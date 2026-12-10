@@ -13,6 +13,8 @@ HEAP_SIZE   equ 2 << 30         ; spazio di indirizzi: le pagine arrivano all'us
 HEAP_SOFT   equ 640 << 20       ; oltre, si raccoglie piu' spesso invece di crescere
 MAXPAGES    equ HEAP_SIZE >> 12
 MSTACK_N    equ 4 << 20
+SPANS_N     equ MAXPAGES / 2 + 1 ; tratti liberi: tutti (al peggio una pagina si' e una no)
+SPAN_BIG    equ 8               ; da 8 pagine in su stanno in testa all'elenco
 GEN_STACK_SZ equ 256*1024
 JS_STACK_SZ  equ 40*1024*1024
 G_STACK_O   equ 48
@@ -89,7 +91,7 @@ gc_init:
     mov [markmap], rax
     MMAP MSTACK_N*8
     mov [mstack], rax
-    MMAP 8192*8
+    MMAP SPANS_N*8
     mov [spans], rax
     mov qword [gc_top], 1
     mov qword [gc_hint], 1
@@ -275,6 +277,11 @@ find_pages_b:
     mov rsi, [spans]
     mov rdi, [sp_n]
     xor eax, eax
+    cmp ecx, 1                  ; una pagina: dall'ultimo tratto, senza cercare
+    jne .s
+    test rdi, rdi
+    jz .top
+    lea rax, [rdi - 1]
 .s:
     cmp rax, rdi
     jae .top
@@ -779,6 +786,7 @@ gc_run:
     mov rsi, [pg_class]
     mov rdi, [spans]
     xor r8d, r8d                ; quanti
+    xor r10d, r10d              ; di cui grandi
     mov rbx, 1
     mov r9, [gc_top]
 .sp:
@@ -798,9 +806,17 @@ gc_run:
     sub rdx, rcx                ; lunghezza
     shl rcx, 20
     or rcx, rdx
-    cmp r8d, 8192
-    jae .spd
+    cmp edx, SPAN_BIG
+    jb .spa
+    mov rax, [rdi + r10*8]      ; il primo dei piccoli va in fondo
+    mov [rdi + r10*8], rcx
+    inc r10d
+    cmp r8d, r10d
+    jb .spg
+    mov rcx, rax
+.spa:
     mov [rdi + r8*8], rcx
+.spg:
     inc r8d
     jmp .sp
 .spn:
