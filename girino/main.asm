@@ -46,9 +46,15 @@ s_q:        db ' "', 0
 m_open:     db "girino: non riesco ad aprire il file", 0
 o_tree:     db "--tree", 0
 s_text:     db "#text ", 0
+; le applicazioni: girino lanciato con un altro nome (link in /bin) e' un'altra applicazione.
+; Tabella nome -> funzione (edi = argc, rsi = argv); per aggiungerne una basta una riga.
+app_tab:    dq a_loto, loto_main
+            dq 0
+a_loto:     db "loto", 0
 
 section .text
 extern media_pcm
+extern loto_main
 extern shot_fd
 extern vp8_ivf, vp8_webm, opus_webm, img_decode, ui_shot, font_load, x509_set_ca, tls_insecure
 extern keymap_path
@@ -119,6 +125,15 @@ _start:
 .tdone:
     lea rdi, [r13 + r12 * 8 + 8]
     mov [env_ptr], rdi
+    mov rdi, [r13]              ; il nome con cui e' stato lanciato: un'applicazione?
+    call app_find
+    test rax, rax
+    jz .browser
+    mov edi, r12d
+    mov rsi, r13
+    jmp rax
+.browser:
+    mov rdi, [env_ptr]
     call env_tls
     xor edi, edi                ; senza argomenti: la finestra, pagina iniziale
     cmp r12, 1
@@ -546,6 +561,43 @@ _start:
 .gui:
     lea rsi, [r13 + r12*8 + 8]
     jmp gui_main
+
+; app_find: rdi = argv[0] -> rax = funzione dell'applicazione con quel nome base (0 = il browser)
+app_find:
+    mov rsi, rdi
+.b:
+    mov al, [rdi]
+    test al, al
+    jz .t
+    inc rdi
+    cmp al, '/'
+    jne .b
+    mov rsi, rdi
+    jmp .b
+.t:
+    lea r8, [app_tab]
+.n:
+    mov rdx, [r8]
+    test rdx, rdx
+    jz .no
+    xor ecx, ecx
+.c:
+    mov al, [rsi + rcx]
+    cmp al, [rdx + rcx]
+    jne .x
+    test al, al
+    jz .y
+    inc ecx
+    jmp .c
+.x:
+    add r8, 16
+    jmp .n
+.y:
+    mov rax, [r8 + 8]
+    ret
+.no:
+    xor eax, eax
+    ret
 
 ; out_hex: eax -> #rrggbb
 out_hex:

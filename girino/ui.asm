@@ -141,6 +141,8 @@ s_reload:   db "R", 0
 extern fix_items
 section .text
 global gui_main, cur_url, win_w, win_h, adv_char, font_adv_init, font_load
+; per le applicazioni (app.asm): il disegno di girino su un altro buffer
+global pix, clip_x0, clip_x1, clip_y0, clip_y1, g_color, g_scale, g_prop, g_fs, g_bold, fill_rect, draw_text
 
 ; ============================================================================
 ;  Protocollo Wayland
