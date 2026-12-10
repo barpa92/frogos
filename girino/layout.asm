@@ -2849,6 +2849,41 @@ measure_text:                   ; rdi = nodo di testo, rsi = stile
     pop rbx
     ret
 
+; atomic_pct: rdi = immagine o campo, eax = larghezza di atomic_info -> CF = 1 se width o max-width e' in
+; percentuale: nelle misure del contenuto il minimo e' 0 (CSS Sizing 5.2.2) e la percentuale non conta
+; (eax = larghezza naturale), altrimenti un <input width:100%> allargava i flex che lo contengono
+atomic_pct:
+    mov rsi, [rdi + N_STYLE]
+    mov ecx, [rsi + S_WIDTH]
+    cmp ecx, AUTO
+    je .mx
+    test ecx, ecx
+    jle .mx
+    test ecx, PCT
+    jz .no
+    push rsi
+    push rcx
+    mov dword [rsi + S_WIDTH], AUTO
+    call atomic_info
+    pop rcx
+    pop rsi
+    mov [rsi + S_WIDTH], ecx
+    stc
+    ret
+.mx:
+    mov ecx, [rsi + S_MAXW]
+    cmp ecx, AUTO
+    je .no
+    test ecx, ecx
+    jle .no
+    test ecx, PCT
+    jz .no
+    stc
+    ret
+.no:
+    clc
+    ret
+
 measure_children:               ; rdi = elemento
     push rbx
     push r12
@@ -2888,8 +2923,14 @@ measure_children:               ; rdi = elemento
     call atomic_info
     test eax, eax
     jz .notatomic
+    mov rdi, rbx
+    call atomic_pct
     mov ecx, 8
+    jc .apct
     call m_add
+    jmp .n
+.apct:                          ; si stringe quanto si vuole: conta solo per la larghezza comoda
+    call m_add_wide
     jmp .n
 .notatomic:
     mov rdi, rbx

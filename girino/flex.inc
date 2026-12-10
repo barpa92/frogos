@@ -1470,6 +1470,17 @@ measure_flexrow:
     mov edx, [rsp + FI_MAX]
     cmp dword [rsp + FI_KIND], 2
     je .add
+    cmp dword [rsp + FI_KIND], 1
+    jne .npct
+    mov rdi, rbx
+    call atomic_pct             ; campo o immagine in percentuale: minimo 0
+    jnc .apx
+    mov edx, eax
+    xor eax, eax
+    jmp .npct
+.apx:
+    mov edx, eax
+.npct:
     mov rsi, [rsp + FI_ST]
     mov ecx, [rsi + S_ML]
     add ecx, [rsi + S_MR]
