@@ -31,7 +31,7 @@ extern nat_media_open, nat_media_info, nat_media_play, nat_media_stop, nat_media
 extern req_method, req_headers, req_body, req_blen, resp_status, resp_hdr, resp_hlen, final_url
 extern doc_ref, report_prefixed, trace_calls, css_collect, css_scope
 extern data_decode, intern_bytes
-extern layout_sync, url_same_doc, scroll, scroll_js, view_w, media_h, css_gen
+extern sel_touch, css_attr_mut, layout_sync, url_same_doc, scroll, scroll_js, view_w, media_h, css_gen
 extern fetch, url_resolve, copy_cstr, cur_url, win_w, win_h, page_h, num_to_str, js_typeof
 
 %macro DEFN 3
@@ -606,6 +606,18 @@ attr_remove:
     lea r8, [rax + A_NEXT]
     jmp .l
 .del:
+    push rax
+    push r8
+    mov rdi, rbx
+    mov rsi, r12
+    mov rdx, r13
+    mov rcx, [rax + A_VAL]
+    mov r8, [rax + A_VLEN]
+    xor r9d, r9d
+    mov r10, -1
+    call css_attr_mut
+    pop r8
+    pop rax
     mov rcx, [rax + A_NEXT]
     mov [r8], rcx
     cmp r13, 2
@@ -2018,6 +2030,13 @@ nat_insertbefore:               ; this.insertBefore(nuovo, riferimento)
     test r9, r9
     jz .app
     ; collega r8 prima di r9
+    cmp dword [r8 + N_TYPE], NT_ELEMENT
+    jne .nt
+    mov rdi, rbx
+    call sel_touch
+    mov rdi, r8
+    call sel_touch
+.nt:
     mov rax, [r9 + N_PREV]
     mov [r8 + N_PREV], rax
     mov [r8 + N_NEXT], r9
@@ -2092,6 +2111,8 @@ clone_node:
     mov [r13 + N_PREV], rax
     mov [r13 + N_JS], rax
     mov [r13 + N_STYLE], rax
+    mov [r13 + N_MLIST], rax
+    mov [r13 + N_MGEN], rax     ; e N_SGEN
     mov [r13 + N_HANDLERS], rax
     mov [r13 + N_SHADOW], rax
     mov [r13 + N_ATTRS], rax

@@ -13,7 +13,7 @@ bits 64
 %include "g.inc"
 
 extern svg_render, svg_size, img_get, img_data, url_resolve, cur_url, adv_char, media_video, frame_get
-extern pe_remove, salloc, scratch_reset, get_attr, parse_uint, str_eq_c, style_tree, view_w, media_h, css_gen
+extern an_top, pe_remove, salloc, scratch_reset, get_attr, parse_uint, str_eq_c, style_tree, view_w, media_h, css_gen
 
 TB_N        equ 0               ; colonne
 TB_MIN      equ 4               ; somma delle larghezze minime
@@ -4883,6 +4883,7 @@ page_layout:
     mov rbx, rdi
     mov r12d, esi
     call scratch_reset
+    mov dword [an_top], 0       ; gli avi dell'ultima volta (selfast.inc)
     inc dword [css_gen]         ; gli stili vecchi non valgono piu' (getComputedStyle)
     mov [view_w], r12d
     mov rdi, rbx

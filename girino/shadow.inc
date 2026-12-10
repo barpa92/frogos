@@ -27,7 +27,7 @@ c_slot_s:   db "slot", 0
 c_name_s:   db "name", 0
 
 section .text
-global page_layout_sh, shadow_compose, shadow_restore
+global sh_on, page_layout_sh, shadow_compose, shadow_restore
 extern page_layout
 
 ; page_layout_sh: come page_layout, ma sull'albero composto
@@ -356,6 +356,8 @@ nat_setshadow:
     mov rdi, [rsi + 8]
     call unwrap
     mov [rbx + N_SHADOW], rax
+    mov rdi, rbx
+    call sel_touch
     test rax, rax
     jz .r
     mov byte [sh_on], 1

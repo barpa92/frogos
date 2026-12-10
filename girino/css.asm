@@ -27,7 +27,10 @@ R_KHASH     equ 68              ; dword: hash della chiave (FNV-1a; il tag in mi
 R_INEXT     equ 72              ; prossima regola dello stesso posto dell'indice (css_ix_build)
 R_SEQ       equ 80              ; dword: posizione nella cascata
 R_PE        equ 84              ; dword: 0 elemento, 1 ::before, 2 ::after
-R_SIZEOF    equ 88
+R_OWNM      equ 88              ; chiavi che l'elemento deve avere, 64 bit (selfast.inc)
+R_ANC       equ 96              ; 6 dword: chiavi che devono stare in un avo (0 = fine)
+R_DYN       equ 120             ; dword: 1 = da riprovare a ogni stile (:has, :empty, [style], [class])
+R_SIZEOF    equ 128
 IX_N        equ 8192            ; posti dell'indice delle regole; il posto IX_N e' per quelle senza chiave
 SPEC_N      equ 1024            ; specificita' con l'ultima regola nota (spec_tail)
 
@@ -297,6 +300,8 @@ k_slotted:  db "slotted", 0
 a_checked_c: db "checked", 0
 a_disabled_c: db "disabled", 0
 k_only:     db "only-child", 0
+k_has:      db "has", 0
+k_class:    db "class", 0
 k_empty:    db "empty", 0
 k_checked:  db "checked", 0
 k_disabled: db "disabled", 0
@@ -438,6 +443,7 @@ global css_reset, css_add_sheet, style_tree, style_node, apply_decls, css_color
 css_reset:
     mov qword [rules], 0
     mov byte [ix_ok], 0
+    call sel_names0
     lea rdi, [spec_tail]
     mov ecx, SPEC_N
     xor eax, eax
@@ -2415,6 +2421,8 @@ add_rules:
     push r8
     mov rdi, rax
     call rule_key
+    mov rdi, [rsp + 8]
+    call rule_feat
     pop r8
     pop rax
     mov byte [ix_ok], 0
@@ -2755,6 +2763,10 @@ css_ix_build:
     jmp .l
 .d:
     mov byte [ix_ok], 1
+    mov eax, [sel_gen]          ; le regole ricordate dagli elementi non valgono piu'
+    inc eax
+    mov [sel_gen], eax
+    mov [rules_gen], eax
     ret
 
 ; ix_open: dopo sn_keys, apre le liste che possono riguardare l'elemento
@@ -2899,6 +2911,8 @@ sn_keys:
 .out:
     pop rbx
     ret
+
+%include "selfast.inc"
 
 ; match_compound: rdi = elemento, rsi..rdx = un pezzo di selettore (es. "div.a#b")
 ; -> eax = 1 se l'elemento lo soddisfa
@@ -6645,81 +6659,24 @@ style_node:
     mov dword [r13 + S_COLOR], 0x0000EE
     mov byte [r13 + S_UNDER], 1
 .rules:
-    mov rdi, rbx
-    call sn_keys
-    call ix_open                ; le regole dei fogli di stile, dalla meno importante
-    cmp dword [sn_ncur], 0
-    jge .rn
-    mov r12, [rules]
+    call sn_rules               ; le regole dei fogli di stile, dalla meno importante (selfast.inc)
 .r:
-    test r12, r12
-    jz .attrs
-    mov rax, [r12 + R_SCOPE]    ; shadow DOM: ogni foglio vale solo nel suo albero
-    mov [sh_cur], rax
-    mov ecx, [r12 + R_KIND]
-    test ecx, ecx
-    jnz .rk
-    cmp rax, [rbx + N_SCOPE]
-    jne .rn
-    jmp .rm
-.rk:
-    cmp ecx, 1
-    jne .rsl
-    cmp rax, [rbx + N_SHADOW]   ; :host: l'host di questa shadow root
-    jne .rn
-    jmp .rm
-.rsl:                           ; ::slotted: figlio della luce assegnato a uno slot di questa shadow root
-    mov rdx, [rbx + N_PARENT]
-    test rdx, rdx
-    jz .rn
-    cmp qword [rdx + N_TLEN], 4
-    jne .rn
-    mov rcx, [rdx + N_TEXT]
-    cmp dword [rcx], 'slot'
-    jne .rn
-    cmp rax, [rdx + N_SCOPE]
-    jne .rn
-.rm:
-    mov eax, [r12 + R_KTYPE]    ; scarto veloce con la chiave dell'ultimo pezzo
-    test eax, eax
-    jz .rmm
-    mov edx, [r12 + R_KHASH]
-    cmp eax, 2
-    je .rkc
-    jb .rki
-    cmp edx, [sn_tagh]
-    jne .rn
-    jmp .rmm
-.rki:
-    cmp dword [sn_hasid], 0
-    je .rn
-    cmp edx, [sn_idh]
-    jne .rn
-    jmp .rmm
-.rkc:
-    mov ecx, [sn_ncls]
-    test ecx, ecx
-    js .rmm
-.rkl:
-    dec ecx
-    js .rn
-    cmp edx, [sn_cls + rcx * 4]
-    jne .rkl
-.rmm:
+    dec dword [sn_left]
+    js .attrs
+    mov r12, [r15]
+    add r15, 8
     mov eax, [r12 + R_PE]
     cmp eax, [sn_pe]
     je .rmp
     or [sn_pemask], eax         ; (1 e 2 sono anche i bit)
-    jmp .rn
+    jmp .r
 .rmp:
-    mov rdi, rbx
-    mov rsi, [r12 + R_SEL]
-    mov rdx, rsi
-    add rdx, [r12 + R_SLEN]
-    mov rcx, [r12 + R_LAST]
-    call match_sel_at
+    cmp dword [r12 + R_DYN], 0
+    je .rm
+    call rule_match
     test eax, eax
-    jz .rn
+    jz .r
+.rm:
     test r14d, r14d
     jz .rap
     mov rdi, r12
@@ -6729,8 +6686,6 @@ style_node:
     mov rsi, [r12 + R_DECL]
     mov rdx, [r12 + R_DLEN]
     call apply_decls
-.rn:
-    call ix_next
     jmp .r
 .attrs:                         ; attributi di una volta: bgcolor, align, width, color, border
     mov qword [sh_cur], 0

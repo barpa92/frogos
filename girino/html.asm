@@ -9,7 +9,7 @@
 bits 64
 %include "g.inc"
 
-extern palloc, mem_eq, str_eq_c, lower_buf, parse_uint
+extern sel_touch, css_attr_mut, palloc, mem_eq, str_eq_c, lower_buf, parse_uint
 
 section .rodata
 global tag_names
@@ -149,6 +149,13 @@ text_node_new:
 
 ; node_append: rdi = genitore, rsi = figlio (in fondo)
 node_append:
+    cmp dword [rsi + N_TYPE], NT_ELEMENT    ; un testo non sposta regole (:empty si riprova sempre)
+    jne .nt
+    call sel_touch              ; primo e ultimo figlio, fratelli...
+    xchg rdi, rsi
+    call sel_touch              ; avi nuovi
+    xchg rdi, rsi
+.nt:
     mov [rsi + N_PARENT], rdi
     mov qword [rsi + N_NEXT], 0
     mov rax, [rdi + N_LAST]
@@ -168,6 +175,12 @@ node_remove:
     mov rax, [rdi + N_PARENT]
     test rax, rax
     jz .ret
+    cmp dword [rdi + N_TYPE], NT_ELEMENT
+    jne .nt
+    xchg rdi, rax
+    call sel_touch
+    xchg rdi, rax
+.nt:
     mov rcx, [rdi + N_PREV]
     mov rdx, [rdi + N_NEXT]
     test rcx, rcx
@@ -261,7 +274,18 @@ set_attr:
     mov rcx, [rbx + N_ATTRS]
     mov [rax + A_NEXT], rcx
     mov [rbx + N_ATTRS], rax
+    mov qword [rax + A_VLEN], -1    ; non c'era (diverso da un valore vuoto)
 .set:
+    push rax
+    mov rdi, rbx                ; puo' cambiare le regole CSS?
+    mov rsi, r12
+    mov rdx, r13
+    mov rcx, [rax + A_VAL]
+    mov r8, [rax + A_VLEN]
+    mov r9, r14
+    mov r10, r15
+    call css_attr_mut
+    pop rax
     mov [rax + A_VAL], r14
     mov [rax + A_VLEN], r15
     mov rdi, r12                ; id e class si tengono a portata di mano
