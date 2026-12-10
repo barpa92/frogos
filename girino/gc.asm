@@ -9,7 +9,8 @@
 bits 64
 %include "g.inc"
 
-HEAP_SIZE   equ 1 << 30
+HEAP_SIZE   equ 2 << 30         ; spazio di indirizzi: le pagine arrivano all'uso
+HEAP_SOFT   equ 640 << 20       ; oltre, si raccoglie piu' spesso invece di crescere
 MAXPAGES    equ HEAP_SIZE >> 12
 MSTACK_N    equ 4 << 20
 GEN_STACK_SZ equ 256*1024
@@ -34,6 +35,10 @@ align 8
 %endmacro
 crcp:       dq 0
             RCP 16, 32, 48, 64, 96, 128, 192, 256, 384, 512, 768, 1024, 1536, 2048
+
+section .rodata
+m_heap:     db "girino: memoria JavaScript della pagina esaurita", 10
+m_heap_l    equ $ - m_heap
 
 section .bss
 global gc_since, gc_count, gc_top, gc_live, heap_base, os_stack_top, gc_last, gc_lcls
@@ -249,9 +254,23 @@ find_pages:
     push r8
     push r9
     call find_pages_b
+    test rax, rax
+    jz .full
+.ok:
     pop r9
     pop r8
     ret
+.full:                          ; heap pieno: si raccoglie e si riprova, poi ci si ferma con un messaggio
+    call gc_collect
+    call find_pages_b
+    test rax, rax
+    jnz .ok
+    mov edi, 2
+    lea rsi, [m_heap]
+    mov edx, m_heap_l
+    SYS 1
+    mov edi, 71
+    SYS 231
 find_pages_b:
     mov rsi, [spans]
     mov rdi, [sp_n]
@@ -289,8 +308,8 @@ find_pages_b:
     lea rdx, [rax + rcx]
     cmp rdx, MAXPAGES
     jbe .ext
-    mov edi, 71
-    SYS 60
+    xor eax, eax
+    ret
 .ext:
     mov [gc_top], rdx
     xor edx, edx
@@ -793,6 +812,14 @@ gc_run:
     mov rax, r12                ; prossima raccolta dopo 1,5 volte la memoria viva (almeno 16 MB):
     shr rax, 1                  ; con la soglia uguale alla memoria viva, su YouTube (100 MB vivi)
     add rax, r12                ; le raccolte erano quasi un terzo del tempo
+    mov rcx, HEAP_SOFT          ; vicino al tetto la soglia scende, ma non sotto meta' del vivo
+    sub rcx, r12
+    mov rdx, r12
+    shr rdx, 1
+    cmp rcx, rdx
+    cmovl rcx, rdx
+    cmp rax, rcx
+    cmova rax, rcx
     cmp rax, MIN_THRESH
     jae .th
     mov eax, MIN_THRESH
@@ -810,7 +837,8 @@ gc_blk_cap:
     mov rax, rdi
     sub rax, [heap_base]
     jb .no
-    cmp rax, HEAP_SIZE
+    mov rcx, HEAP_SIZE          ; 2 GB non sta in un immediato con segno
+    cmp rax, rcx
     jae .no
     test eax, 15
     jnz .no
