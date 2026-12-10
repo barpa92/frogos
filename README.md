@@ -675,7 +675,13 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   Cascata: ogni regola ha la chiave dell'ultimo pezzo del selettore (id, classe o tag, hash FNV in
   `R_KTYPE/R_KHASH`) e si scarta senza confronto se l'elemento non ce l'ha (prima `match_sel` era meta' del tempo
   su YouTube).
-  Non gestiti: float, grid (si impagina a blocco), calc(), border-radius e ombre, @import, la trasparenza
+  `calc()`, `min()`, `max()`, `clamp()` (`calc.inc`; `calc(100% - 20px)` si risolve impaginando, nelle imbottiture
+  conta solo la percentuale), `transform` e `translate` solo per gli spostamenti, `white-space` nowrap/pre-wrap/pre-line,
+  `overflow: hidden` ritaglia nei due sensi (auto e scroll non si scorrono: il riquadro cresce col contenuto).
+  Velocita': le regole che valgono per un elemento si ricordano e gli avi si scartano con un filtro di Bloom
+  (`selfast.inc`), `querySelector`, `matches`, `closest` sono nativi (`domfast.inc`), come i metodi piu' usati delle
+  stringhe (`jsfast.inc`).
+  Non gestiti: float, grid (si impagina a blocco), border-radius e ombre, @import, la trasparenza
   degli sfondi (`#fffc` si disegna pieno).
 - **JavaScript**: interprete ad albero con valori NaN-boxed, stringhe internalizzate, chiusure,
   let/const, destrutturazione, arrow, spread/rest, template, try/catch, for-of/in, eccezioni.
@@ -793,7 +799,10 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   `document.cookie` in lettura e scrittura; fino a 320 cookie in memoria condivisa con i figli del precaricamento,
   niente salvataggio su disco; prove con un server locale: `python3 girino/tests/http.py`;
   fogli, script e immagini di una pagina si scaricano in parallelo (`prefetch.asm`: fino a 6 processi
-  figli, ognuno col suo TLS, risultati su pipe); **HTTPS** con TLS 1.3 e TLS 1.2 scritti in assembly
+  figli, ognuno col suo TLS, risultati su pipe); nella finestra `fetch`, XHR, immagini e script dinamici vanno a sei
+  processi di servizio per scheda (`bg.asm`, memoria condivisa e connessione tenuta aperta): la pagina si mostra e
+  risponde subito, le immagini arrivano dopo, con `load`/`error`, `complete`, `naturalWidth/Height` e `decode()`
+  (prova: `girino/tests/bg.py`); con `--run` e `--shot` resta tutto sincrono; **HTTPS** con TLS 1.3 e TLS 1.2 scritti in assembly
   (TLS 1.3: key_share X25519 e P-256, come Firefox, cosi' i server senza X25519 come poste.it non chiedono un HelloRetryRequest; cifrari ChaCha20-Poly1305, AES-128-GCM/SHA-256 e AES-256-GCM/SHA-384; HMAC/HKDF con SHA-256 o SHA-384.
   TLS 1.2, per i server che non hanno il 1.3: solo ECDHE (X25519 o P-256) con AES-128/256-GCM o ChaCha20-Poly1305,
   firma del ServerKeyExchange RSA PKCS#1, RSA-PSS o ECDSA, PRF con SHA-256/384, extended master secret,

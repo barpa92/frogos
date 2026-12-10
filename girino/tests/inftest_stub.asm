@@ -11,3 +11,10 @@ svg_decode:
     xor eax, eax
 anim_reset:
     ret
+
+; niente serventi: img_get resta sincrona
+global bg_add
+section .text
+bg_add:
+    mov eax, -1
+    ret

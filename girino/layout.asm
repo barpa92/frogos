@@ -4306,6 +4306,19 @@ layout_abs:
 .nob:
     mov rsi, A_TAIL             ; transform: translate(...)
     call tr_off
+    cmp word [r12 + S_TYC], -50 ; centrato ma piu' alto della finestra (un dialogo, che non si scorre
+    jne .trok                   ; dentro): comincia dalla cima, o l'inizio non si potrebbe leggere
+    mov eax, [rbx + N_H]
+    cmp eax, [media_h]
+    jle .trok
+    mov eax, [rbx + N_Y]
+    test eax, eax
+    js .trok
+    add eax, ecx
+    jns .trok
+    mov ecx, [rbx + N_Y]
+    neg ecx
+.trok:
     mov eax, edx
     or eax, ecx
     jz .ymax

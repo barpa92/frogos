@@ -5,6 +5,7 @@ e 12 217 80 16 static
 f 10 246 80 20 static
 g 0 256 80 16 static
 h 3 272 80 16 relative
+k 0 0 50 3000 fixed
 pagina altezza=288 sfondo=#ffffff
 TESTO 0 256 8 16 #000000 256 "g"
 RETT 0 0 200 100 #eeeeee
