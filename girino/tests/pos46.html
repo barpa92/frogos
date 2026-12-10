@@ -7,4 +7,5 @@
 <div id=g style="width:80px;transform:translateX(50px);transform:none">g</div>
 <div id=h style="position:relative;left:5px;width:80px;transform:rotate(3deg) translateX(-2px)">h</div>
 <div id=k style="position:fixed;top:50%;transform:translateY(-50%);width:50px;height:3000px"></div>
-<script>'abdefghk'.split('').forEach(function(k){var e=document.getElementById(k),r=e.getBoundingClientRect();console.log(k,r.left,r.top,r.width,r.height,getComputedStyle(e).position)})</script>
+<div id=l style="position:fixed;top:-900px;width:50px;height:3000px"></div><div id=m style="position:fixed;top:-3000px;width:50px;height:3000px"></div>
+<script>'abdefghklm'.split('').forEach(function(k){var e=document.getElementById(k),r=e.getBoundingClientRect();console.log(k,r.left,r.top,r.width,r.height,getComputedStyle(e).position)})</script>
