@@ -12,6 +12,7 @@
 bits 64
 %include "g.inc"
 
+extern iw_add, img_wait
 extern svg_render, svg_size, img_get, img_data, url_resolve, cur_url, adv_char, media_video, frame_get
 extern an_top, pe_remove, salloc, scratch_reset, get_attr, parse_uint, str_eq_c, style_tree, view_w, media_h, css_gen
 
@@ -950,6 +951,8 @@ atomic_info:
     mov edx, r13d
     jmp .clamp
 .alt:
+    cmp byte [img_wait], 0      ; in arrivo: il posto vuoto, non il testo alternativo
+    jne .void
     mov rdi, rbx                ; senza src (caricamento pigro) o con alt="": un riquadro vuoto, grande
     mov rsi, a_src              ; quanto dicono attributi e CSS
     call get_attr
@@ -1663,6 +1666,11 @@ pad_fix:
 
 ; img_node: rbx = <img> -> rax = pixel (0 se non c'e'), edx = larghezza, ecx = altezza
 img_node:
+    test dword [rbx + N_NFLAGS], NF_IMGW
+    jnz .w
+    mov rdi, rbx                ; prima volta che si vede: poi l'evento load (bg.asm)
+    call iw_add
+.w:
     push r12
     push r13
     push r14
@@ -1702,6 +1710,35 @@ img_node:
     pop r14
     pop r13
     pop r12
+    ret
+
+; img_stat: rdi = <img> -> eax = -2 senza src, -1 in arrivo, 0 errore, 1 pronta (edx, ecx = misure).
+; Se non era mai stata chiesta la chiede.
+global img_stat
+img_stat:
+    push rbx
+    mov rbx, rdi
+    lea rsi, [a_src]
+    call get_attr
+    test rax, rax
+    jz .no
+    test rdx, rdx
+    jz .no
+    call img_node
+    test rax, rax
+    jnz .ok
+    xor eax, eax
+    cmp byte [img_wait], 0
+    je .r
+    dec eax
+    jmp .r
+.ok:
+    mov eax, 1
+    jmp .r
+.no:
+    mov eax, -2
+.r:
+    pop rbx
     ret
 
 ; field_scroll: rbx = elemento. data-gs = quanti caratteri all'inizio del valore sono scorsi fuori dal campo

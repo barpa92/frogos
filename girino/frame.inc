@@ -728,6 +728,8 @@ frame_main:
     mov [pix], rax
     mov dword [fr_back], 1
     call load_keymap
+    mov edi, 3                  ; rete in sottofondo (bg.asm)
+    call bg_init
     mov rdi, [rbx + 8]          ; il Referer: la pagina che contiene l'iframe
     call set_referrer
     mov rdi, [rbx]
@@ -822,6 +824,8 @@ tab_main:
     mov dword [fr_back], 1
     call load_keymap
     call prof_init
+    mov edi, 6
+    call bg_init
     mov rdi, [rbx]
     mov rsi, [rbx + 24]
     movzx esi, byte [rsi]

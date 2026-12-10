@@ -807,29 +807,45 @@ Object.defineProperty(Response.prototype, 'body', { get: function () {
 Response.error = function () { var r = new Response(null, { status: 0 }); r.type = 'error'; return r; };
 Response.json = function (d, init) { init = init || {}; var h = new Headers(init.headers); if (!h.has('content-type')) h.set('content-type', 'application/json'); return new Response(JSON.stringify(d), { status: init.status, statusText: init.statusText, headers: h }); };
 Response.redirect = function (u, st) { return new Response(null, { status: st || 302, headers: { location: String(u) } }); };
-// una richiesta HTTP vera (sincrona sotto): -> { ab, status, statusText, headers, url } o null
-function __http(url, method, headers, body) {
-  var b = __bodyOf(body, headers);
+// una richiesta HTTP vera -> { ab, status, statusText, headers, url } o null. Con done la risposta arriva dopo
+// (processi di servizio, bg.asm) e la pagina non si ferma; senza, o dove non ci sono, si aspetta qui.
+var __bgCb = {};
+function __bgDone(id, res) { var f = __bgCb[id]; if (f) { delete __bgCb[id]; f(res); } }
+function __http(url, method, headers, body, done) {
+  var b = __bodyOf(body, headers), h = __hdrText(headers), id;
   if (method === 'GET' || method === 'HEAD') b = null;
   else if (b === null) b = new ArrayBuffer(0);   // POST senza corpo: Content-Length: 0 (altrimenti 411)
-  var ab = __fetchX(url, method, __hdrText(headers), b, true, ArrayBuffer.prototype);
-  if (ab === null) { if (__traceOn()) console.log('HTTP ' + method + ' ' + url + ' -> errore'); return null; }
-  var m = __fetchMeta(), p = __parseResp(m[1]);
-  if (__traceOn()) console.log('HTTP ' + method + ' ' + url.slice(0, 160) + ' -> ' + m[0] + ' ' + ab.byteLength + ' byte' + (b ? ' (corpo ' + (typeof b === 'string' ? b.length : b.byteLength) + ')' : ''));
-  return { ab: method === 'HEAD' ? new ArrayBuffer(0) : ab, status: m[0], statusText: p.statusText, headers: p.headers, url: m[2] || url };
+  function end(ab) {
+    if (ab === null) { if (__traceOn()) console.log('HTTP ' + method + ' ' + url + ' -> errore'); return null; }
+    var m = __fetchMeta(), p = __parseResp(m[1]);
+    if (__traceOn()) console.log('HTTP ' + method + ' ' + url.slice(0, 160) + ' -> ' + m[0] + ' ' + ab.byteLength + ' byte' + (b ? ' (corpo ' + (typeof b === 'string' ? b.length : b.byteLength) + ')' : ''));
+    return { ab: method === 'HEAD' ? new ArrayBuffer(0) : ab, status: m[0], statusText: p.statusText, headers: p.headers, url: m[2] || url };
+  }
+  if (done) {
+    id = __fetchBg(url, method, h, b);
+    if (id >= 0) { __bgCb[id] = function (res) { done(end(res ? __bgTake(ArrayBuffer.prototype) : null)); }; return; }
+  }
+  var r = end(__fetchX(url, method, h, b, true, ArrayBuffer.prototype));
+  if (done) done(r); else return r;
 }
 function fetch(input, init) {
   return new Promise(function (resolve, reject) {
-    var req;
+    var req, sg;
     try { req = new Request(input, init); } catch (e) { reject(e); return; }
-    if (req.signal && req.signal.aborted) { reject(req.signal.reason || new DOMException('The operation was aborted.', 'AbortError')); return; }
+    sg = req.signal;
+    function aborted() { reject(sg.reason || new DOMException('The operation was aborted.', 'AbortError')); }
+    if (sg && sg.aborted) { aborted(); return; }
+    if (sg && sg.addEventListener) sg.addEventListener('abort', aborted);
     __natST(function () {
-      if (req.signal && req.signal.aborted) { reject(req.signal.reason || new DOMException('The operation was aborted.', 'AbortError')); return; }
-      var r = __http(req.url, req.method, req.headers, req._body);
-      if (r === null) { reject(new TypeError('Failed to fetch')); return; }
-      var res = new Response(r.ab, { status: r.status, statusText: r.statusText, headers: r.headers, url: r.url });
-      res.redirected = r.url !== req.url;
-      resolve(res);
+      if (sg && sg.aborted) return;
+      __http(req.url, req.method, req.headers, req._body, function (r) {
+        if (sg && sg.removeEventListener) sg.removeEventListener('abort', aborted);
+        if (sg && sg.aborted) return;
+        if (r === null) { reject(new TypeError('Failed to fetch')); return; }
+        var res = new Response(r.ab, { status: r.status, statusText: r.statusText, headers: r.headers, url: r.url });
+        res.redirected = r.url !== req.url;
+        resolve(res);
+      });
     }, 0);
   });
 }
@@ -857,6 +873,7 @@ XMLHttpRequest.prototype._fire = function (t, extra) {
 XMLHttpRequest.prototype.dispatchEvent = function (e) { this._fire(e.type); return true; };
 XMLHttpRequest.prototype.open = function (m, u, async) {
   this._m = String(m).toUpperCase(); this._u = __absUrl(u); this._async = async !== false;
+  this._seq = (this._seq || 0) + 1;
   this._h = new Headers(); this._abort = false; this.readyState = 1; this.status = 0; this._rh = null;
   this._fire('readystatechange');
 };
@@ -866,12 +883,21 @@ XMLHttpRequest.prototype.getAllResponseHeaders = function () { var t = ''; if (t
 XMLHttpRequest.prototype.overrideMimeType = function () {};
 XMLHttpRequest.prototype.abort = function () { this._abort = true; if (this.readyState > 0 && this.readyState < 4) { this.readyState = 4; this._fire('readystatechange'); this._fire('abort'); this._fire('loadend'); } this.readyState = 0; };
 XMLHttpRequest.prototype.send = function (body) {
-  var x = this;
+  var x = this, seq = (this._seq = (this._seq || 0) + 1), tm = 0;
   function run() {
-    if (x._abort) return;
+    if (x._abort || x._seq !== seq) return;
     x._fire('loadstart');
-    var r = __http(x._u, x._m, x._h, body);
-    if (x._abort) return;
+    if (!x._async) { end(__http(x._u, x._m, x._h, body)); return; }
+    if (x.timeout > 0) tm = __natST(function () {
+      if (x._abort || x._seq !== seq || x.readyState === 4) return;
+      x._seq++; x.readyState = 4; x.status = 0;
+      x._fire('readystatechange'); x._fire('timeout'); x._fire('loadend');
+    }, x.timeout);
+    __http(x._u, x._m, x._h, body, end);
+  }
+  function end(r) {
+    if (tm) __natCT(tm);
+    if (x._abort || x._seq !== seq) return;
     x.readyState = 4;
     if (r === null) { x.status = 0; x._fire('readystatechange'); x._fire('error'); x._fire('loadend'); return; }
     x.status = r.status; x.statusText = r.statusText; x.responseURL = r.url; x._rh = r.headers;
@@ -1260,6 +1286,7 @@ Node.DOCUMENT_NODE = 9; Node.DOCUMENT_FRAGMENT_NODE = 11;
 var Element = Node, HTMLElement = Node, HTMLDivElement = Node, HTMLAnchorElement = Node, HTMLImageElement = Node,
     HTMLInputElement = Node, HTMLFormElement = Node, HTMLScriptElement = Node, SVGElement = Node, Text = Node,
     DocumentFragment = Node, EventTarget = Node;
+function __imgEv(el, ok) { el.dispatchEvent(new Event(ok ? 'load' : 'error')); }
 function Image(w, h) {
   var i = document.createElement('img');
   if (w !== undefined) i.setAttribute('width', String(w));
@@ -1966,15 +1993,21 @@ if (__traceOn()) window.addEventListener('load', function () {
     return t === '' || t === 'module' || /javascript|ecmascript|^text\/jscript$/.test(t);
   }
   function inDoc(n) { while (n) { if (n === document.documentElement) return true; n = n.parentNode; } return false; }
+  var ordq = [];                // async = false: si eseguono nell'ordine in cui sono stati inseriti
+  function exec(s) {
+    var ok = __runScriptEl(s);
+    s.__loadFired = true;
+    s.dispatchEvent(new Event(ok ? 'load' : 'error'));
+  }
   function run(s) {
     if (__scriptStarted(s) || !isJsType(s)) return;
     if (s.hasAttribute('src')) {
       s.__loadSent = true;
-      __natST(function () {
-        var ok = __runScriptEl(s);
-        s.__loadFired = true;
-        s.dispatchEvent(new Event(ok ? 'load' : 'error'));
-      }, 0);
+      var job = { s: s, ready: false, ord: s.async === false }, id;
+      if (job.ord) ordq.push(job);
+      id = __preload(s.getAttribute('src'));
+      function got() { job.ready = true; if (!job.ord) exec(s); else while (ordq.length && ordq[0].ready) exec(ordq.shift().s); }
+      if (id >= 0) __bgCb[id] = got; else __natST(got, 0);
     } else if ((s.textContent || '').trim()) __runScriptEl(s);
   }
   function linkLoad(k) {
@@ -2271,6 +2304,22 @@ if (__traceOn()) window.addEventListener('load', function () {
     .forEach(function (t) { map[t] = t === 'svg' ? G.SVGSVGElement.prototype : SVGGraphicsElement.prototype; });
   // Image e Audio restano fabbriche, ma con il prototipo giusto
   if (G.Image) G.Image.prototype = G.HTMLImageElement.prototype;
+  // stato dell'immagine (bg.asm); load ed error li manda __imgEv
+  var IP = G.HTMLImageElement.prototype;
+  function iget(n, f) { Object.defineProperty(IP, n, { configurable: true, enumerable: true, get: f }); }
+  iget('complete', function () { return __imgStat(this) !== -1; });
+  iget('naturalWidth', function () { var v = __imgStat(this); return v > 0 ? Math.floor(v / 65536) : 0; });
+  iget('naturalHeight', function () { var v = __imgStat(this); return v > 0 ? v % 65536 : 0; });
+  iget('currentSrc', function () { return this.getAttribute('src') ? this.src : ''; });
+  IP.decode = function () {
+    var el = this;
+    return new Promise(function (ok, no) {
+      function bad() { no(new DOMException('The source image cannot be decoded.', 'EncodingError')); }
+      var v = __imgStat(el);
+      if (v > 0) ok(); else if (v !== -1) bad();
+      else { el.addEventListener('load', function () { ok(); }, { once: true }); el.addEventListener('error', bad, { once: true }); }
+    });
+  };
   var ATTR = G.Attr || iface('Attr', EP);
   var Window = iface('Window', EventTarget.prototype);
   Window.prototype.addEventListener = G.addEventListener; Window.prototype.removeEventListener = G.removeEventListener;

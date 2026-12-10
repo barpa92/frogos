@@ -46,6 +46,8 @@ a_src:      db "src", 0
 k_sheet:    db "stylesheet"
 
 section .text
+extern bg_on
+global pf_put
 global pf_page, pf_take, pf_reset
 
 ; ----------------------------------------------------------------------------
@@ -97,7 +99,7 @@ pf_node:
     cmp eax, T_SCRIPT
     je .attr
     cmp eax, T_IMG
-    je .attr
+    je .img
     cmp eax, T_LINK
     jne .out
     lea rsi, [a_rel]            ; <link rel="... stylesheet ...">
@@ -119,6 +121,10 @@ pf_node:
     je .sheet
     inc rax
     jmp .s
+.img:                           ; con i serventi le immagini arrivano dopo, a pagina gia' mostrata
+    cmp dword [bg_on], 0
+    jne .out
+    jmp .attr
 .sheet:
     lea rsi, [a_href]
 .attr:
@@ -540,6 +546,95 @@ pf_take:
 .miss:
     stc
 .out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; pf_put: rdi = indirizzo, rsi = indirizzo finale ("" = lo stesso), rdx = byte, rcx = quanti: arrivato da
+; un servente (bg.asm), il prossimo fetch() di quell'indirizzo lo prende da qui
+pf_put:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rdi
+    mov r13, rsi
+    mov r14, rdx
+    mov r15, rcx
+    call pf_find
+    mov rbx, rax
+    test rax, rax
+    jnz .have
+    mov ecx, [pf_n]             ; un posto gia' consumato, altrimenti uno nuovo
+    lea rbx, [pf_tab]
+.f:
+    test ecx, ecx
+    jz .new
+    cmp dword [rbx + E_STATE], 0
+    je .name
+    add rbx, E_SIZE
+    dec ecx
+    jmp .f
+.new:
+    cmp dword [pf_n], PF_MAX
+    jae .out
+    inc dword [pf_n]
+    mov qword [rbx + E_BUF], 0
+.name:
+    mov rdi, r12
+    call cstr_len
+    push rax
+    lea rdi, [rax + 1]
+    call palloc
+    pop rdx
+    mov [rbx + E_URL], rax
+    mov rdi, rax
+    mov rsi, r12
+    call memcpy_
+    mov dword [rbx + E_STATE], 0
+.have:
+    cmp dword [rbx + E_STATE], 0
+    jne .out                    ; c'e' gia'
+    cmp r15, PF_CAP - 4096
+    ja .out
+    cmp qword [rbx + E_BUF], 0
+    jne .buf
+    xor edi, edi
+    mov esi, PF_CAP
+    mov edx, 3
+    mov r10d, 0x4022
+    mov r8, -1
+    xor r9d, r9d
+    SYS 9
+    cmp rax, -4096
+    ja .out
+    mov [rbx + E_BUF], rax
+.buf:
+    mov rdi, r13
+    call cstr_len
+    mov rdi, [rbx + E_BUF]
+    mov dword [rdi], 1
+    mov [rdi + 4], eax
+    lea rcx, [rax + r15 + 8]
+    mov [rbx + E_LEN], rcx
+    add rdi, 8
+    push rax
+    push rdi
+    mov rsi, r13
+    mov rdx, rax
+    call memcpy_
+    pop rdi
+    pop rax
+    add rdi, rax
+    mov rsi, r14
+    mov rdx, r15
+    call memcpy_
+    mov dword [rbx + E_STATE], 3
+.out:
+    pop r15
+    pop r14
     pop r13
     pop r12
     pop rbx

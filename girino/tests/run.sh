@@ -38,4 +38,6 @@ pix girino/tests/dom18.html 5,45,666666 200,50,666666
 pix girino/tests/svg1.html 30,65,ff0000 30,40,0000ff 10,62,008000 5,92,ffff00 20,80,ff00ff 60,50,ffffff
 # due pagine di fila nella stessa scheda
 python3 girino/tests/nav.py "$G" || bad=1
+# fetch, immagini e script in sottofondo, con un server lento
+python3 girino/tests/bg.py "$G" || bad=1
 exit $bad

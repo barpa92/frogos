@@ -103,6 +103,7 @@ url_buf:        resb 2048
 ts_buf:         resq 2
 alignb 8
 timers:         resb TIMER_MAX * 48
+fx_bg:          resb 1          ; nat_fetchx chiamata da __fetchBg
 timer_seq:      resq 1
 nav_back:       resb 8
 np_on:          resb 8          ; navigazione in attesa con POST (modulo inviato)
@@ -112,6 +113,8 @@ np_cap:         resq 1
 np_hdr:         resb 1024       ; "Content-Type: ...\r\n"
 
 section .text
+extern bg_tick, bg_delay, bg_add, bg_data, bg_len, iw_add, img_stat
+global find_global, wrap_node, now_ms2
 global dom_hist_go, dom_key, focus_node, focus_col, focus_line, js_dom_init, dom_run_scripts, dom_click, timers_run, timers_delay, nav_pending, nav_is_back, nav_post_arm
 
 ; find_global: rdi = nome (C) -> rax = valore, edx = 1 se esiste (ambiente globale, poi window)
@@ -572,6 +575,17 @@ attr_set_val:
     mov rdx, r13
     call set_attr
     mov byte [dom_dirty], 1
+    cmp dword [rbx + N_TAG], T_IMG  ; src nuovo: un altro evento load
+    jne .r
+    cmp r13, 3
+    jne .r
+    cmp word [r12], 'sr'
+    jne .r
+    cmp byte [r12 + 2], 'c'
+    jne .r
+    mov rdi, rbx
+    call iw_add
+.r:
     pop r13
     pop r12
     pop rbx
@@ -2434,6 +2448,22 @@ nat_fetchx:
     mov [req_body], rax
     mov [req_blen], rdx
 .go:
+    cmp byte [fx_bg], 0         ; __fetchBg: ai serventi
+    je .now
+    mov byte [fx_bg], 0
+    mov edi, BK_FETCH
+    mov rsi, rsp
+    xor edx, edx
+    call bg_add
+    cvtsi2sd xmm0, eax
+    xor ecx, ecx
+    mov [req_method], rcx
+    mov [req_headers], rcx
+    mov [req_body], rcx
+    mov [req_blen], rcx
+    movq rax, xmm0
+    jmp .out
+.now:
     mov rdi, rsp
     call fetch
     xor ecx, ecx
@@ -2488,6 +2518,89 @@ nat_fetchx:
     pop r14
     pop r13
     pop r12
+    pop rbx
+    ret
+
+; __fetchBg(url, metodo, intestazioni, corpo) -> numero della richiesta, che finira' con __bgDone(numero, esito);
+; -1 se non ci sono serventi (--run) o l'indirizzo non e' http: allora si usa __fetchX
+nat_fetchbg:
+    mov byte [fx_bg], 1
+    cmp rdx, 4
+    jbe nat_fetchx
+    mov edx, 4
+    jmp nat_fetchx
+
+; __preload(url) -> come __fetchBg, ma i byte restano pronti per il fetch dello script
+nat_preload:
+    sub rsp, 2056
+    mov rdi, [rsi]
+    call cs_of
+    mov rcx, rdx
+    mov rdx, rax
+    mov rdi, rsp
+    lea rsi, [cur_url]
+    call url_resolve
+    mov edi, BK_PRE
+    mov rsi, rsp
+    xor edx, edx
+    call bg_add
+    cvtsi2sd xmm0, eax
+    movq rax, xmm0
+    add rsp, 2056
+    ret
+
+; __bgTake(prototipo) -> ArrayBuffer con il corpo della risposta che __bgDone sta consegnando
+nat_bgtake:
+    push rbx
+    push r12
+    push r13
+    mov r13, rsi
+    mov r12, [bg_len]
+    lea rdi, [r12 + 8]
+    call galloc_str
+    push rax
+    push rax
+    mov rdi, rax
+    mov rsi, [bg_data]
+    mov rcx, r12
+    rep movsb
+    mov rdi, [r13]
+    call fb_proto
+    mov rdi, rax
+    call obj_new
+    pop rcx
+    pop rcx
+    mov dword [rax + O_CLASS], C_ABUF
+    mov [rax + O_X], rcx
+    mov [rax + O_LENGTH], r12d
+    mov rcx, OBJ_TAG
+    or rax, rcx
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; __imgStat(img) -> -2 senza src, -1 in arrivo, 0 errore, altrimenti larghezza * 65536 + altezza
+nat_imgstat:
+    push rbx
+    mov rdi, [rsi]
+    call unwrap
+    test rax, rax
+    jz .no
+    mov rdi, rax
+    call img_stat
+    cmp eax, 1
+    jne .r
+    shl rdx, 16
+    lea rax, [rdx + rcx]
+    cvtsi2sd xmm0, rax
+    jmp .x
+.no:
+    mov eax, -2
+.r:
+    cvtsi2sd xmm0, eax
+.x:
+    movq rax, xmm0
     pop rbx
     ret
 
@@ -3233,7 +3346,8 @@ timers_run:
     push rbx
     push r12
     push r13
-    xor r13d, r13d
+    call bg_tick                ; risposte e immagini arrivate (bg.asm)
+    mov r13d, eax
     call now_ms2
     mov r12, rax
     lea rbx, [timers]
@@ -3305,7 +3419,7 @@ timers_delay:
     dec r8d
     jnz .l
     pop rbx
-    ret
+    jmp bg_delay
 
 ; ---- eventi ----
 ; dom_click: rdi = nodo, esi = x, edx = y -> eax = 1 se un ascoltatore ha impedito l'azione predefinita
@@ -3867,6 +3981,10 @@ js_dom_init:
     DEFN [global_obj], "__fetchBin", nat_fetchbin
     DEFN [global_obj], "__fetchX", nat_fetchx
     DEFN [global_obj], "__fetchMeta", nat_fetchmeta
+    DEFN [global_obj], "__fetchBg", nat_fetchbg
+    DEFN [global_obj], "__preload", nat_preload
+    DEFN [global_obj], "__bgTake", nat_bgtake
+    DEFN [global_obj], "__imgStat", nat_imgstat
     DEFN [global_obj], "__cookie", nat_cookie
     DEFN [global_obj], "__utf8dec", nat_utf8dec
     DEFN [global_obj], "__traceOn", nat_traceon

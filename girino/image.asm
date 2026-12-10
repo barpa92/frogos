@@ -1263,20 +1263,26 @@ png_decode:
 ; ---------------------------------------------------------------------------
 ;  Cache delle immagini caricate (per indirizzo); si svuota a ogni nuova pagina
 ; ---------------------------------------------------------------------------
-IC_MAX      equ 64
+IC_MAX      equ 1024
 section .bss
 ic_n:       resd 1
 ic_hash:    resq IC_MAX
 ic_pix:     resq IC_MAX
 ic_w:       resd IC_MAX
 ic_h:       resd IC_MAX
+ic_wait:    resb IC_MAX         ; 1 = in arrivo da un servente (bg.asm)
+img_wait:   resb 1              ; l'ultima img_get ha dato 0 perche' l'immagine e' in arrivo
 
 section .text
+global img_wait, img_done
+extern bg_add
 ; img_get: rdi = indirizzo completo (stringa C) -> rax = pixel (0 se non disponibile), edx = larghezza, ecx = altezza
+; Con i serventi di bg.asm non aspetta la rete: 0 e img_wait = 1, poi la pagina si reimpagina.
 img_get:
     push rbx
     push r12
     push r13
+    mov byte [img_wait], 0
     mov r12, rdi
     mov rax, 0xcbf29ce484222325
     mov rcx, 0x100000001b3
@@ -1299,6 +1305,8 @@ img_get:
     inc ebx
     jmp .f
 .hit:
+    mov al, [ic_wait + rbx]
+    mov [img_wait], al
     mov rax, [ic_pix + rbx * 8]
     mov edx, [ic_w + rbx * 4]
     mov ecx, [ic_h + rbx * 4]
@@ -1309,6 +1317,19 @@ img_get:
     inc dword [ic_n]
     mov [ic_hash + rbx * 8], r13
     mov qword [ic_pix + rbx * 8], 0
+    mov dword [ic_w + rbx * 4], 0
+    mov dword [ic_h + rbx * 4], 0
+    mov byte [ic_wait + rbx], 0
+    mov edi, BK_IMG
+    mov rsi, r12
+    mov rdx, r13
+    call bg_add
+    test eax, eax
+    js .sync
+    mov byte [ic_wait + rbx], 1
+    mov byte [img_wait], 1
+    jmp .none
+.sync:
     mov rdi, r12
     call fetch
     test rax, rax
@@ -1327,6 +1348,60 @@ img_get:
     xor edx, edx
     xor ecx, ecx
 .out:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; img_done: un servente ha finito. rdi = impronta, esi = 0 errore, 1 byte da decodificare, 2 pixel;
+; rdx = dati, rcx = byte, r8d e r9d = misure (pixel)
+img_done:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rdx
+    mov r13, rcx
+    mov r14d, r8d
+    mov r15d, r9d
+    xor ebx, ebx
+.f:
+    cmp ebx, [ic_n]
+    jae .out
+    cmp [ic_hash + rbx * 8], rdi
+    je .got
+    inc ebx
+    jmp .f
+.got:
+    mov byte [ic_wait + rbx], 0
+    cmp esi, 1
+    jb .out
+    je .raw
+    mov rdi, r13
+    call img_alloc
+    test rax, rax
+    jz .out
+    mov [ic_pix + rbx * 8], rax
+    mov [ic_w + rbx * 4], r14d
+    mov [ic_h + rbx * 4], r15d
+    mov rdi, rax
+    mov rsi, r12
+    mov rcx, r13
+    rep movsb
+    jmp .out
+.raw:
+    mov rdi, r12
+    mov rsi, r13
+    call img_decode
+    test rax, rax
+    jz .out
+    mov [ic_pix + rbx * 8], rax
+    mov [ic_w + rbx * 4], edx
+    mov [ic_h + rbx * 4], ecx
+.out:
+    pop r15
+    pop r14
     pop r13
     pop r12
     pop rbx
@@ -1491,6 +1566,7 @@ img_data:
     push r12
     push r13
     push r14
+    mov byte [img_wait], 0
     mov r12, rdi
     mov r14, rsi
     mov rax, 0xcbf29ce484222325
@@ -1525,6 +1601,9 @@ img_data:
     inc dword [ic_n]
     mov [ic_hash + rbx * 8], r13
     mov qword [ic_pix + rbx * 8], 0
+    mov dword [ic_w + rbx * 4], 0
+    mov dword [ic_h + rbx * 4], 0
+    mov byte [ic_wait + rbx], 0
     mov rdi, r12
     mov rsi, r14
     call data_decode

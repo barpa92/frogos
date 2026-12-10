@@ -15,6 +15,7 @@ extern js_page_init, js_lib_init, js_dom_init, dom_run_scripts, dom_fire_load, d
 extern dom_hist_go
 extern timers_run, timers_delay, nav_pending, pending_nav, dom_root, dom_dirty, nav_post_arm
 extern req_method, req_headers, req_body, req_blen
+extern bg_init, bg_reset
 extern img_reset, view_w, media_h, pf_page, media_reset, media_redraw
 extern fetch, url_resolve, copy_cstr, err_page, err_tail, err_mid, net_msg, final_url
 extern env_ptr, read_file, resp_hdr, resp_hlen, anim_find, an_cnt
@@ -2233,6 +2234,7 @@ navigate:
     call page_reset
     call css_reset
     call img_reset
+    call bg_reset
     call nav_post_arm           ; modulo inviato con POST: metodo e corpo per questa richiesta
     lea rdi, [cur_url]
     call page_fetch
