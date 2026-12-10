@@ -1,0 +1,19 @@
+pagina altezza=240 sfondo=#ffffff
+RETT 0 0 120 80 #eeeeee
+TESTO 0 0 80 16 #000000 256 "uno due tre"
+TESTO 0 16 56 16 #000000 256 "quattro"
+TESTO 0 32 70 16 #000000 256 "cinque sei"
+TESTO 0 64 40 16 #000000 256 "sette"
+RETT 0 80 120 48 #dddddd
+TESTO 0 80 189 16 #000000 256 "uno due tre quattro cinque"
+TESTO 0 96 101 16 #000000 256 "sei sette otto"
+TESTO 0 112 33 16 #000000 256 "nove"
+TESTO 0 128 64 16 #000000 256 "alfa beta"
+TESTO 64 128 83 16 #000000 256 "gamma delta"
+TESTO 64 144 86 16 #000000 256 "epsilon zeta"
+TESTO 0 160 205 16 #000000 256 "alfa beta gamma delta epsilon"
+TESTO 172 160 28 16 #000000 256 "fine"
+TESTO 0 176 204 16 #000000 256 "abcdefghijklmnopqrstuvwxyz"
+TESTO 0 192 138 16 #000000 256 "dopo a capo normale"
+TESTO 0 208 8 16 #000000 384 "a"
+TESTO 0 224 24 16 #000000 384 "  b"

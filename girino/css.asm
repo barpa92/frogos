@@ -338,6 +338,8 @@ k_al:       db "stretch", 0, AL_STRETCH, "normal", 0, AL_STRETCH, "flex-start", 
             db "self-end", 0, AL_END, "center", 0, AL_CENTER, "baseline", 0, AL_BASE, 0
 k_borderbox: db "border-box", 0
 k_valign:   db "top", 0, 1, "text-top", 0, 1, "middle", 0, 2, "bottom", 0, 3, "text-bottom", 0, 3, 0
+k_ws:       db "normal", 0, 0, "pre", 0, WS_PRE, "nowrap", 0, WS_NOWRAP, "pre-wrap", 0, WS_LINES
+            db "pre-line", 0, WS_LINES, "break-spaces", 0, WS_LINES, "initial", 0, 0, 0
 k_visible:  db "visible", 0
 k_span:     db "span", 0
 k_pfun:     db "is", 0, PF_IS, "where", 0, PF_IS, "matches", 0, PF_IS, "-webkit-any", 0, PF_IS
@@ -6459,14 +6461,17 @@ p_visib:
 p_ws:
     push rdi
     call token
-    mov rdi, k_pre
-    call kw_eq
-    mov r8d, eax
-    mov rdi, k_prewrap
-    call kw_eq
-    or r8d, eax
-    pop rdi
-    mov [rdi + S_PRE], r8b
+    pop r9
+    lea r10, [k_ws]
+    call kw_table
+    jc .r
+    cmp eax, WS_LINES           ; <pre> con pre-wrap resta com'e' (rientri e passo fisso)
+    jne .set
+    cmp byte [r9 + S_PRE], WS_PRE
+    je .r
+.set:
+    mov [r9 + S_PRE], al
+.r:
     ret
 
 p_list:

@@ -73,7 +73,10 @@ S_BOLD      equ 1
 S_ITALIC    equ 2
 S_UNDER     equ 3
 S_ALIGN     equ 4               ; 0 sinistra, 1 centro, 2 destra
-S_PRE       equ 5               ; white-space: pre
+S_PRE       equ 5               ; white-space: WS_*
+WS_PRE      equ 1               ; pre
+WS_LINES    equ 2               ; pre-wrap, pre-line, break-spaces: a capo del testo, e dove serve
+WS_NOWRAP   equ 3
 S_SCALE     equ 6               ; corpo del testo in px (byte: 16 = normale), ereditato
 S_LIST      equ 7               ; 0 niente, 1 pallino, 2 numero
 S_COLOR     equ 8               ; dword 0x00RRGGBB

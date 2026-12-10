@@ -564,19 +564,41 @@ flow_text:
     mov eax, r15d
     shr eax, 1                  ; larghezza di un carattere a passo fisso
     mov [rsp + 8], eax
-    cmp byte [r12 + S_PRE], 0
-    jne .pre
+    cmp byte [r12 + S_PRE], WS_PRE
+    je .pre
     mov byte [sp_lit], ' '
     lea rsi, [sp_lit]
     mov edx, 1
     mov ecx, r15d
     call text_px
     mov [rsp + 8], eax
+    mov al, [nowrap]            ; white-space: nowrap
+    mov [rsp + 20], al
+    cmp byte [r12 + S_PRE], WS_NOWRAP
+    jne .ws
+    mov byte [nowrap], 1
 .ws:
     cmp r13, r14
-    jae .out
+    jae .wsout
     cmp byte [r13], ' '
     ja .word
+    cmp byte [r13], 10          ; pre-wrap e pre-line: gli a capo del testo restano
+    jne .wsb
+    cmp byte [r12 + S_PRE], WS_LINES
+    jne .wsb
+    inc r13
+    cmp byte [line_open], 0
+    je .wse
+    call line_flush
+    jmp .ws
+.wse:
+    mov eax, [lpend]
+    add [ly], eax
+    mov dword [lpend], 0
+    mov eax, [rsp + 16]
+    add [ly], eax
+    jmp .ws
+.wsb:
     mov byte [r13], ' '         ; a capo e tabulazioni valgono uno spazio
     mov byte [line_space], 1
     inc r13
@@ -605,6 +627,8 @@ flow_text:
     call text_px
     cmp eax, [lcw]
     jle .fits
+    cmp byte [nowrap], 0
+    jne .fits
     mov r8d, [lcw]              ; piu' lunga della riga: si spezza
     mov rsi, rbp
     mov rdx, r13
@@ -704,6 +728,10 @@ flow_text:
     jmp .pl
 .preout:
     mov byte [nowrap], 0
+    jmp .out
+.wsout:
+    mov al, [rsp + 20]
+    mov [nowrap], al
 .out:
     add rsp, 24
     pop r15
@@ -732,8 +760,8 @@ flow_text:
     mov [r8 + I_TLEN], rax
     mov [r8 + I_NODE], rbx
     call text_flags
-    cmp byte [r12 + S_PRE], 0
-    je .prop
+    cmp byte [r12 + S_PRE], WS_PRE
+    jne .prop
     or eax, 0x80                ; a passo fisso
 .prop:
     mov [r8 + I_FLAGS], eax
@@ -2782,8 +2810,11 @@ measure_text:                   ; rdi = nodo di testo, rsi = stile
     add r13, r12
     movzx ebx, byte [rsi + S_SCALE] ; corpo in px
     mov r15d, ebx
-    cmp byte [rsi + S_PRE], 0
-    jne .pre
+    movzx eax, byte [rsi + S_PRE]
+    cmp eax, WS_PRE
+    je .pre
+    push rbp
+    mov ebp, eax
     mov byte [sp_lit], ' '
     lea rsi, [sp_lit]
     mov edx, 1
@@ -2792,9 +2823,15 @@ measure_text:                   ; rdi = nodo di testo, rsi = stile
     mov r15d, eax
 .ws:
     cmp r12, r13
-    jae .out
+    jae .wsout
     cmp byte [r12], ' '
     ja .word
+    cmp byte [r12], 10
+    jne .wsb
+    cmp ebp, WS_LINES
+    jne .wsb
+    call m_break
+.wsb:
     mov byte [m_space], 1
     inc r12
     jmp .ws
@@ -2815,8 +2852,20 @@ measure_text:                   ; rdi = nodo di testo, rsi = stile
     mov ecx, ebx
     call text_px
     mov ecx, r15d
+    cmp ebp, WS_NOWRAP
+    je .nw
     call m_add
     jmp .ws
+.nw:                            ; nowrap: il minimo e' tutta la riga
+    call m_add_wide
+    mov eax, [m_cur]
+    cmp eax, [m_min]
+    jle .ws
+    mov [m_min], eax
+    jmp .ws
+.wsout:
+    pop rbp
+    jmp .out
 .pre:
     xor eax, eax
 .p1:
