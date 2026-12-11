@@ -1053,3 +1053,739 @@ idct8_add:
     pop r12
     pop rbx
     ret
+
+; =============================================================================
+;  Predizione intra (8.3). T[-1..], L[-1..]: interi (T[-1] = L[-1] = angolo)
+; =============================================================================
+global pred_nxn, pred_16, pred_chroma, filter8
+
+; eax = (base[rcx] + 2 base[rcx+1] + base[rcx+2] + 2) >> 2   (cambia r10... no: usa solo eax, edx)
+%macro F3 1
+    mov eax, [%1 + rcx * 4]
+    mov edx, [%1 + rcx * 4 + 4]
+    lea eax, [rax + rdx * 2 + 2]
+    add eax, [%1 + rcx * 4 + 8]
+    shr eax, 2
+%endmacro
+%macro F2 1
+    mov eax, [%1 + rcx * 4]
+    add eax, [%1 + rcx * 4 + 4]
+    inc eax
+    shr eax, 1
+%endmacro
+; eax = (T[0] + 2 T[-1] + L[0] + 2) >> 2
+%macro CORNER 0
+    mov eax, [r12]
+    mov edx, [r12 - 4]
+    lea eax, [rax + rdx * 2 + 2]
+    add eax, [r13]
+    shr eax, 2
+%endmacro
+
+; pred_nxn(rdi dst, esi stride, edx n, ecx mode, r8 T, r9 L, [availT], [availL])
+pred_nxn:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    movsxd rbp, esi
+    mov r14d, edx               ; n
+    mov r12, r8
+    mov r13, r9
+    cmp ecx, 2
+    je .dc
+    mov r15d, ecx               ; modo
+    xor r10d, r10d              ; y
+.y:
+    xor r11d, r11d              ; x
+.x:
+    mov eax, r15d
+    cmp eax, 0
+    je .m0
+    cmp eax, 1
+    je .m1
+    cmp eax, 3
+    je .m3
+    cmp eax, 4
+    je .m4
+    cmp eax, 5
+    je .m5
+    cmp eax, 6
+    je .m6
+    cmp eax, 7
+    je .m7
+    jmp .m8
+.m0:
+    mov eax, [r12 + r11 * 4]
+    jmp .put
+.m1:
+    mov eax, [r13 + r10 * 4]
+    jmp .put
+.m3:                            ; diagonale in basso a sinistra
+    lea ecx, [r14 - 1]
+    cmp r11d, ecx
+    jne .m3n
+    cmp r10d, ecx
+    jne .m3n
+    lea ecx, [r14 * 2 - 2]
+    mov eax, [r12 + rcx * 4]
+    mov edx, [r12 + rcx * 4 + 4]
+    lea eax, [rax + rdx * 2 + 2]
+    add eax, edx
+    shr eax, 2
+    jmp .put
+.m3n:
+    lea ecx, [r11 + r10]
+    F3 r12
+    jmp .put
+.m4:                            ; diagonale in basso a destra
+    mov ecx, r11d
+    sub ecx, r10d
+    jz .corner
+    js .m4l
+    sub ecx, 2
+    movsxd rcx, ecx
+    F3 r12
+    jmp .put
+.m4l:
+    neg ecx
+    sub ecx, 2
+    movsxd rcx, ecx
+    F3 r13
+    jmp .put
+.corner:
+    CORNER
+    jmp .put
+.m5:                            ; verticale a destra: z = 2x - y
+    lea ecx, [r11 * 2]
+    sub ecx, r10d
+    js .m5n
+    mov eax, r10d
+    shr eax, 1
+    mov edx, r11d
+    sub edx, eax                ; k = x - (y >> 1)
+    test ecx, 1
+    jnz .m5o
+    lea ecx, [rdx - 1]
+    movsxd rcx, ecx
+    F2 r12
+    jmp .put
+.m5o:
+    lea ecx, [rdx - 2]
+    movsxd rcx, ecx
+    F3 r12
+    jmp .put
+.m5n:
+    cmp ecx, -1
+    je .corner
+    mov ecx, r10d
+    sub ecx, r11d
+    sub ecx, r11d
+    sub ecx, 3                  ; m - 3, m = y - 2x
+    movsxd rcx, ecx
+    F3 r13
+    jmp .put
+.m6:                            ; orizzontale in basso: z = 2y - x
+    lea ecx, [r10 * 2]
+    sub ecx, r11d
+    js .m6n
+    mov eax, r11d
+    shr eax, 1
+    mov edx, r10d
+    sub edx, eax                ; k = y - (x >> 1)
+    test ecx, 1
+    jnz .m6o
+    lea ecx, [rdx - 1]
+    movsxd rcx, ecx
+    F2 r13
+    jmp .put
+.m6o:
+    lea ecx, [rdx - 2]
+    movsxd rcx, ecx
+    F3 r13
+    jmp .put
+.m6n:
+    cmp ecx, -1
+    je .corner
+    mov ecx, r11d
+    sub ecx, r10d
+    sub ecx, r10d
+    sub ecx, 3                  ; m - 3, m = x - 2y
+    movsxd rcx, ecx
+    F3 r12
+    jmp .put
+.m7:                            ; verticale a sinistra
+    mov ecx, r10d
+    shr ecx, 1
+    add ecx, r11d
+    test r10d, 1
+    jnz .m7o
+    F2 r12
+    jmp .put
+.m7o:
+    F3 r12
+    jmp .put
+.m8:                            ; orizzontale in alto: z = x + 2y
+    lea eax, [r11 + r10 * 2]
+    lea edx, [r14 * 2 - 3]
+    cmp eax, edx
+    jg .m8last
+    je .m8eq
+    mov ecx, r11d
+    shr ecx, 1
+    add ecx, r10d               ; k = y + (x >> 1)
+    test eax, 1
+    jnz .m8o
+    F2 r13
+    jmp .put
+.m8o:
+    F3 r13
+    jmp .put
+.m8eq:
+    mov eax, [r13 + r14 * 4 - 8]
+    mov edx, [r13 + r14 * 4 - 4]
+    lea eax, [rax + rdx * 2 + 2]
+    add eax, edx
+    shr eax, 2
+    jmp .put
+.m8last:
+    mov eax, [r13 + r14 * 4 - 4]
+.put:
+    mov rdx, r10
+    imul rdx, rbp
+    add rdx, rbx
+    mov [rdx + r11], al
+    inc r11d
+    cmp r11d, r14d
+    jl .x
+    inc r10d
+    cmp r10d, r14d
+    jl .y
+    jmp .end
+.dc:
+    xor eax, eax                ; somma sopra
+    xor edx, edx                ; somma a sinistra
+    xor ecx, ecx
+.dcs:
+    add eax, [r12 + rcx * 4]
+    add edx, [r13 + rcx * 4]
+    inc ecx
+    cmp ecx, r14d
+    jl .dcs
+    mov ecx, 3                  ; log2(n) + 1 per n = 4, 4 per n = 8
+    cmp r14d, 4
+    je .dcn
+    mov ecx, 4
+.dcn:
+    mov r8d, [rsp + 56]         ; availT
+    mov r9d, [rsp + 64]         ; availL
+    test r8d, r8d
+    jz .dct0
+    test r9d, r9d
+    jz .dctop
+    add eax, edx
+    add eax, r14d
+    shr eax, cl
+    jmp .dcf
+.dctop:
+    mov edx, r14d
+    shr edx, 1
+    add eax, edx
+    dec ecx
+    shr eax, cl
+    jmp .dcf
+.dct0:
+    test r9d, r9d
+    jz .dc128
+    mov eax, edx
+    mov edx, r14d
+    shr edx, 1
+    add eax, edx
+    dec ecx
+    shr eax, cl
+    jmp .dcf
+.dc128:
+    mov eax, 128
+.dcf:
+    xor r10d, r10d
+.dcy:
+    mov rdx, r10
+    imul rdx, rbp
+    add rdx, rbx
+    xor r11d, r11d
+.dcx:
+    mov [rdx + r11], al
+    inc r11d
+    cmp r11d, r14d
+    jl .dcx
+    inc r10d
+    cmp r10d, r14d
+    jl .dcy
+.end:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; riempie un quadrato n x n (r8d) di dst (rdi, passo rsi) col byte al
+fill_sq:
+    push rdi
+    mov r9d, r8d
+.y:
+    xor ecx, ecx
+.x:
+    mov [rdi + rcx], al
+    inc ecx
+    cmp ecx, r8d
+    jl .x
+    add rdi, rsi
+    dec r9d
+    jnz .y
+    pop rdi
+    ret
+
+; pred_16(rdi dst, esi stride, edx mode, rcx T, r8 L, r9d availT, [availL]): 0 V, 1 H, 2 DC, 3 piano
+pred_16:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    movsxd rbp, esi
+    mov r12, rcx
+    mov r13, r8
+    mov r14d, r9d               ; availT
+    mov r15d, [rsp + 56]        ; availL
+    cmp edx, 2
+    je .dc
+    jb .vh
+    ; --- piano ---
+    xor eax, eax                ; H
+    xor r8d, r8d                ; V
+    xor ecx, ecx
+.ps:
+    lea r9d, [rcx + 1]
+    mov r10d, ecx
+    neg r10
+    mov r11d, [r12 + rcx * 4 + 32]
+    sub r11d, [r12 + r10 * 4 + 24]
+    imul r11d, r9d
+    add eax, r11d
+    mov r11d, [r13 + rcx * 4 + 32]
+    sub r11d, [r13 + r10 * 4 + 24]
+    imul r11d, r9d
+    add r8d, r11d
+    inc ecx
+    cmp ecx, 8
+    jl .ps
+    imul eax, 5
+    add eax, 32
+    sar eax, 6                  ; b
+    imul r8d, 5
+    add r8d, 32
+    sar r8d, 6                  ; c
+    mov r9d, [r13 + 60]
+    add r9d, [r12 + 60]
+    shl r9d, 4                  ; a
+    ; v(x, y) = a + b (x - 7) + c (y - 7) + 16
+    imul r10d, eax, -7
+    imul r11d, r8d, -7
+    add r9d, r10d
+    add r9d, r11d
+    add r9d, 16
+    xor ecx, ecx                ; y
+.py:
+    mov r10d, r9d               ; valore a x = 0
+    xor edx, edx
+.px:
+    mov r11d, r10d
+    sar r11d, 5
+    test r11d, ~255
+    jz .pok
+    not r11d
+    sar r11d, 31
+    and r11d, 255
+.pok:
+    mov [rbx + rdx], r11b
+    add r10d, eax
+    inc edx
+    cmp edx, 16
+    jl .px
+    add r9d, r8d
+    add rbx, rbp
+    inc ecx
+    cmp ecx, 16
+    jl .py
+    jmp .end
+.vh:
+    xor ecx, ecx                ; y
+.vy:
+    xor r8d, r8d
+.vx:
+    test edx, edx
+    jnz .vhh
+    mov eax, [r12 + r8 * 4]
+    jmp .vp
+.vhh:
+    mov eax, [r13 + rcx * 4]
+.vp:
+    mov [rbx + r8], al
+    inc r8d
+    cmp r8d, 16
+    jl .vx
+    add rbx, rbp
+    inc ecx
+    cmp ecx, 16
+    jl .vy
+    jmp .end
+.dc:
+    xor eax, eax
+    xor edx, edx
+    xor ecx, ecx
+.ds:
+    add eax, [r12 + rcx * 4]
+    add edx, [r13 + rcx * 4]
+    inc ecx
+    cmp ecx, 16
+    jl .ds
+    test r14d, r14d
+    jz .dnt
+    test r15d, r15d
+    jz .dtop
+    add eax, edx
+    add eax, 16
+    shr eax, 5
+    jmp .dput
+.dtop:
+    add eax, 8
+    shr eax, 4
+    jmp .dput
+.dnt:
+    test r15d, r15d
+    jz .d128
+    lea eax, [rdx + 8]
+    shr eax, 4
+    jmp .dput
+.d128:
+    mov eax, 128
+.dput:
+    mov rdi, rbx
+    mov rsi, rbp
+    mov r8d, 16
+    call fill_sq
+.end:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; pred_chroma(rdi dst, esi stride, edx mode, rcx T, r8 L, r9d availT, [availL]): 0 DC, 1 H, 2 V, 3 piano
+pred_chroma:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rbx, rdi
+    movsxd rbp, esi
+    mov r12, rcx
+    mov r13, r8
+    mov r14d, r9d               ; availT
+    mov r15d, [rsp + 56]        ; availL
+    test edx, edx
+    jz .dc
+    cmp edx, 3
+    je .plane
+    xor ecx, ecx
+.vy:
+    xor r8d, r8d
+.vx:
+    cmp edx, 2
+    jne .vhh
+    mov eax, [r12 + r8 * 4]
+    jmp .vp
+.vhh:
+    mov eax, [r13 + rcx * 4]
+.vp:
+    mov [rbx + r8], al
+    inc r8d
+    cmp r8d, 8
+    jl .vx
+    add rbx, rbp
+    inc ecx
+    cmp ecx, 8
+    jl .vy
+    jmp .end
+.plane:
+    xor eax, eax
+    xor r8d, r8d
+    xor ecx, ecx
+.ps:
+    lea r9d, [rcx + 1]
+    mov r10d, ecx
+    neg r10
+    mov r11d, [r12 + rcx * 4 + 16]
+    sub r11d, [r12 + r10 * 4 + 8]
+    imul r11d, r9d
+    add eax, r11d
+    mov r11d, [r13 + rcx * 4 + 16]
+    sub r11d, [r13 + r10 * 4 + 8]
+    imul r11d, r9d
+    add r8d, r11d
+    inc ecx
+    cmp ecx, 4
+    jl .ps
+    imul eax, 34
+    add eax, 32
+    sar eax, 6                  ; b
+    imul r8d, 34
+    add r8d, 32
+    sar r8d, 6                  ; c
+    mov r9d, [r13 + 28]
+    add r9d, [r12 + 28]
+    shl r9d, 4
+    imul r10d, eax, -3
+    imul r11d, r8d, -3
+    add r9d, r10d
+    add r9d, r11d
+    add r9d, 16
+    xor ecx, ecx
+.py:
+    mov r10d, r9d
+    xor edx, edx
+.px:
+    mov r11d, r10d
+    sar r11d, 5
+    test r11d, ~255
+    jz .pok
+    not r11d
+    sar r11d, 31
+    and r11d, 255
+.pok:
+    mov [rbx + rdx], r11b
+    add r10d, eax
+    inc edx
+    cmp edx, 8
+    jl .px
+    add r9d, r8d
+    add rbx, rbp
+    inc ecx
+    cmp ecx, 8
+    jl .py
+    jmp .end
+.dc:                            ; quattro blocchi 4x4
+    xor ecx, ecx                ; blocco
+.db:
+    mov r9d, ecx
+    and r9d, 1                  ; bx
+    mov r10d, ecx
+    shr r10d, 1                 ; by
+    ; st = somma T[bx*4..+3], sl = somma L[by*4..+3]
+    xor eax, eax
+    xor edx, edx
+    xor r11d, r11d
+.dsum:
+    lea r8d, [r9 * 4 + r11]
+    add eax, [r12 + r8 * 4]
+    lea r8d, [r10 * 4 + r11]
+    add edx, [r13 + r8 * 4]
+    inc r11d
+    cmp r11d, 4
+    jl .dsum
+    ; regola: (0,0) e (1,1): entrambi; (1,0): sopra prima; (0,1): sinistra prima
+    mov r8d, r9d
+    xor r8d, r10d
+    jz .both
+    test r9d, r9d
+    jnz .topfirst
+    test r15d, r15d             ; (0,1)
+    jnz .left
+    test r14d, r14d
+    jnz .top
+    jmp .c128
+.topfirst:
+    test r14d, r14d
+    jnz .top
+    test r15d, r15d
+    jnz .left
+    jmp .c128
+.both:
+    test r14d, r14d
+    jz .nb
+    test r15d, r15d
+    jz .top
+    add eax, edx
+    add eax, 4
+    shr eax, 3
+    jmp .dput
+.nb:
+    test r15d, r15d
+    jnz .left
+.c128:
+    mov eax, 128
+    jmp .dput
+.top:
+    add eax, 2
+    shr eax, 2
+    jmp .dput
+.left:
+    lea eax, [rdx + 2]
+    shr eax, 2
+.dput:
+    mov rdi, r10
+    shl rdi, 2
+    imul rdi, rbp
+    add rdi, rbx
+    lea rdi, [rdi + r9 * 4]
+    mov rsi, rbp
+    mov r8d, 4
+    push rcx
+    call fill_sq
+    pop rcx
+    inc ecx
+    cmp ecx, 4
+    jl .db
+.end:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; filter8(rdi T, rsi L, edx aT, ecx aL, r8d aD, r9d aC): filtro dei riferimenti dell'intra 8x8
+;  (T[-1] = L[-1] = angolo; T ha 16 campioni, L 8)
+filter8:
+    sub rsp, 104                ; t[1..16] a rsp, l[0..8] a rsp + 64
+    test r8d, r8d
+    jz .t
+    mov eax, [rdi - 4]          ; angolo
+    test edx, edx
+    jz .d1
+    test ecx, ecx
+    jz .d2
+    mov r10d, [rdi]
+    lea r10d, [r10 + rax * 2 + 2]
+    add r10d, [rsi]
+    shr r10d, 2
+    jmp .ds
+.d2:
+    lea r10d, [rax * 2 + rax + 2]
+    add r10d, [rdi]
+    shr r10d, 2
+    jmp .ds
+.d1:
+    test ecx, ecx
+    jz .d3
+    lea r10d, [rax * 2 + rax + 2]
+    add r10d, [rsi]
+    shr r10d, 2
+    jmp .ds
+.d3:
+    mov r10d, eax
+.ds:
+    mov [rsp + 64], r10d
+.t:
+    test edx, edx
+    jz .l
+    mov eax, [rdi]
+    test r8d, r8d
+    jz .t0n
+    mov r10d, [rdi - 4]
+    lea r10d, [r10 + rax * 2 + 2]
+    jmp .t0s
+.t0n:
+    lea r10d, [rax * 2 + rax + 2]
+.t0s:
+    add r10d, [rdi + 4]
+    shr r10d, 2
+    mov [rsp], r10d
+    mov r11d, 1
+.tl:
+    mov eax, [rdi + r11 * 4 - 4]
+    mov r10d, [rdi + r11 * 4]
+    lea eax, [rax + r10 * 2 + 2]
+    add eax, [rdi + r11 * 4 + 4]
+    shr eax, 2
+    mov [rsp + r11 * 4], eax
+    inc r11d
+    cmp r11d, 15
+    jl .tl
+    mov eax, [rdi + 56]
+    mov r10d, [rdi + 60]
+    lea r10d, [r10 * 2 + r10 + 2]
+    add eax, r10d
+    shr eax, 2
+    mov [rsp + 60], eax
+.l:
+    test ecx, ecx
+    jz .w
+    mov eax, [rsi]
+    test r8d, r8d
+    jz .l0n
+    mov r10d, [rsi - 4]
+    lea r10d, [r10 + rax * 2 + 2]
+    jmp .l0s
+.l0n:
+    lea r10d, [rax * 2 + rax + 2]
+.l0s:
+    add r10d, [rsi + 4]
+    shr r10d, 2
+    mov [rsp + 68], r10d
+    mov r11d, 1
+.ll:
+    mov eax, [rsi + r11 * 4 - 4]
+    mov r10d, [rsi + r11 * 4]
+    lea eax, [rax + r10 * 2 + 2]
+    add eax, [rsi + r11 * 4 + 4]
+    shr eax, 2
+    mov [rsp + r11 * 4 + 68], eax
+    inc r11d
+    cmp r11d, 7
+    jl .ll
+    mov eax, [rsi + 24]
+    mov r10d, [rsi + 28]
+    lea r10d, [r10 * 2 + r10 + 2]
+    add eax, r10d
+    shr eax, 2
+    mov [rsp + 96], eax
+.w:
+    test edx, edx
+    jz .wl
+    movdqu xmm0, [rsp]
+    movdqu xmm1, [rsp + 16]
+    movdqu xmm2, [rsp + 32]
+    movdqu xmm3, [rsp + 48]
+    movdqu [rdi], xmm0
+    movdqu [rdi + 16], xmm1
+    movdqu [rdi + 32], xmm2
+    movdqu [rdi + 48], xmm3
+.wl:
+    test ecx, ecx
+    jz .wd
+    movdqu xmm0, [rsp + 68]
+    movdqu xmm1, [rsp + 84]
+    movdqu [rsi], xmm0
+    movdqu [rsi + 16], xmm1
+.wd:
+    test r8d, r8d
+    jz .e
+    mov eax, [rsp + 64]
+    mov [rdi - 4], eax
+    mov [rsi - 4], eax
+.e:
+    add rsp, 104
+    ret
