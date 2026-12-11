@@ -12,6 +12,7 @@ default rel
 global emu_edge, mc_luma_blk, mc_chroma_blk, put_pred, idct4_add, idct8_add, pad_plane
 
 section .rodata
+%include "h264tab.inc"
 align 16
 w_20:   times 8 dw 20
 w_5:    times 8 dw 5
@@ -1788,4 +1789,795 @@ filter8:
     mov [rsi - 4], eax
 .e:
     add rsp, 104
+    ret
+
+; =============================================================================
+;  Filtro di deblocking (8.7)
+; =============================================================================
+global mv_bs, filter_line, deblock_mb
+MB_INTRA equ 15
+
+; eax = 1 se i vettori in [r10] e [r11] differiscono di 4 o piu' (quarti di campione)
+mvdiff:
+    push rcx
+    movsx eax, word [r10]
+    movsx ecx, word [r11]
+    sub eax, ecx
+    add eax, 3
+    cmp eax, 6
+    ja .one
+    movsx eax, word [r10 + 2]
+    movsx ecx, word [r11 + 2]
+    sub eax, ecx
+    add eax, 3
+    cmp eax, 6
+    ja .one
+    xor eax, eax
+    pop rcx
+    ret
+.one:
+    mov eax, 1
+    pop rcx
+    ret
+
+; mv_bs(rdi H, esi mp, edx bp, ecx mq, r8d bq) -> eax 0/1
+mv_bs:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov rdi, [rdi + H_CUR]
+    ; indici 8x8
+    mov eax, edx
+    shr eax, 3
+    add eax, eax
+    mov r9d, edx
+    and r9d, 3
+    shr r9d, 1
+    add eax, r9d
+    lea eax, [rax + rsi * 4]    ; mp*4 + b8p
+    mov r9d, r8d
+    shr r9d, 3
+    add r9d, r9d
+    mov r10d, r8d
+    and r10d, 3
+    shr r10d, 1
+    add r9d, r10d
+    lea r9d, [r9 + rcx * 4]     ; mq*4 + b8q
+    mov r10, [rdi + PIC_REFID]
+    mov r11, [rdi + PIC_REFID + 8]
+    mov ebx, [r10 + rax * 4]    ; rp0
+    mov ebp, [r11 + rax * 4]    ; rp1
+    mov r12d, [r10 + r9 * 4]    ; rq0
+    mov r13d, [r11 + r9 * 4]    ; rq1
+    ; puntatori ai vettori: p0 r14, p1 r15, q0 rsi, q1 rcx
+    shl esi, 4
+    add esi, edx
+    shl ecx, 4
+    add ecx, r8d
+    mov r10, [rdi + PIC_MV]
+    mov r11, [rdi + PIC_MV + 8]
+    lea r14, [r10 + rsi * 4]
+    lea r15, [r11 + rsi * 4]
+    lea rsi, [r10 + rcx * 4]
+    lea rcx, [r11 + rcx * 4]
+    ; np, nq
+    mov eax, ebx
+    not eax
+    shr eax, 31
+    mov edx, ebp
+    not edx
+    shr edx, 31
+    add eax, edx                ; np
+    mov edx, r12d
+    not edx
+    shr edx, 31
+    mov r8d, r13d
+    not r8d
+    shr r8d, 31
+    add edx, r8d                ; nq
+    cmp eax, edx
+    jne .one
+    test eax, eax
+    jz .zero
+    cmp eax, 1
+    jne .two
+    ; una lista per parte
+    mov r10, r14
+    mov eax, ebx
+    test ebx, ebx
+    jns .p1
+    mov r10, r15
+    mov eax, ebp
+.p1:
+    mov r11, rsi
+    mov edx, r12d
+    test r12d, r12d
+    jns .q1
+    mov r11, rcx
+    mov edx, r13d
+.q1:
+    cmp eax, edx
+    jne .one
+    call mvdiff
+    jmp .end
+.two:
+    cmp ebx, r12d
+    jne .x
+    cmp ebp, r13d
+    je .same
+.x:
+    cmp ebx, r13d
+    jne .one
+    cmp ebp, r12d
+    jne .one
+.same:
+    cmp ebx, ebp
+    je .eq
+    cmp ebx, r12d
+    jne .cross
+    mov r10, r14
+    mov r11, rsi
+    call mvdiff
+    test eax, eax
+    jnz .end
+    mov r10, r15
+    mov r11, rcx
+    call mvdiff
+    jmp .end
+.cross:
+    mov r10, r14
+    mov r11, rcx
+    call mvdiff
+    test eax, eax
+    jnz .end
+    mov r10, r15
+    mov r11, rsi
+    call mvdiff
+    jmp .end
+.eq:                            ; stessi riferimenti nelle due liste
+    mov r10, r14
+    mov r11, rsi
+    call mvdiff
+    test eax, eax
+    jnz .eq2
+    mov r10, r15
+    mov r11, rcx
+    call mvdiff
+    test eax, eax
+    jz .end
+.eq2:
+    mov r10, r14
+    mov r11, rcx
+    call mvdiff
+    test eax, eax
+    jnz .end
+    mov r10, r15
+    mov r11, rsi
+    call mvdiff
+    jmp .end
+.zero:
+    xor eax, eax
+    jmp .end
+.one:
+    mov eax, 1
+.end:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; limita %1 a 0..255
+%macro CLIPB 1
+    test %1, ~255
+    jz %%ok
+    not %1
+    sar %1, 31
+    and %1, 255
+%%ok:
+%endmacro
+; %1 = |%1|
+%macro ABS 2
+    mov %2, %1
+    neg %2
+    cmovns %1, %2
+%endmacro
+
+; filter_line(rdi p, rsi step, edx bs, ecx alpha, r8d beta, r9d ia, [chroma])
+filter_line:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    movsxd rsi, esi
+    mov r10, rdi
+    sub r10, rsi
+    movzx eax, byte [r10]       ; p0
+    sub r10, rsi
+    movzx ebx, byte [r10]       ; p1
+    movzx r12d, byte [rdi]      ; q0
+    movzx r13d, byte [rdi + rsi] ; q1
+    mov r14d, eax
+    sub r14d, r12d
+    ABS r14d, r15d
+    cmp r14d, ecx
+    jge .end
+    mov r14d, ebx
+    sub r14d, eax
+    ABS r14d, r15d
+    cmp r14d, r8d
+    jge .end
+    mov r14d, r13d
+    sub r14d, r12d
+    ABS r14d, r15d
+    cmp r14d, r8d
+    jge .end
+    mov r15d, [rsp + 56]        ; chroma
+    cmp edx, 4
+    jge .strong
+    ; --- bs < 4 ---
+    lea r10d, [r9 * 2 + r9]
+    lea r10d, [r10 + rdx - 1]
+    lea r11, [ht_tc0]
+    movzx r10d, byte [r11 + r10] ; tc0
+    push rcx
+    mov ecx, r10d
+    inc ecx                     ; tc croma
+    xor ebp, ebp                ; bit 0 ap<beta, bit 1 aq<beta
+    test r15d, r15d
+    jnz .tcok
+    mov ecx, r10d
+    mov r11, rdi
+    sub r11, rsi
+    sub r11, rsi
+    sub r11, rsi
+    movzx r11d, byte [r11]      ; p2
+    sub r11d, eax
+    ABS r11d, r14d
+    cmp r11d, r8d
+    jge .na
+    inc ecx
+    or ebp, 1
+.na:
+    movzx r11d, byte [rdi + rsi * 2] ; q2
+    sub r11d, r12d
+    ABS r11d, r14d
+    cmp r11d, r8d
+    jge .tcok
+    inc ecx
+    or ebp, 2
+.tcok:
+    ; d = clip3(-tc, tc, (((q0 - p0) << 2) + (p1 - q1) + 4) >> 3)
+    mov r11d, r12d
+    sub r11d, eax
+    shl r11d, 2
+    add r11d, ebx
+    sub r11d, r13d
+    add r11d, 4
+    sar r11d, 3
+    cmp r11d, ecx
+    cmovg r11d, ecx
+    neg ecx
+    cmp r11d, ecx
+    cmovl r11d, ecx
+    pop rcx
+    lea r14d, [rax + r11]
+    CLIPB r14d
+    mov r15, rdi
+    sub r15, rsi
+    mov [r15], r14b
+    mov r14d, r12d
+    sub r14d, r11d
+    CLIPB r14d
+    mov [rdi], r14b
+    ; p1, q1 (solo luma)
+    lea r11d, [rax + r12 + 1]
+    shr r11d, 1                 ; (p0 + q0 + 1) >> 1
+    test ebp, 1
+    jz .nq1
+    sub r15, rsi
+    sub r15, rsi
+    movzx r14d, byte [r15]      ; p2
+    add r14d, r11d
+    sub r14d, ebx
+    sub r14d, ebx
+    sar r14d, 1
+    cmp r14d, r10d
+    cmovg r14d, r10d
+    mov ecx, r10d
+    neg ecx
+    cmp r14d, ecx
+    cmovl r14d, ecx
+    add r14d, ebx
+    add r15, rsi
+    mov [r15], r14b
+.nq1:
+    test ebp, 2
+    jz .end
+    movzx r14d, byte [rdi + rsi * 2] ; q2
+    add r14d, r11d
+    sub r14d, r13d
+    sub r14d, r13d
+    sar r14d, 1
+    cmp r14d, r10d
+    cmovg r14d, r10d
+    neg r10d
+    cmp r14d, r10d
+    cmovl r14d, r10d
+    add r14d, r13d
+    mov [rdi + rsi], r14b
+    jmp .end
+.strong:
+    mov r10, rdi
+    sub r10, rsi                ; &p0
+    test r15d, r15d
+    jz .sl
+    lea r14d, [rbx * 2 + rax + 2]
+    add r14d, r13d
+    shr r14d, 2
+    mov [r10], r14b
+    lea r14d, [r13 * 2 + r12 + 2]
+    add r14d, ebx
+    shr r14d, 2
+    mov [rdi], r14b
+    jmp .end
+.sl:
+    ; strong = |p0 - q0| < (alpha >> 2) + 2
+    mov r9d, eax
+    sub r9d, r12d
+    ABS r9d, r14d
+    shr ecx, 2
+    add ecx, 2
+    xor ebp, ebp
+    cmp r9d, ecx
+    setl bpl                    ; ebp = strong
+    mov r11, r10
+    sub r11, rsi
+    sub r11, rsi                ; &p2
+    movzx r9d, byte [r11]       ; p2
+    movzx edx, byte [rdi + rsi * 2] ; q2
+    ; lato p
+    mov r14d, r9d
+    sub r14d, eax
+    ABS r14d, r15d
+    cmp r14d, r8d
+    jge .pw
+    test ebp, ebp
+    jz .pw
+    ; p0' = (p2 + 2p1 + 2p0 + 2q0 + q1 + 4) >> 3
+    lea r14d, [rbx + rax]
+    add r14d, r12d
+    add r14d, r14d
+    add r14d, r9d
+    add r14d, r13d
+    add r14d, 4
+    shr r14d, 3
+    push r14
+    ; p1' = (p2 + p1 + p0 + q0 + 2) >> 2
+    lea r14d, [r9 + rbx + 2]
+    add r14d, eax
+    add r14d, r12d
+    shr r14d, 2
+    push r14
+    ; p2' = (2p3 + 3p2 + p1 + p0 + q0 + 4) >> 3
+    mov r15, r11
+    sub r15, rsi
+    movzx r15d, byte [r15]      ; p3
+    lea r14d, [r9 * 2 + r9 + 4]
+    lea r14d, [r14 + r15 * 2]
+    add r14d, ebx
+    add r14d, eax
+    add r14d, r12d
+    shr r14d, 3
+    mov [r11], r14b
+    pop r14
+    mov r15, r10
+    sub r15, rsi
+    mov [r15], r14b
+    pop r14
+    mov [r10], r14b
+    jmp .q
+.pw:
+    lea r14d, [rbx * 2 + rax + 2]
+    add r14d, r13d
+    shr r14d, 2
+    mov [r10], r14b
+.q:
+    mov r14d, edx
+    sub r14d, r12d
+    ABS r14d, r15d
+    cmp r14d, r8d
+    jge .qw
+    test ebp, ebp
+    jz .qw
+    ; q0' = (p1 + 2p0 + 2q0 + 2q1 + q2 + 4) >> 3
+    lea r14d, [rax + r12]
+    add r14d, r13d
+    add r14d, r14d
+    add r14d, ebx
+    add r14d, edx
+    add r14d, 4
+    shr r14d, 3
+    mov r9d, r14d
+    ; q1' = (p0 + q0 + q1 + q2 + 2) >> 2
+    lea r14d, [rax + r12 + 2]
+    add r14d, r13d
+    add r14d, edx
+    shr r14d, 2
+    mov [rdi + rsi], r14b
+    ; q2' = (2q3 + 3q2 + q1 + q0 + p0 + 4) >> 3
+    lea r15, [rdi + rsi * 2]
+    movzx r11d, byte [r15 + rsi] ; q3
+    lea r14d, [rdx * 2 + rdx + 4]
+    lea r14d, [r14 + r11 * 2]
+    add r14d, r13d
+    add r14d, r12d
+    add r14d, eax
+    shr r14d, 3
+    mov [r15], r14b
+    mov [rdi], r9b
+    jmp .end
+.qw:
+    lea r14d, [r13 * 2 + r12 + 2]
+    add r14d, ebx
+    shr r14d, 2
+    mov [rdi], r14b
+.end:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; deblock_mb(rdi H, esi mb)
+;  pila: [rsp] bs[4][4] (byte), +16 dir, +20 mbn, +24 avail, +28 e, +32 st, +36 cs, +40 i, +48 C
+DB_BS equ 0
+DB_DIR equ 16
+DB_MBN equ 20
+DB_AV equ 24
+DB_E equ 28
+DB_ST equ 32
+DB_CS equ 36
+DB_I equ 40
+DB_C equ 48
+DB_PL equ 56
+DB_SZ equ 72
+deblock_mb:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, DB_SZ
+    mov rbx, rdi
+    mov r13d, esi
+    movsxd rax, esi
+    shl rax, 7                  ; MBI_SIZE = 128
+    mov r12, [rbx + H_MBI]
+    add r12, rax
+    cmp byte [r12 + MBI_DBIDC], 1
+    je .ret
+    cmp dword [r12 + MBI_SLICE], 0
+    jl .ret
+    mov rbp, [rbx + H_CUR]
+    mov eax, r13d
+    xor edx, edx
+    div dword [rbx + H_MB_W]    ; eax = my, edx = mx
+    mov r8d, [rbp + PIC_STRIDE]
+    mov [rsp + DB_ST], r8d
+    mov r9d, [rbp + PIC_CSTRIDE]
+    mov [rsp + DB_CS], r9d
+    mov r10d, eax
+    shl r10d, 4
+    imul r10d, r8d
+    lea r11d, [rdx * 8]
+    lea r10d, [r10 + r11 * 2]
+    mov r14, [rbp + PIC_Y]
+    add r14, r10                ; Y
+    mov r10d, eax
+    shl r10d, 3
+    imul r10d, r9d
+    add r10d, r11d
+    mov r15, [rbp + PIC_U]
+    add r15, r10                ; U
+    mov rbp, [rbp + PIC_V]
+    add rbp, r10                ; V
+    mov [rsp + DB_I], eax       ; my (temporaneo)
+    mov [rsp + DB_E], edx       ; mx (temporaneo)
+    mov dword [rsp + DB_DIR], 0
+.dir:
+    ; mbn, avail
+    mov eax, r13d
+    cmp dword [rsp + DB_DIR], 0
+    jne .dv
+    dec eax
+    mov ecx, [rsp + DB_E]
+    jmp .da
+.dv:
+    sub eax, [rbx + H_MB_W]
+    mov ecx, [rsp + DB_I]
+.da:
+    mov [rsp + DB_MBN], eax
+    xor edx, edx
+    test ecx, ecx
+    jz .avs
+    mov edx, 1
+    cmp byte [r12 + MBI_DBIDC], 2
+    jne .avs
+    movsxd rax, eax
+    shl rax, 7
+    add rax, [rbx + H_MBI]
+    mov ecx, [rax + MBI_SLICE]
+    cmp ecx, [r12 + MBI_SLICE]
+    je .avs
+    xor edx, edx
+.avs:
+    mov [rsp + DB_AV], edx
+    ; --- forze dei bordi ---
+    xor r8d, r8d                ; e
+.be:
+    xor r9d, r9d                ; k
+.bk:
+    ; bq = dir ? e*4 + k : k*4 + e
+    cmp dword [rsp + DB_DIR], 0
+    jne .bq1
+    lea r10d, [r9 * 4 + r8]
+    jmp .bq2
+.bq1:
+    lea r10d, [r8 * 4 + r9]
+.bq2:
+    mov esi, r13d               ; mp
+    test r8d, r8d
+    jnz .inner
+    xor eax, eax
+    cmp dword [rsp + DB_AV], 0
+    je .bset
+    mov esi, [rsp + DB_MBN]
+    cmp dword [rsp + DB_DIR], 0
+    jne .bp1
+    lea r11d, [r9 * 4 + 3]
+    jmp .bpk
+.bp1:
+    lea r11d, [r9 + 12]
+    jmp .bpk
+.inner:
+    mov r11d, r10d
+    sub r11d, 1
+    cmp dword [rsp + DB_DIR], 0
+    je .bpk
+    sub r11d, 3
+.bpk:
+    ; r11d = bp, r10d = bq, esi = mp
+    movsxd rax, esi
+    shl rax, 7
+    add rax, [rbx + H_MBI]      ; pm
+    test dword [r12 + MBI_TYPE], MB_INTRA
+    jnz .bintra
+    test dword [rax + MBI_TYPE], MB_INTRA
+    jnz .bintra
+    movzx ecx, word [r12 + MBI_NZMASK]
+    bt ecx, r10d
+    jc .b2
+    movzx ecx, word [rax + MBI_NZMASK]
+    bt ecx, r11d
+    jc .b2
+    push r8
+    push r9
+    mov rdi, rbx
+    mov edx, r11d
+    mov ecx, r13d
+    mov r8d, r10d
+    call mv_bs
+    pop r9
+    pop r8
+    jmp .bset
+.b2:
+    mov eax, 2
+    jmp .bset
+.bintra:
+    mov eax, 3
+    test r8d, r8d
+    jnz .bset
+    mov eax, 4
+.bset:
+    lea ecx, [r8 * 4 + r9]
+    mov [rsp + DB_BS + rcx], al
+    inc r9d
+    cmp r9d, 4
+    jl .bk
+    inc r8d
+    cmp r8d, 4
+    jl .be
+    ; --- luma ---
+    xor r8d, r8d
+.le:
+    mov [rsp + DB_E], r8d
+    test r8d, r8d
+    jnz .l1
+    cmp dword [rsp + DB_AV], 0
+    je .lnext
+.l1:
+    test r8d, 1
+    jz .l2
+    cmp byte [r12 + MBI_T8X8], 0
+    jne .lnext
+.l2:
+    call .pm                    ; rax = pm
+    movzx ecx, byte [rax + MBI_QP]
+    movzx edx, byte [r12 + MBI_QP]
+    lea ecx, [rcx + rdx + 1]
+    shr ecx, 1
+    call .ab                    ; ecx alpha, r8d beta, r9d ia
+    mov dword [rsp + DB_I], 0
+.li:
+    mov eax, [rsp + DB_I]
+    mov r10d, [rsp + DB_E]
+    shr eax, 2
+    lea eax, [r10 * 4 + rax]
+    movzx edx, byte [rsp + DB_BS + rax]
+    test edx, edx
+    jz .lin
+    ; p = dir ? Y + e*4*st + i : Y + i*st + e*4
+    mov eax, [rsp + DB_I]
+    movsxd rsi, dword [rsp + DB_ST]
+    cmp dword [rsp + DB_DIR], 0
+    jne .lv
+    imul rax, rsi
+    lea rdi, [r14 + rax]
+    lea rdi, [rdi + r10 * 4]
+    mov esi, 1
+    jmp .lf
+.lv:
+    lea rdi, [r14 + rax]
+    lea eax, [r10 * 4]
+    imul rax, rsi
+    add rdi, rax
+.lf:
+    push rcx
+    push r8
+    push r9
+    push 0
+    call filter_line
+    add rsp, 8
+    pop r9
+    pop r8
+    pop rcx
+.lin:
+    inc dword [rsp + DB_I]
+    cmp dword [rsp + DB_I], 16
+    jl .li
+.lnext:
+    mov r8d, [rsp + DB_E]
+    inc r8d
+    cmp r8d, 4
+    jl .le
+    ; --- croma ---
+    xor r8d, r8d
+.ce:
+    mov [rsp + DB_E], r8d
+    test r8d, r8d
+    jnz .c1
+    cmp dword [rsp + DB_AV], 0
+    je .cnext
+.c1:
+    mov dword [rsp + DB_PL], 0
+.cpl:
+    call .pm
+    mov edx, [rsp + DB_PL]
+    movzx ecx, byte [rax + MBI_QPC + rdx]
+    movzx eax, byte [r12 + MBI_QPC + rdx]
+    lea ecx, [rcx + rax + 1]
+    shr ecx, 1
+    call .ab
+    mov rax, r15
+    cmp dword [rsp + DB_PL], 0
+    je .cu
+    mov rax, rbp
+.cu:
+    mov [rsp + DB_C], rax
+    mov dword [rsp + DB_I], 0
+.ci:
+    mov eax, [rsp + DB_I]
+    mov r10d, [rsp + DB_E]
+    shr eax, 1
+    lea eax, [r10 * 4 + rax]
+    movzx edx, byte [rsp + DB_BS + rax]
+    test edx, edx
+    jz .cin
+    shr r10d, 1                 ; e / 2
+    mov eax, [rsp + DB_I]
+    movsxd rsi, dword [rsp + DB_CS]
+    mov rdi, [rsp + DB_C]
+    cmp dword [rsp + DB_DIR], 0
+    jne .cv
+    imul rax, rsi
+    add rdi, rax
+    lea rdi, [rdi + r10 * 4]
+    mov esi, 1
+    jmp .cf
+.cv:
+    add rdi, rax
+    lea eax, [r10 * 4]
+    imul rax, rsi
+    add rdi, rax
+.cf:
+    push rcx
+    push r8
+    push r9
+    push 1
+    call filter_line
+    add rsp, 8
+    pop r9
+    pop r8
+    pop rcx
+.cin:
+    inc dword [rsp + DB_I]
+    cmp dword [rsp + DB_I], 8
+    jl .ci
+    inc dword [rsp + DB_PL]
+    cmp dword [rsp + DB_PL], 2
+    jl .cpl
+.cnext:
+    mov r8d, [rsp + DB_E]
+    add r8d, 2
+    cmp r8d, 4
+    jl .ce
+    ; ripristina mx, my per il secondo giro
+    mov eax, r13d
+    xor edx, edx
+    div dword [rbx + H_MB_W]
+    mov [rsp + DB_I], eax
+    mov [rsp + DB_E], edx
+    inc dword [rsp + DB_DIR]
+    cmp dword [rsp + DB_DIR], 2
+    jl .dir
+.ret:
+    add rsp, DB_SZ
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+; rax = MBI del lato p (mbn per e = 0, altrimenti m); la pila e' spostata di 8
+.pm:
+    mov rax, r12
+    cmp dword [rsp + 8 + DB_E], 0
+    jne .pmr
+    movsxd rax, dword [rsp + 8 + DB_MBN]
+    shl rax, 7
+    add rax, [rbx + H_MBI]
+.pmr:
+    ret
+; ecx = qp medio -> ecx alpha, r8d beta, r9d ia
+.ab:
+    movsx eax, byte [r12 + MBI_ALPHA]
+    lea r9d, [rcx + rax]
+    movsx eax, byte [r12 + MBI_BETA]
+    lea r8d, [rcx + rax]
+    xor eax, eax
+    mov edx, 51
+    cmp r9d, 0
+    cmovl r9d, eax
+    cmp r9d, 51
+    cmovg r9d, edx
+    cmp r8d, 0
+    cmovl r8d, eax
+    cmp r8d, 51
+    cmovg r8d, edx
+    lea rax, [ht_alpha]
+    movzx ecx, byte [rax + r9]
+    lea rax, [ht_beta]
+    movzx r8d, byte [rax + r8]
     ret
