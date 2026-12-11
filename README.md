@@ -327,7 +327,8 @@ Tasti: frecce, PagSu/PagGiu, Inizio/Fine; Invio o doppio clic aprono; Backspace 
 salta al nome seguente che comincia cosi'; Ctrl-1/Ctrl-2 elenco/griglia; F2 rinomina, F7 o
 Ctrl-N nuova cartella, Canc elimina (chiede conferma), F4 apre `vi`, F5 o Ctrl-R ricarica,
 Ctrl-H file nascosti, Ctrl-T `frogterm` nella cartella, Ctrl-Q esce, F1 aiuto; la rotella scorre.
-Aprire: le cartelle si visitano, pagine e immagini (`.html`, `.png`, `.jpg`...) vanno a girino,
+Aprire: le cartelle si visitano, le pagine (`.html`) vanno a girino, le immagini (`.png`, `.jpg`,
+`.gif`, `.webp`, `.svg`...) a Loto, audio e video (`.mp3`, `.flac`, `.opus`, `.ogg`, `.wav`, `.webm`...) a Raganella,
 gli eseguibili a `frogterm -e`, il resto a `frogterm -e less`.
 `stagno FILE` apre la sua cartella con il file selezionato.
 
@@ -990,3 +991,60 @@ del JavaScript (mutazioni dei test e confronto automatico con node su espression
 inflate contro zlib (tutte le strategie).
 
 Pagina di prova: `girino /usr/share/girino/js.html`. Test: `python3 tools/test.py girino`.
+
+## Applicazioni di girino: Loto e Raganella
+
+Girino e' anche altre applicazioni: lo stesso eseguibile guarda il nome con cui e' lanciato
+(`basename(argv[0])`, tabella `app_tab` in `girino/main.asm`: nome -> funzione) e il Makefile
+mette i link `/bin/loto` e `/bin/raganella` -> `girino`. Per aggiungerne una: una riga in
+`app_tab` e un link. Le app hanno la loro finestra Wayland con i colori di Frog e usano la base
+comune `girino/app.asm` (finestra, eventi, tasti con ripetizione, doppio clic, pulsanti con
+icone disegnate, cursori, zone cliccabili, testo con il font di girino, copia scalata
+nearest/bilineare, elenco dei file di una cartella ordinato, memoria condivisa coi figli).
+Stagno le mostra nella griglia delle applicazioni e apre con loro immagini, audio e video.
+
+### Loto: le immagini
+
+    loto [file|cartella]       la finestra
+    loto --shot FILE [L A]     disegna senza finestra e scrive la schermata (prove)
+
+PNG, JPEG, GIF (anche animate), WebP e SVG con i decodificatori di girino. Adatta alla finestra
+o 1:1, zoom con la rotella (attorno al puntatore) e `+`/`-`, trascinamento col mouse, frecce o
+PagSu/PagGiu' = immagine precedente/seguente della cartella, Home/Fine la prima e l'ultima,
+`r` ruota, `0` adatta, `1` 1:1, `f`/F11 o doppio clic schermo intero, Esc esce dallo schermo
+intero, `q` chiude. In alto: nome, misure, zoom, posizione nella cartella. La decodifica
+avviene in un processo figlio (la finestra risponde anche con immagini grandi); riducendo si
+usa una catena di mezze misure (niente scalettature); sotto le immagini trasparenti una
+scacchiera.
+
+### Raganella: musica e video
+
+    raganella [file|cartella]  la finestra
+    raganella --info FILE      formato, durata, titolo, artista, album, copertina
+    raganella --pcm FILE [MS]  l'audio decodificato (s16, al piu' 2 canali) su stdout, da MS
+    raganella --flac FILE      i campioni FLAC veri (int32, tutti i canali), per le prove
+    raganella --shot FILE [L A [MS]]   la schermata al tempo MS, senza finestra
+
+Un solo lettore per musica e video, con un unico elenco (la cartella del file). Con un file
+audio la vista musica: copertina (APIC di ID3v2, PICTURE di FLAC, METADATA_BLOCK_PICTURE di
+Vorbis comment/OpusTags, decodificata come in Loto), titolo, artista, album, codec, elenco
+scorrevole e cliccabile. Con un video la vista video, adattata alla finestra, con la barra che
+compare muovendo il mouse e sparisce dopo 2,5 s. Barra: tempo trascorso/totale, avanzamento
+cliccabile e trascinabile (ricerca), indietro/play/avanti, volume (applicato ai campioni),
+schermo intero. Tasti: spazio o `k` play/pausa, frecce sinistra/destra +-5 s (Maiusc +-30 s),
+su/giu' volume, `m` muto, PagSu/PagGiu' o `p`/`n` brano precedente/seguente (indietro dopo 3 s
+ricomincia il brano), `f`/F11 schermo intero, `q` chiude. A fine brano si passa al seguente.
+
+Formati: MP3, Ogg Opus, Opus in WebM, WAV (8/16/24/32 bit), FLAC (`girino/flac.asm`: tutto lo
+standard, 8-32 bit, fino a 8 canali; identico bit per bit a ffmpeg, `tools/flactest.py`),
+video WebM VP8 e VP9 (4:2:0, 8 bit) con audio Opus, sincronizzato sull'audio. L'audio va su
+`/dev/dsp` da un processo figlio; il tempo mostrato viene da quanto la scheda ha davvero
+suonato (GETODELAY). Senza `/dev/dsp` il video va lo stesso, col solo orologio.
+
+Il motore e' `girino/player.asm`, a tabelle: contenitori (`demux_tab`: prova, apri), codec
+audio (`acodec_tab`: avvio, decodifica, campioni da scartare dopo una ricerca) e video
+(`vcodec_tab`: chiave?, decodifica, piani I420, azzera). L'intestazione del file descrive le
+firme attese per MP4 (`mp4_parse`), AAC (`aac_init`/`aac_frame`) e H.264 (`h264_init`,
+`h264_is_key`, `h264_decode`, `h264_planes`): oggi al loro posto ci sono stub che rifiutano.
+Mancano: Ogg Vorbis (`vorbis.asm` e' vuoto), MP4/AAC/H.264 (in arrivo), VP9 4:4:4 o 10 bit
+(lo schermo resta nero), il riempimento finale di Opus in WebM (pochi ms in piu').
