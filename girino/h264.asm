@@ -3920,9 +3920,9 @@ mc_part:
     movsxd r15, dword [rbp + PIC_CSTRIDE]
     mov r12d, [rsp + MP_CX]
     mov r13d, [rsp + MP_CY]
-    cmp r12d, -PADY / 2
+    cmp r12d, -(PADY / 2)
     jl .ce
-    cmp r13d, -PADY / 2
+    cmp r13d, -(PADY / 2)
     jl .ce
     mov eax, [rbp + PIC_W]
     shr eax, 1
@@ -5190,6 +5190,808 @@ decode_mb:
     jnz .np1
     mov eax, 2
 .np1:
+    ret
+
+; =============================================================================
+;  Parametri: SPS, PPS (7.3.2.1, 7.3.2.2), matrici di quantizzazione
+; =============================================================================
+%macro UE 0
+    call rd_ue
+%endmacro
+%macro SE 0
+    call rd_se
+%endmacro
+%macro BIT 0
+    call rd_bit
+%endmacro
+%macro BITS 1
+    mov ecx, %1
+    call rd_bits
+%endmacro
+
+; messaggio su stderr: rsi testo, edx lunghezza (cambia rax, rcx, rdi, r11)
+h264_msg:
+    mov edi, 2
+    mov eax, 1
+    syscall
+    ret
+%macro MSG 1
+    [section .rodata]
+%%m: db %1, 10
+%%e:
+    __SECT__
+    push rsi
+    push rdx
+    lea rsi, [%%m]
+    mov edx, %%e - %%m
+    call h264_msg
+    pop rdx
+    pop rsi
+%endmacro
+
+; scaling_list(rdi BR (= H), rsi l, edx n, rcx present*)
+FN(scaling_list)
+scaling_list:
+    PROLOG 0
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13d, edx
+    mov r14, rcx
+    mov dword [r14], 1
+    mov ebp, 8                      ; last
+    mov r15d, 8                     ; next
+    xor r8d, r8d                    ; j
+.l:
+    test r15d, r15d
+    jz .s
+    SE
+    add eax, ebp
+    add eax, 256
+    and eax, 255
+    mov r15d, eax
+    test r8d, r8d
+    jnz .s
+    test eax, eax
+    jnz .s
+    mov dword [r14], 2
+    jmp .ret
+.s:
+    test r15d, r15d
+    jz .s1
+    mov ebp, r15d
+.s1:
+    mov [r12 + r8], bpl
+    inc r8d
+    cmp r8d, r13d
+    jl .l
+.ret:
+    EPILOG 0
+
+; hrd(rdi BR)
+FN(hrd)
+hrd:
+    PROLOG 0
+    mov rbx, rdi
+    UE
+    lea r12d, [rax + 1]
+    BITS 8
+.l:
+    UE
+    UE
+    BIT
+    dec r12d
+    jnz .l
+    BITS 20
+    EPILOG 0
+
+; matrici di scala: rcx = vettore di presenza (dword), r8 = liste 4x4, r9 = liste 8x8, edx = numero
+; di liste (8 o 12) -> legge quelle presenti (r12 = base della struttura)
+read_lists:
+    PROLOG 64
+    mov r13, rcx
+    mov r14, r8
+    mov r15, r9
+    mov ebp, edx
+    xor r12d, r12d
+.l:
+    BIT
+    test eax, eax
+    jz .n
+    mov rdi, rbx
+    lea rcx, [r13 + r12 * 4]
+    cmp r12d, 6
+    jae .l8
+    mov rsi, r12
+    shl rsi, 4
+    add rsi, r14
+    mov edx, 16
+    call scaling_list
+    jmp .n
+.l8:
+    cmp r12d, 8
+    jae .lx
+    lea rsi, [r12 - 6]
+    shl rsi, 6
+    add rsi, r15
+    mov edx, 64
+    call scaling_list
+    jmp .n
+.lx:
+    mov rsi, rsp
+    lea rcx, [rsp + 60]
+    mov edx, 64
+    call scaling_list
+.n:
+    inc r12d
+    cmp r12d, ebp
+    jl .l
+    EPILOG 64
+
+SPSZ equ (SPS_SIZE + 15) & ~15
+; parse_sps(rdi H) -> eax 0 / -1
+FN(parse_sps)
+parse_sps:
+    PROLOG SPSZ
+    mov rbx, rdi
+    mov r12, rsp                    ; SPS temporaneo
+    mov rdi, rsp
+    mov ecx, SPSZ
+    xor eax, eax
+    rep stosb
+    BITS 8
+    mov [r12 + SPS_PROFILE_IDC], eax
+    mov r13d, eax
+    BITS 8
+    BITS 8
+    mov [r12 + SPS_LEVEL_IDC], eax
+    UE
+    cmp eax, 31
+    ja .err
+    mov r14d, eax                   ; id
+    mov dword [r12 + SPS_CHROMA_FORMAT_IDC], 1
+    mov dword [r12 + SPS_BIT_DEPTH_LUMA], 8
+    mov dword [r12 + SPS_BIT_DEPTH_CHROMA], 8
+    lea rsi, [.prof]
+.pl:
+    movzx eax, byte [rsi]
+    test eax, eax
+    jz .nohi
+    inc rsi
+    cmp eax, r13d
+    jne .pl
+    UE
+    mov [r12 + SPS_CHROMA_FORMAT_IDC], eax
+    cmp eax, 3
+    jne .c3
+    BIT
+.c3:
+    UE
+    add eax, 8
+    mov [r12 + SPS_BIT_DEPTH_LUMA], eax
+    UE
+    add eax, 8
+    mov [r12 + SPS_BIT_DEPTH_CHROMA], eax
+    BIT
+    mov [r12 + SPS_TRANSFORM_BYPASS], eax
+    BIT
+    mov [r12 + SPS_SCALING_PRESENT], eax
+    test eax, eax
+    jz .nohi
+    lea rcx, [r12 + SPS_SL_PRESENT]
+    lea r8, [r12 + SPS_SL4]
+    lea r9, [r12 + SPS_SL8]
+    mov edx, 8
+    cmp dword [r12 + SPS_CHROMA_FORMAT_IDC], 3
+    jne .rl
+    mov edx, 12
+.rl:
+    call read_lists
+.nohi:
+    UE
+    add eax, 4
+    mov [r12 + SPS_LOG2_MAX_FRAME_NUM], eax
+    UE
+    mov [r12 + SPS_POC_TYPE], eax
+    test eax, eax
+    jnz .p1
+    UE
+    add eax, 4
+    mov [r12 + SPS_LOG2_MAX_POC_LSB], eax
+    jmp .p2
+.p1:
+    cmp eax, 1
+    jne .p2
+    BIT
+    mov [r12 + SPS_DELTA_PIC_ORDER_ALWAYS_ZERO], eax
+    SE
+    mov [r12 + SPS_OFFSET_FOR_NON_REF_PIC], eax
+    SE
+    mov [r12 + SPS_OFFSET_FOR_TOP_TO_BOTTOM_FIELD], eax
+    UE
+    mov [r12 + SPS_NUM_REF_FRAMES_IN_POC_CYCLE], eax
+    cmp eax, 255
+    ja .err
+    xor r15d, r15d
+.oc:
+    cmp r15d, [r12 + SPS_NUM_REF_FRAMES_IN_POC_CYCLE]
+    jge .p2
+    SE
+    mov [r12 + SPS_OFFSET_FOR_REF_FRAME + r15 * 4], eax
+    inc r15d
+    jmp .oc
+.p2:
+    UE
+    mov [r12 + SPS_MAX_NUM_REF_FRAMES], eax
+    BIT
+    mov [r12 + SPS_GAPS_ALLOWED], eax
+    UE
+    inc eax
+    mov [r12 + SPS_MB_WIDTH], eax
+    UE
+    lea r15d, [rax + 1]             ; map_h
+    BIT
+    mov [r12 + SPS_FRAME_MBS_ONLY], eax
+    mov ecx, 2
+    sub ecx, eax
+    imul r15d, ecx
+    mov [r12 + SPS_MB_HEIGHT], r15d
+    test eax, eax
+    jnz .fm
+    BIT
+    mov [r12 + SPS_MBAFF], eax
+.fm:
+    BIT
+    mov [r12 + SPS_DIRECT_8X8_INFERENCE], eax
+    BIT
+    test eax, eax
+    jz .ncrop
+    ; cx = chroma ? 2 : 1, cy = (chroma == 1 ? 2 : 1) * (2 - frame_mbs_only)
+    mov r13d, 1
+    cmp dword [r12 + SPS_CHROMA_FORMAT_IDC], 0
+    je .cx
+    mov r13d, 2
+.cx:
+    mov r15d, 1
+    cmp dword [r12 + SPS_CHROMA_FORMAT_IDC], 1
+    jne .cy
+    mov r15d, 2
+.cy:
+    mov eax, 2
+    sub eax, [r12 + SPS_FRAME_MBS_ONLY]
+    imul r15d, eax
+    UE
+    imul eax, r13d
+    mov [r12 + SPS_CROP_LEFT], eax
+    UE
+    imul eax, r13d
+    mov [r12 + SPS_CROP_RIGHT], eax
+    UE
+    imul eax, r15d
+    mov [r12 + SPS_CROP_TOP], eax
+    UE
+    imul eax, r15d
+    mov [r12 + SPS_CROP_BOTTOM], eax
+.ncrop:
+    BIT
+    test eax, eax
+    jz .chk
+    ; VUI
+    BIT
+    test eax, eax
+    jz .v1
+    BITS 8
+    cmp eax, 255
+    jne .v1
+    BITS 32
+.v1:
+    BIT
+    test eax, eax
+    jz .v2
+    BIT
+.v2:
+    BIT
+    test eax, eax
+    jz .v3
+    BITS 4
+    BIT
+    test eax, eax
+    jz .v3
+    BITS 24
+.v3:
+    BIT
+    test eax, eax
+    jz .v4
+    UE
+    UE
+.v4:
+    BIT
+    test eax, eax
+    jz .v5
+    BITS 32
+    BITS 32
+    BIT
+.v5:
+    BIT
+    mov r13d, eax                   ; nal
+    test eax, eax
+    jz .v6
+    mov rdi, rbx
+    call hrd
+.v6:
+    BIT
+    or r13d, eax                    ; vcl
+    test eax, eax
+    jz .v7
+    mov rdi, rbx
+    call hrd
+.v7:
+    test r13d, r13d
+    jz .v8
+    BIT
+.v8:
+    BIT
+    mov rax, [rbx + H_BR + 8]
+    cmp rax, [rbx + H_BR + 16]
+    jge .chk
+    BIT
+    test eax, eax
+    jz .chk
+    mov dword [r12 + SPS_BITSTREAM_RESTRICTION], 1
+    BIT
+    UE
+    UE
+    UE
+    UE
+    UE
+    mov [r12 + SPS_NUM_REORDER_FRAMES], eax
+    UE
+    mov [r12 + SPS_MAX_DEC_FRAME_BUFFERING], eax
+.chk:
+    cmp dword [r12 + SPS_CHROMA_FORMAT_IDC], 1
+    jne .fmt
+    cmp dword [r12 + SPS_BIT_DEPTH_LUMA], 8
+    jne .fmt
+    cmp dword [r12 + SPS_BIT_DEPTH_CHROMA], 8
+    jne .fmt
+    cmp dword [r12 + SPS_MB_WIDTH], 256
+    jg .err
+    cmp dword [r12 + SPS_MB_HEIGHT], 256
+    jg .err
+    mov dword [r12 + SPS_VALID], 1
+    imul edi, r14d, SPS_SIZE
+    lea rdi, [rbx + H_SPS + rdi]
+    mov rsi, r12
+    mov ecx, SPS_SIZE
+    rep movsb
+    xor eax, eax
+    jmp .ret
+.fmt:
+    MSG "h264: formato non gestito (solo 4:2:0 a 8 bit)"
+.err:
+    mov eax, -1
+.ret:
+    EPILOG SPSZ
+.prof: db 100, 110, 122, 244, 44, 83, 86, 118, 128, 138, 139, 134, 135, 0
+
+PPSZ equ (PPS_SIZE + 15) & ~15
+; parse_pps(rdi H) -> eax 0 / -1
+FN(parse_pps)
+parse_pps:
+    PROLOG PPSZ
+    mov rbx, rdi
+    mov r12, rsp
+    mov rdi, rsp
+    mov ecx, PPSZ
+    xor eax, eax
+    rep stosb
+    UE
+    cmp eax, 255
+    ja .err
+    mov r14d, eax
+    UE
+    cmp eax, 31
+    ja .err
+    mov [r12 + PPS_SPS_ID], eax
+    BIT
+    mov [r12 + PPS_CABAC], eax
+    BIT
+    mov [r12 + PPS_BOTTOM_FIELD_PIC_ORDER_IN_FRAME_PRESENT], eax
+    UE
+    inc eax
+    mov [r12 + PPS_NUM_SLICE_GROUPS], eax
+    cmp eax, 1
+    jbe .sg
+    MSG "h264: gruppi di fette (FMO) non gestiti"
+    jmp .err
+.sg:
+    UE
+    inc eax
+    mov [r12 + PPS_NUM_REF_IDX_DEFAULT], eax
+    UE
+    inc eax
+    mov [r12 + PPS_NUM_REF_IDX_DEFAULT + 4], eax
+    BIT
+    mov [r12 + PPS_WEIGHTED_PRED], eax
+    BITS 2
+    mov [r12 + PPS_WEIGHTED_BIPRED_IDC], eax
+    SE
+    add eax, 26
+    mov [r12 + PPS_PIC_INIT_QP], eax
+    SE
+    add eax, 26
+    mov [r12 + PPS_PIC_INIT_QS], eax
+    SE
+    mov [r12 + PPS_CHROMA_QP_INDEX_OFFSET], eax
+    mov [r12 + PPS_SECOND_CHROMA_QP_INDEX_OFFSET], eax
+    BIT
+    mov [r12 + PPS_DEBLOCKING_FILTER_CONTROL_PRESENT], eax
+    BIT
+    mov [r12 + PPS_CONSTRAINED_INTRA_PRED], eax
+    BIT
+    mov [r12 + PPS_REDUNDANT_PIC_CNT_PRESENT], eax
+    mov rax, [rbx + H_BR + 8]
+    cmp rax, [rbx + H_BR + 16]
+    jge .ok
+    BIT
+    mov [r12 + PPS_TRANSFORM_8X8_MODE], eax
+    BIT
+    mov [r12 + PPS_SCALING_PRESENT], eax
+    test eax, eax
+    jz .sc
+    ; cf = sps valido ? chroma_format_idc : 1; liste = 6 + (cf != 3 ? 2 : 6) * t8x8
+    mov eax, [r12 + PPS_SPS_ID]
+    imul eax, eax, SPS_SIZE
+    mov ecx, 1
+    cmp dword [rbx + H_SPS + rax + SPS_VALID], 0
+    je .cf
+    mov ecx, [rbx + H_SPS + rax + SPS_CHROMA_FORMAT_IDC]
+.cf:
+    mov edx, 2
+    cmp ecx, 3
+    jne .cf2
+    mov edx, 6
+.cf2:
+    imul edx, [r12 + PPS_TRANSFORM_8X8_MODE]
+    add edx, 6
+    lea rcx, [r12 + PPS_SL_PRESENT]
+    lea r8, [r12 + PPS_SL4]
+    lea r9, [r12 + PPS_SL8]
+    call read_lists
+.sc:
+    SE
+    mov [r12 + PPS_SECOND_CHROMA_QP_INDEX_OFFSET], eax
+.ok:
+    mov dword [r12 + PPS_VALID], 1
+    imul edi, r14d, PPS_SIZE
+    lea rdi, [rbx + H_PPS + rdi]
+    mov rsi, r12
+    mov ecx, PPS_SIZE
+    rep movsb
+    xor eax, eax
+    jmp .ret
+.err:
+    mov eax, -1
+.ret:
+    EPILOG PPSZ
+
+; copia ecx byte da rsi a rdi (cambia rcx, rsi, rdi)
+%macro CPY 3
+    lea rdi, %1
+    lea rsi, %2
+    mov ecx, %3
+    rep movsb
+%endmacro
+
+; setup_dequant(rdi H)
+SD_S4 equ 0
+SD_S8 equ 96
+SD_P4 equ 224
+SD_P8 equ 320
+SD_SZ equ 448
+FN(setup_dequant)
+setup_dequant:
+    PROLOG SD_SZ
+    mov rbx, rdi
+    mov r12, [rbx + H_S]
+    mov r13, [rbx + H_P]
+    ; liste dell'SPS
+    xor r14d, r14d
+.s4:
+    mov r15, r14
+    shl r15, 4
+    cmp dword [r12 + SPS_SCALING_PRESENT], 0
+    jne .s4a
+    lea rdi, [rsp + SD_S4 + r15]
+    mov al, 16
+    mov ecx, 16
+    rep stosb
+    jmp .s4n
+.s4a:
+    mov eax, [r12 + SPS_SL_PRESENT + r14 * 4]
+    cmp eax, 1
+    jne .s4b
+    CPY [rsp + SD_S4 + r15], [r12 + SPS_SL4 + r15], 16
+    jmp .s4n
+.s4b:
+    cmp eax, 2
+    je .s4d
+    test r14d, r14d
+    jz .s4d
+    cmp r14d, 3
+    je .s4d
+    CPY [rsp + SD_S4 + r15], [rsp + SD_S4 + r15 - 16], 16
+    jmp .s4n
+.s4d:
+    call .def4
+    CPY [rsp + SD_S4 + r15], [rsi], 16
+.s4n:
+    inc r14d
+    cmp r14d, 6
+    jl .s4
+    xor r14d, r14d
+.s8:
+    mov r15, r14
+    shl r15, 6
+    cmp dword [r12 + SPS_SCALING_PRESENT], 0
+    jne .s8a
+    lea rdi, [rsp + SD_S8 + r15]
+    mov al, 16
+    mov ecx, 64
+    rep stosb
+    jmp .s8n
+.s8a:
+    cmp dword [r12 + SPS_SL_PRESENT + 24 + r14 * 4], 1
+    jne .s8d
+    CPY [rsp + SD_S8 + r15], [r12 + SPS_SL8 + r15], 64
+    jmp .s8n
+.s8d:
+    call .def8
+    CPY [rsp + SD_S8 + r15], [rsi], 64
+.s8n:
+    inc r14d
+    cmp r14d, 2
+    jl .s8
+    ; liste del PPS
+    cmp dword [r13 + PPS_SCALING_PRESENT], 0
+    jne .pp
+    CPY [rsp + SD_P4], [rsp + SD_S4], 224
+    jmp .tab
+.pp:
+    xor r14d, r14d
+.p4:
+    mov r15, r14
+    shl r15, 4
+    mov eax, [r13 + PPS_SL_PRESENT + r14 * 4]
+    cmp eax, 1
+    jne .p4b
+    CPY [rsp + SD_P4 + r15], [r13 + PPS_SL4 + r15], 16
+    jmp .p4n
+.p4b:
+    cmp eax, 2
+    jne .p4c
+    call .def4
+    CPY [rsp + SD_P4 + r15], [rsi], 16
+    jmp .p4n
+.p4c:
+    test r14d, r14d
+    jz .p4s
+    cmp r14d, 3
+    je .p4s
+    CPY [rsp + SD_P4 + r15], [rsp + SD_P4 + r15 - 16], 16
+    jmp .p4n
+.p4s:
+    CPY [rsp + SD_P4 + r15], [rsp + SD_S4 + r15], 16
+.p4n:
+    inc r14d
+    cmp r14d, 6
+    jl .p4
+    xor r14d, r14d
+.p8:
+    mov r15, r14
+    shl r15, 6
+    mov eax, [r13 + PPS_SL_PRESENT + 24 + r14 * 4]
+    cmp eax, 1
+    jne .p8b
+    CPY [rsp + SD_P8 + r15], [r13 + PPS_SL8 + r15], 64
+    jmp .p8n
+.p8b:
+    cmp eax, 2
+    jne .p8c
+    call .def8
+    CPY [rsp + SD_P8 + r15], [rsi], 64
+    jmp .p8n
+.p8c:
+    CPY [rsp + SD_P8 + r15], [rsp + SD_S8 + r15], 64
+.p8n:
+    inc r14d
+    cmp r14d, 2
+    jl .p8
+.tab:
+    ; dq4[l][qp][pos] = (p4[l][k] * norm4[qp % 6][n]) << (qp / 6)
+    xor r14d, r14d                  ; l
+.tl:
+    xor r15d, r15d                  ; qp
+.tq:
+    mov eax, r15d
+    xor edx, edx
+    mov ecx, 6
+    div ecx
+    mov ebp, eax                    ; qp / 6
+    imul r12d, edx, 3               ; norm4[qp % 6]
+    imul r13d, edx, 6               ; norm8[qp % 6]
+    xor r8d, r8d                    ; k
+.tk:
+    lea rax, [ht_zz4]
+    movzx r9d, byte [rax + r8]      ; pos
+    mov eax, r9d
+    and eax, 3
+    mov edx, r9d
+    shr edx, 2
+    ; n: 0 se x, y pari; 1 se dispari; 2 altrimenti
+    mov ecx, eax
+    or ecx, edx
+    test ecx, 1
+    jz .n0
+    mov ecx, eax
+    and ecx, edx
+    test ecx, 1
+    jz .n2
+    mov ecx, 1
+    jmp .nn
+.n0:
+    xor ecx, ecx
+    jmp .nn
+.n2:
+    mov ecx, 2
+.nn:
+    add ecx, r12d
+    lea rax, [ht_norm4]
+    movzx eax, byte [rax + rcx]
+    mov rdx, r14
+    shl rdx, 4
+    add rdx, r8
+    movzx edx, byte [rsp + SD_P4 + rdx]
+    imul eax, edx
+    mov ecx, ebp
+    shl eax, cl
+    imul edx, r14d, 52
+    add edx, r15d
+    shl edx, 4
+    add edx, r9d
+    mov [rbx + H_DQ4 + rdx * 4], eax
+    inc r8d
+    cmp r8d, 16
+    jl .tk
+    cmp r14d, 2
+    jge .tqn
+    ; 8x8
+    xor r8d, r8d
+.t8:
+    lea rax, [ht_zz8]
+    movzx r9d, byte [rax + r8]
+    mov eax, r9d
+    and eax, 7                      ; x
+    mov edx, r9d
+    shr edx, 3                      ; y
+    call .cls8                      ; ecx = n
+    add ecx, r13d
+    lea rax, [ht_norm8]
+    movzx eax, byte [rax + rcx]
+    mov rdx, r14
+    shl rdx, 6
+    add rdx, r8
+    movzx edx, byte [rsp + SD_P8 + rdx]
+    imul eax, edx
+    mov ecx, ebp
+    shl eax, cl
+    imul edx, r14d, 52
+    add edx, r15d
+    shl edx, 6
+    add edx, r9d
+    mov [rbx + H_DQ8 + rdx * 4], eax
+    inc r8d
+    cmp r8d, 64
+    jl .t8
+.tqn:
+    inc r15d
+    cmp r15d, 52
+    jl .tq
+    inc r14d
+    cmp r14d, 6
+    jl .tl
+    ; QP del croma
+    mov r13, [rbx + H_P]
+    xor ecx, ecx
+.cq:
+    mov r8d, [r13 + PPS_CHROMA_QP_INDEX_OFFSET]
+    test ecx, ecx
+    jz .cq1
+    mov r8d, [r13 + PPS_SECOND_CHROMA_QP_INDEX_OFFSET]
+.cq1:
+    xor edx, edx
+.cqq:
+    lea eax, [rdx + r8]
+    xor r9d, r9d
+    cmp eax, 0
+    cmovl eax, r9d
+    mov r9d, 51
+    cmp eax, r9d
+    cmovg eax, r9d
+    lea r9, [ht_qpc]
+    movzx eax, byte [r9 + rax]
+    imul r9d, ecx, 52
+    add r9d, edx
+    mov [rbx + H_CHROMA_QP + r9 * 4], eax
+    inc edx
+    cmp edx, 52
+    jl .cqq
+    inc ecx
+    cmp ecx, 2
+    jl .cq
+    EPILOG SD_SZ
+; rsi = lista 4x4 predefinita per l'indice r14
+.def4:
+    lea rsi, [ht_def4_intra]
+    cmp r14d, 3
+    jb .d4
+    lea rsi, [ht_def4_inter]
+.d4:
+    ret
+.def8:
+    lea rsi, [ht_def8_intra]
+    test r14d, r14d
+    jz .d8
+    lea rsi, [ht_def8_inter]
+.d8:
+    ret
+; classe della posizione 8x8 (x = eax, y = edx) -> ecx (cambia r10, r11)
+.cls8:
+    mov r10d, eax
+    and r10d, 3
+    mov r11d, edx
+    and r11d, 3
+    xor ecx, ecx
+    test r10d, r10d
+    jnz .c1
+    test r11d, r11d
+    jz .cr                          ; (x&3)==0 && (y&3)==0
+.c1:
+    mov ecx, 1
+    test eax, 1
+    jz .c2
+    test edx, 1
+    jnz .cr                         ; x, y dispari
+.c2:
+    mov ecx, 2
+    cmp r10d, 2
+    jne .c3
+    cmp r11d, 2
+    je .cr
+.c3:
+    mov ecx, 3
+    test r10d, r10d
+    jnz .c31
+    test edx, 1
+    jnz .cr
+.c31:
+    test eax, 1
+    jz .c4
+    test r11d, r11d
+    jz .cr
+.c4:
+    mov ecx, 4
+    test r10d, r10d
+    jnz .c41
+    cmp r11d, 2
+    je .cr
+.c41:
+    cmp r10d, 2
+    jne .c5
+    test r11d, r11d
+    jz .cr
+.c5:
+    mov ecx, 5
+.cr:
     ret
 
 %include "h264dsp.asm"
