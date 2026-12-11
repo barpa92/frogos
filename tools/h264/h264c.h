@@ -141,6 +141,7 @@ typedef struct H {
     int16_t dc[3][16];
     uint32_t cmask;             /* blocchi con coefficienti: bit 0-15 luma, 16-19 Cb, 20-23 Cr */
     uint8_t pred_tmp[2][16 * 16 + 2 * 8 * 8];  /* predizioni delle due liste */
+    int32_t nal_len;            /* byte del prefisso di lunghezza dei NAL (avcC; 0 = 4) */
 } H;
 
 /* API */

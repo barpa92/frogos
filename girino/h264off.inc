@@ -226,6 +226,7 @@
 %define H_DC 195896
 %define H_CMASK 195992
 %define H_PRED_TMP 195996
+%define H_NAL_LEN 196764
 %define H_SIZE 196768
 %define H264_MAXPIC 40
 %define H264_MAXREF 33
