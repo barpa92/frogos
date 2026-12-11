@@ -285,10 +285,10 @@ static const int DECAY_CUTOFF[2] = { 10, 32 }, NR_ALLPASS[2] = { 30, 50 }, SHORT
 
 static void decorrelation(PsSt *p, double (*out)[32][2], double (*s)[32][2], int is34)
 {
-    static double power[34][32], tg[34][32];
+    double (*power)[32] = p->power, (*tg)[32] = p->tg;
     const int8_t *k2i = is34 ? k_to_i_34 : k_to_i_20;
     static const double ap[3] = { 0.65143905753106, 0.56471812200776, 0.48954165955695 };
-    memset(power, 0, sizeof(power));
+    memset(power, 0, sizeof(p->power));
     if (is34 != p->is34_old) {
         memset(p->peak_nrg, 0, sizeof(p->peak_nrg));
         memset(p->power_smooth, 0, sizeof(p->power_smooth));
@@ -473,7 +473,7 @@ static int8_t (*remap(int8_t (*buf)[34], int8_t (*par)[34], int num, int nenv, i
 
 static void stereo(PsSt *p, double (*l)[32][2], double (*r)[32][2], int is34)
 {
-    static int8_t ib[5][34], cb[5][34], pb[5][34], ob[5][34];
+    int8_t (*ib)[34] = p->ib, (*cb)[34] = p->cb, (*pb)[34] = p->pb, (*ob)[34] = p->ob;
     const int8_t *k2i = is34 ? k_to_i_34 : k_to_i_20;
     const double *lut = p->icc_mode < 3 ? ps_ha : ps_hb;
     double (*H[4])[6][34] = { p->H11, p->H12, p->H21, p->H22 };

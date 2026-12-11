@@ -69,7 +69,7 @@ int aac_init(Aac *a, const uint8_t *asc, int len)
     int aot = gb(a, 5);
     if (aot == 31) aot = 32 + gb(a, 6);
     a->sri = gb(a, 4);
-    if (a->sri == 15) return -1;
+    if (a->sri > 12) return -1;
     a->chancfg = gb(a, 4);
     if (aot == 5 || aot == 29) {
         a->sbr = 1;
@@ -118,6 +118,20 @@ int aac_init(Aac *a, const uint8_t *asc, int len)
 }
 
 /* ---------------------------------------------------------------- elementi */
+/* senza PCE gli elementi si riconoscono dall'ordine (k-esimo del suo tipo), come FFmpeg */
+static int get_el_occ(Aac *a, int type, int k)
+{
+    for (int i = 0; i < a->nel; i++)
+        if (a->el[i].type == type && !k--) return i;
+    if (a->locked || a->nel >= AAC_MAXEL) return -1;
+    int n = type == 1 ? 2 : 1;
+    if (a->nch + n > AAC_MAXCH) return -1;
+    AacEl *e = &a->el[a->nel];
+    e->type = type; e->tag = 0; e->ch = a->nch;
+    a->nch += n;
+    return a->nel++;
+}
+
 static int get_el(Aac *a, int type, int tag)    /* -> indice dell'elemento, -1 se non c'e' */
 {
     for (int i = 0; i < a->nel; i++)
@@ -562,6 +576,7 @@ static int pce(Aac *a)
 {
     static const int8_t map[4][6] = { { 2, 6, 7, 0, 1, -1 }, { -2, 9, 10, -1, -1, -1 },
                                       { -2, 9, 10, 4, 5, 8 }, { 3, 35, -1, -1, -1, -1 } };
+    const int64_t BIG = (int64_t)1 << 62;  /* posizioni sconosciute: in fondo, nell'ordine */
     int8_t ty[64], tg[64], ps[64];
     int64_t av[64];
     int n = 0;
@@ -601,20 +616,20 @@ static int pce(Aac *a)
         if (nch > 5) bad = 1;
         int k = s;
         if (!bad && p == 3) {
-            for (int j = 0; k < i; k++, j++) av[k] = j < 2 ? (int64_t)1 << map[3][j] : (int64_t)1 << (40 + k);
+            for (int j = 0; k < i; k++, j++) av[k] = j < 2 ? (int64_t)1 << map[3][j] : BIG + 2 * k;
         } else if (!bad) {
             while ((nch & 1) && map[p][0] >= 0) { av[k++] = (int64_t)1 << map[p][0]; nch--; }
             int j = p != 1 && nch <= 3 ? 3 : 1;
             while (nch >= 2 && k < i) {
-                int64_t l = map[p][j] >= 0 ? (int64_t)1 << map[p][j] : (int64_t)1 << (40 + k);
-                int64_t r = map[p][j + 1] >= 0 ? (int64_t)1 << map[p][j + 1] : (int64_t)1 << (41 + k);
+                int64_t l = map[p][j] >= 0 ? (int64_t)1 << map[p][j] : BIG + 2 * k;
+                int64_t r = map[p][j + 1] >= 0 ? (int64_t)1 << map[p][j + 1] : BIG + 2 * k + 1;
                 if (ty[k] == 1) { av[k++] = l | r; nch -= 2; }
                 else { av[k++] = l; if (k < i) av[k++] = r; nch -= 2; }
                 j += 2;
             }
-            while (k < i) { av[k] = map[p][5] >= 0 ? (int64_t)1 << map[p][5] : (int64_t)1 << (40 + k); k++; }
+            while (k < i) { av[k] = map[p][5] >= 0 ? (int64_t)1 << map[p][5] : BIG + 2 * k; k++; }
         }
-        for (; k < i; k++) av[k] = (int64_t)1 << (40 + k);
+        for (; k < i; k++) av[k] = BIG + 2 * k;
     }
     /* ordinamento stabile */
     for (int x = 1; x < n; x++)
@@ -659,7 +674,7 @@ int aac_decode(Aac *a, const uint8_t *data, int len, int16_t *out)
             }
         }
     }
-    int last = -1, samples = 0;
+    int last = -1, samples = 0, occ[4] = { 0, 0, 0, 0 };
     for (;;) {
         int type = gb(a, 3);
         if (a->err) return -1;
@@ -672,7 +687,7 @@ int aac_decode(Aac *a, const uint8_t *data, int len, int16_t *out)
                 a->lay = 0;
                 a->nel = a->nch = 0;
             }
-            int e = get_el(a, type, tag);
+            int e = a->pce ? get_el(a, type, tag) : get_el_occ(a, type, occ[type]++);
             if (e < 0) return -1;
             AacEl *el = &a->el[e];
             el->present = 1;
@@ -695,6 +710,15 @@ int aac_decode(Aac *a, const uint8_t *data, int len, int16_t *out)
             if (endp > a->end) return -1;
             if (n > 0) {
                 int t = gb(a, 4);
+                if (t == 0 && n >= 10 && !a->locked) {  /* EXT_FILL: "libfaac x.y" -> 1024 campioni di ritardo */
+                    char b[16];
+                    gb(a, 13);
+                    for (int i = 0; i < 8; i++) b[i] = gb(a, 8);
+                    if (!memcmp(b, "libfaac ", 8)) {
+                        int c = gb(a, 8);
+                        if (c >= '0' && c <= '9') a->skip = 1024;
+                    }
+                }
                 if ((t == 13 || t == 14) && last >= 0 && a->sbr != 0) {
                     AacEl *el = &a->el[last];
                     if (a->sbr == -1 && a->locked) {
@@ -737,9 +761,12 @@ int aac_decode(Aac *a, const uint8_t *data, int len, int16_t *out)
     a->out_len = len2;
     static const uint8_t order[7][6] = { {0}, {0}, {0}, {1, 2, 0}, {1, 2, 0, 3}, {1, 2, 0, 3, 4},
                                          {1, 2, 0, 5, 3, 4} };   /* come FFmpeg: FL FR FC LFE BL BR */
+    int sk = a->skip < len2 ? a->skip : len2;
+    a->skip -= sk;
+    len2 -= sk;
     for (int c = 0; c < nch; c++) {
         int s = a->lay >= 3 && a->lay <= 6 && nch == a->lay ? order[a->lay][c] : c;
-        for (int n = 0; n < len2; n++) out[n * nch + c] = clip16(a->ch[s].out[n]);
+        for (int n = 0; n < len2; n++) out[n * nch + c] = clip16(a->ch[s].out[n + sk]);
     }
     return len2;
 }

@@ -75,6 +75,8 @@ typedef struct {
     double peak_nrg[34], power_smooth[34], peak_diff[34];
     double H11[2][6][34], H12[2][6][34], H21[2][6][34], H22[2][6][34];
     double Lbuf[91][32][2], Rbuf[91][32][2];
+    double power[34][32], tg[34][32];               /* lavoro */
+    int8_t ib[5][34], cb[5][34], pb[5][34], ob[5][34];
 } PsSt;
 
 typedef struct {
@@ -93,6 +95,7 @@ typedef struct {
     int32_t pce;                /* disposizione presa da un PCE */
     int32_t nch, nel;           /* canali ed elementi del flusso */
     int32_t out_ch, out_rate, out_len;
+    int32_t skip;               /* campioni iniziali da scartare (libfaac, come FFmpeg) */
     /* lettore di bit */
     const uint8_t *bp;
     int64_t pos, end;           /* in bit */
@@ -102,7 +105,7 @@ typedef struct {
     AacCh ch[AAC_MAXCH];
     AacEl el[AAC_MAXEL];
     SbrHdr sh[AAC_MAXEL];       /* SBR: un'intestazione per elemento */
-    SbrCh sc[AAC_MAXCH];        /* SBR: stato di ogni canale */
+    SbrCh sc[AAC_MAXCH + 1];        /* SBR: stato di ogni canale */
     PsSt pst;
     /* SBR: memoria di lavoro */
     double X_low[32][40][2], X_high[64][40][2], X[2][38][64][2];

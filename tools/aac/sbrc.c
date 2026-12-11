@@ -87,9 +87,34 @@ static void sorts16(int16_t *v, int n)
 /* arrotondamenti come in virgola mobile a 32 bit (FFmpeg usa float) */
 static float f32(double x) { return (float)x; }
 
+/* log2 e potenza deterministici, con le stesse operazioni in aac.asm (niente libm) */
+static double dlog2(double x)       /* x > 0 */
+{
+    union { double d; uint64_t u; } v = { x };
+    int e = (int)((v.u >> 52) & 0x7ff) - 1023;
+    v.u = (v.u & 0x000fffffffffffffull) | 0x3ff0000000000000ull;
+    double m = v.d;
+    if (m > 1.4142135623730951) { m *= 0.5; e++; }
+    double t = (m - 1.0) / (m + 1.0), t2 = t * t, s = 0.0;
+    for (int k = 27; k >= 1; k -= 2) s = s * t2 + 1.0 / k;
+    return (double)e + 2.0 * t * s * 1.4426950408889634;
+}
+
+static double dexp2(double y)
+{
+    int n = (int)y;
+    if ((double)n > y) n--;
+    double x = (y - n) * 0.6931471805599453, s = 1.0;
+    for (int k = 20; k >= 1; k--) s = 1.0 + s * x / k;
+    union { double d; uint64_t u; } v = { .u = (uint64_t)(n + 1023) << 52 };
+    return s * v.d;
+}
+
+static double dpow(double b, double y) { return dexp2(y * dlog2(b)); }
+
 static void make_bands(int16_t *bands, int start, int stop, int num)
 {
-    float base = f32(pow((double)f32((double)stop / start), (double)f32(1.0 / num)));
+    float base = f32(dpow((double)f32((double)stop / start), (double)f32(1.0 / num)));
     float prod = start;
     int prev = start;
     for (int k = 0; k < num - 1; k++) {
@@ -104,7 +129,7 @@ static void make_bands(int16_t *bands, int start, int stop, int num)
 static int log2b(int num, int den, double mul)  /* lrintf(mul * log2f(num / (float)den)) */
 {
     float r = f32((double)num / den);
-    float l = f32(log2(r));
+    float l = f32(dlog2(r));
     return (int)nearbyint(f32(mul * l));
 }
 
@@ -211,7 +236,7 @@ static int make_master(SbrHdr *h, int rate)
             int16_t vk1[49];
             double iw = h->alter_scale ? (double)f32(0.76923076923076923077) : 1.0;
             float r = f32((double)h->k[2] / h->k[1]);
-            int nb1 = (int)nearbyint(f32((double)f32(half * iw) * f32(log2(r)))) * 2;
+            int nb1 = (int)nearbyint(f32((double)f32(half * iw) * f32(dlog2(r)))) * 2;
             make_bands(vk1 + 1, h->k[1], h->k[2], nb1);
             int vdk1_min = vk1[1];
             for (int i = 2; i <= nb1; i++) if (vk1[i] < vdk1_min) vdk1_min = vk1[i];
@@ -576,7 +601,8 @@ int sbr_extension(Aac *a, AacEl *el, int crc, int cnt)
 {
     int e = el - a->el;
     SbrHdr *h = &a->sh[e];
-    SbrCh *d0 = &a->sc[el->ch], *d1 = &a->sc[el->ch + 1];
+    SbrCh *d0 = &a->sc[el->ch], *d1 = el->type == 1 ? &a->sc[el->ch + 1] : &a->sc[AAC_MAXCH];  /* il secondo canale dell'elemento, se c'e' */
+    int64_t p0 = a->pos;
     h->reset = 0;
     if (crc) a->pos += 10;
     h->kx[0] = h->kx[1];
@@ -594,7 +620,9 @@ int sbr_extension(Aac *a, AacEl *el, int crc, int cnt)
             turnoff(h, d0, d1);
         }
     }
-    (void)cnt;
+    int nb = (int)(a->pos - p0);
+    int al = (cnt * 8 - 4 - nb) & 7;
+    if ((nb + al + 4) >> 3 > cnt) turnoff(h, d0, d1);  /* letto troppo, come FFmpeg */
     return 0;
 }
 
@@ -1005,7 +1033,7 @@ void sbr_apply(Aac *a, AacEl *el)
     int e = el - a->el;
     SbrHdr *h = &a->sh[e];
     int nch = el->type == 1 ? 2 : 1;
-    SbrCh *d0 = &a->sc[el->ch], *d1 = &a->sc[el->ch + 1];
+    SbrCh *d0 = &a->sc[el->ch], *d1 = el->type == 1 ? &a->sc[el->ch + 1] : &a->sc[AAC_MAXCH];  /* il secondo canale dell'elemento, se c'e' */
     if (el->type != h->id) turnoff(h, d0, d1);
     if (h->start && !h->ready) turnoff(h, d0, d1);
     if (!h->pushed) {
