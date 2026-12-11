@@ -141,6 +141,10 @@ s_reload:   db "R", 0
 extern fix_items
 section .text
 global gui_main, cur_url, win_w, win_h, adv_char, font_adv_init, font_load
+; Libellula (posta.asm, il client di posta) usa la stessa finestra e lo stesso disegno
+global wl_req, wl_put, wl_end, wl_puts, wl_flush, make_buffer, fill_rect, draw_text, draw_page, link_at, key_cp
+global load_keymap, now_ms, wl, pix, pool_id, buffer_id, items, g_color, g_bold, g_scale, g_prop, g_fs, mods
+global clip_x0, clip_x1, clip_y0, clip_y1, uni_cp, adv
 
 ; ============================================================================
 ;  Protocollo Wayland

@@ -29,10 +29,12 @@ err_mid:    db "<br>", 0
 err_tail:
     db "</p></body></html>", 0
 
+section .bss
+fetch_hook: resq 1              ; funzione chiamata per prima da fetch (0 = nessuna)
 section .rodata
 s_override: db "GIRINO_OVERRIDE="
 section .text
-global fetch, url_resolve, copy_cstr, err_page, err_tail, err_mid, has_scheme
+global fetch, url_resolve, copy_cstr, err_page, err_tail, err_mid, has_scheme, fetch_hook
 
 ; copy_cstr: rdi = dest, rsi = sorgente -> rdi dopo il terminatore scritto (0 incluso, rdi punta al 0)
 copy_cstr:
@@ -384,6 +386,13 @@ fetch:
     mov rbx, rdi
     mov qword [net_msg], 0
     mov qword [final_url], 0
+    mov rax, [fetch_hook]       ; Libellula: cid: dalla mail, la rete solo se l'utente lo chiede
+    test rax, rax
+    jz .nohook
+    call rax                    ; rdi = indirizzo -> CF = 0: rax (0 = niente), rdx; CF = 1: avanti
+    jnc .out
+    mov rdi, rbx
+.nohook:
     mov rsi, s_about
     call .eq
     test eax, eax
