@@ -1984,4 +1984,707 @@ add_residual:
     pop rbx
     ret
 
+; =============================================================================
+;  Elementi sintattici del macroblocco (7.3.5, 9.3.3.1.1)
+; =============================================================================
+; prologo/epilogo: salva i 6 registri e riserva %1 byte (multiplo di 16; pila allineata)
+%macro PROLOG 1
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, %1 + 8
+%endmacro
+%macro EPILOG 1
+    add rsp, %1 + 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+%endmacro
+; eax = bin del contesto %1
+%macro DEC 1
+    mov esi, %1
+    call cabac_dec
+%endmacro
+%define HSH(x) (H_SH + SH_ %+ x)
+
+; cabac_intra_type(rdi H, esi base, edx islice) -> eax
+FN(cabac_intra_type)
+cabac_intra_type:
+    PROLOG 0
+    mov rbx, rdi
+    mov r12d, esi
+    test edx, edx
+    jz .p
+    xor esi, esi
+    mov rax, [rbx + H_MA]
+    test rax, rax
+    jz .a
+    test dword [rax + MBI_TYPE], 3
+    jnz .a
+    inc esi
+.a:
+    mov rax, [rbx + H_MB]
+    test rax, rax
+    jz .b
+    test dword [rax + MBI_TYPE], 3
+    jnz .b
+    inc esi
+.b:
+    add esi, 3
+    call cabac_dec
+    test eax, eax
+    jz .ret
+    mov r12d, 6
+    call cabac_term
+    test eax, eax
+    jnz .r25
+    DEC r12d
+    imul r13d, eax, 12
+    inc r13d
+    lea esi, [r12 + 1]
+    call cabac_dec
+    test eax, eax
+    jz .i1
+    lea esi, [r12 + 2]
+    call cabac_dec
+    lea r13d, [r13 + rax * 4 + 4]
+.i1:
+    lea esi, [r12 + 3]
+    call cabac_dec
+    lea r13d, [r13 + rax * 2]
+    lea esi, [r12 + 4]
+    call cabac_dec
+    add eax, r13d
+    jmp .ret
+.p:
+    DEC r12d
+    test eax, eax
+    jz .ret
+    call cabac_term
+    test eax, eax
+    jnz .r25
+    lea esi, [r12 + 1]
+    call cabac_dec
+    imul r13d, eax, 12
+    inc r13d
+    lea esi, [r12 + 2]
+    call cabac_dec
+    test eax, eax
+    jz .p1
+    lea esi, [r12 + 2]
+    call cabac_dec
+    lea r13d, [r13 + rax * 4 + 4]
+.p1:
+    lea esi, [r12 + 3]
+    call cabac_dec
+    lea r13d, [r13 + rax * 2]
+    lea esi, [r12 + 3]
+    call cabac_dec
+    add eax, r13d
+    jmp .ret
+.r25:
+    mov eax, 25
+.ret:
+    EPILOG 0
+
+; read_mb_type(rdi H) -> eax
+FN(read_mb_type)
+read_mb_type:
+    PROLOG 0
+    mov rbx, rdi
+    mov rax, [rbx + H_P]
+    cmp dword [rax + PPS_CABAC], 0
+    jne .cabac
+    call rd_ue
+    jmp .ret
+.cabac:
+    mov eax, [rbx + HSH(SLICE_TYPE)]
+    cmp eax, SL_I
+    jne .np
+    mov rdi, rbx
+    mov esi, 3
+    mov edx, 1
+    call cabac_intra_type
+    jmp .ret
+.np:
+    cmp eax, SL_P
+    jne .b
+    DEC 14
+    test eax, eax
+    jnz .pi
+    DEC 15
+    test eax, eax
+    jnz .p2
+    DEC 16
+    imul eax, eax, 3
+    jmp .ret
+.p2:
+    DEC 17
+    neg eax
+    add eax, 2
+    jmp .ret
+.pi:
+    mov rdi, rbx
+    mov esi, 17
+    xor edx, edx
+    call cabac_intra_type
+    add eax, 5
+    jmp .ret
+.b:
+    xor esi, esi
+    mov rax, [rbx + H_MA]
+    test rax, rax
+    jz .ba
+    test dword [rax + MBI_TYPE], 0x200
+    jnz .ba
+    inc esi
+.ba:
+    mov rax, [rbx + H_MB]
+    test rax, rax
+    jz .bb
+    test dword [rax + MBI_TYPE], 0x200
+    jnz .bb
+    inc esi
+.bb:
+    add esi, 27
+    call cabac_dec
+    test eax, eax
+    jz .ret
+    DEC 30
+    test eax, eax
+    jnz .b3
+    DEC 32
+    inc eax
+    jmp .ret
+.b3:
+    DEC 31
+    lea r12d, [rax * 8]
+    DEC 32
+    lea r12d, [r12 + rax * 4]
+    DEC 32
+    lea r12d, [r12 + rax * 2]
+    DEC 32
+    add r12d, eax
+    cmp r12d, 8
+    jge .b4
+    lea eax, [r12 + 3]
+    jmp .ret
+.b4:
+    cmp r12d, 13
+    jne .b5
+    mov rdi, rbx
+    mov esi, 32
+    xor edx, edx
+    call cabac_intra_type
+    add eax, 23
+    jmp .ret
+.b5:
+    mov eax, 11
+    cmp r12d, 14
+    je .ret
+    mov eax, 22
+    cmp r12d, 15
+    je .ret
+    DEC 32
+    lea eax, [r12 * 2 + rax - 4]
+.ret:
+    EPILOG 0
+
+; read_sub_type(rdi H) -> eax
+FN(read_sub_type)
+read_sub_type:
+    PROLOG 0
+    mov rbx, rdi
+    mov rax, [rbx + H_P]
+    cmp dword [rax + PPS_CABAC], 0
+    jne .cabac
+    call rd_ue
+    jmp .ret
+.cabac:
+    cmp dword [rbx + HSH(SLICE_TYPE)], SL_P
+    jne .b
+    DEC 21
+    test eax, eax
+    jz .p1
+    xor eax, eax
+    jmp .ret
+.p1:
+    DEC 22
+    test eax, eax
+    jnz .p2
+    mov eax, 1
+    jmp .ret
+.p2:
+    DEC 23
+    neg eax
+    add eax, 3                      ; 1 -> 2, 0 -> 3
+    jmp .ret
+.b:
+    DEC 36
+    test eax, eax
+    jz .ret
+    DEC 37
+    test eax, eax
+    jnz .b2
+    DEC 39
+    inc eax
+    jmp .ret
+.b2:
+    mov r12d, 3
+    DEC 38
+    test eax, eax
+    jz .b3
+    DEC 39
+    test eax, eax
+    jz .b4
+    DEC 39
+    add eax, 11
+    jmp .ret
+.b4:
+    add r12d, 4
+.b3:
+    DEC 39
+    lea r12d, [r12 + rax * 2]
+    DEC 39
+    add eax, r12d
+.ret:
+    EPILOG 0
+
+; read_ref(rdi H, esi l, edx x, ecx y) -> eax
+FN(read_ref)
+read_ref:
+    PROLOG 0
+    mov rbx, rdi
+    mov rax, [rbx + H_P]
+    cmp dword [rax + PPS_CABAC], 0
+    jne .cabac
+    cmp dword [rbx + HSH(NUM_REF_IDX_ACTIVE) + rsi * 4], 2
+    jne .ue
+    call rd_bit
+    xor eax, 1
+    jmp .ret
+.ue:
+    call rd_ue
+    jmp .ret
+.cabac:
+    imul r8d, esi, 40
+    lea r9d, [rcx * 8 + rdx + 8]    ; CI(x - 1, y)
+    lea r10d, [rcx * 8 + rdx + 1]   ; CI(x, y - 1)
+    xor r11d, r11d
+    cmp dword [rbx + HSH(SLICE_TYPE)], SL_B
+    sete r11b
+    xor esi, esi
+    lea eax, [r8 + r9]
+    cmp byte [rbx + H_REF_CACHE + rax], 0
+    jle .a
+    test r11d, r11d
+    jz .a1
+    cmp byte [rbx + H_DIRECT_CACHE + r9], 0
+    jne .a
+.a1:
+    inc esi
+.a:
+    lea eax, [r8 + r10]
+    cmp byte [rbx + H_REF_CACHE + rax], 0
+    jle .b
+    test r11d, r11d
+    jz .b1
+    cmp byte [rbx + H_DIRECT_CACHE + r10], 0
+    jne .b
+.b1:
+    add esi, 2
+.b:
+    add esi, 54
+    call cabac_dec
+    test eax, eax
+    jz .ret
+    mov r12d, 1
+    DEC 58
+.l:
+    test eax, eax
+    jz .d
+    inc r12d
+    cmp r12d, 32
+    jg .d
+    DEC 59
+    jmp .l
+.d:
+    mov eax, r12d
+.ret:
+    EPILOG 0
+
+; read_mvd(rdi H, esi l, edx comp, ecx x, r8d y) -> eax
+FN(read_mvd)
+read_mvd:
+    PROLOG 0
+    mov rbx, rdi
+    mov rax, [rbx + H_P]
+    cmp dword [rax + PPS_CABAC], 0
+    jne .cabac
+    call rd_se
+    jmp .ret
+.cabac:
+    mov r12d, 40
+    test edx, edx
+    jz .c0
+    mov r12d, 47
+.c0:
+    imul esi, esi, 80
+    add esi, edx
+    lea eax, [r8 * 8 + rcx + 8]     ; CI(x - 1, y)
+    lea eax, [rsi + rax * 2]
+    movzx r9d, byte [rbx + H_MVD_CACHE + rax]
+    lea eax, [r8 * 8 + rcx + 1]
+    lea eax, [rsi + rax * 2]
+    movzx eax, byte [rbx + H_MVD_CACHE + rax]
+    add eax, r9d
+    xor esi, esi
+    cmp eax, 3
+    jl .i
+    inc esi
+    cmp eax, 32
+    jle .i
+    inc esi
+.i:
+    add esi, r12d
+    call cabac_dec
+    test eax, eax
+    jz .ret
+    mov r13d, 1                     ; v
+.u:
+    cmp r13d, 9
+    jge .eg
+    lea esi, [r13 + 2]              ; incs: 3, 4, 5, 6, 6...
+    cmp esi, 6
+    jle .u1
+    mov esi, 6
+.u1:
+    add esi, r12d
+    call cabac_dec
+    test eax, eax
+    jz .sg
+    inc r13d
+    jmp .u
+.eg:
+    mov r14d, 3
+.eg1:
+    call cabac_bypass
+    test eax, eax
+    jz .eg2
+    mov ecx, r14d
+    mov eax, 1
+    shl eax, cl
+    add r13d, eax
+    inc r14d
+    cmp r14d, 30
+    jle .eg1
+.eg2:
+    dec r14d
+    js .sg
+    call cabac_bypass
+    mov ecx, r14d
+    shl eax, cl
+    add r13d, eax
+    jmp .eg2
+.sg:
+    call cabac_bypass
+    mov edx, r13d
+    neg edx
+    test eax, eax
+    mov eax, r13d
+    cmovnz eax, edx
+.ret:
+    EPILOG 0
+
+; read_cbp(rdi H, esi intra) -> eax (-1 se errato)
+FN(read_cbp)
+read_cbp:
+    PROLOG 0
+    mov rbx, rdi
+    mov rax, [rbx + H_P]
+    cmp dword [rax + PPS_CABAC], 0
+    jne .cabac
+    mov r12d, esi
+    call rd_ue
+    cmp eax, 47
+    ja .err
+    lea rcx, [ht_cbp_inter]
+    test r12d, r12d
+    jz .t
+    lea rcx, [ht_cbp_intra]
+.t:
+    movzx eax, byte [rcx + rax]
+    jmp .ret
+.err:
+    mov eax, -1
+    jmp .ret
+.cabac:
+    xor r12d, r12d                  ; cbp
+    xor r13d, r13d                  ; b8
+.l:
+    ; ca
+    test r13d, 1
+    jz .al
+    lea ecx, [r13 - 1]
+    mov eax, r12d
+    shr eax, cl
+    not eax
+    and eax, 1
+    mov r14d, eax
+    jmp .bt
+.al:
+    mov rax, [rbx + H_MA]
+    lea ecx, [r13 + 1]
+    call .nb
+    mov r14d, eax
+.bt:
+    cmp r13d, 2
+    jb .bb
+    lea ecx, [r13 - 2]
+    mov eax, r12d
+    shr eax, cl
+    not eax
+    and eax, 1
+    jmp .bd
+.bb:
+    mov rax, [rbx + H_MB]
+    lea ecx, [r13 + 2]
+    call .nb
+.bd:
+    lea esi, [r14 + rax * 2 + 73]
+    call cabac_dec
+    mov ecx, r13d
+    shl eax, cl
+    or r12d, eax
+    inc r13d
+    cmp r13d, 4
+    jl .l
+    ; croma
+    mov rax, [rbx + H_MA]
+    xor ecx, ecx
+    call .cn
+    mov r14d, eax
+    mov rax, [rbx + H_MB]
+    xor ecx, ecx
+    call .cn
+    lea esi, [r14 + rax * 2 + 77]
+    call cabac_dec
+    test eax, eax
+    jz .cd
+    mov rax, [rbx + H_MA]
+    mov ecx, 1
+    call .cn
+    mov r14d, eax
+    mov rax, [rbx + H_MB]
+    mov ecx, 1
+    call .cn
+    lea esi, [r14 + rax * 2 + 81]
+    call cabac_dec
+    inc eax
+    shl eax, 4
+    or r12d, eax
+.cd:
+    mov eax, r12d
+.ret:
+    EPILOG 0
+; vicino rax, bit ecx del suo cbp -> eax = condTerm (0 se manca o PCM, 1 se skip, altrimenti !bit)
+.nb:
+    test rax, rax
+    jz .nb0
+    mov edx, [rax + MBI_TYPE]
+    test edx, 8
+    jnz .nb0
+    test edx, 0x100
+    jnz .nb1
+    movzx eax, byte [rax + MBI_CBP]
+    shr eax, cl
+    not eax
+    and eax, 1
+    ret
+.nb0:
+    xor eax, eax
+    ret
+.nb1:
+    mov eax, 1
+    ret
+; croma: rax vicino, ecx 0 (cbp>>4 != 0) o 1 (cbp>>4 == 2) -> eax
+.cn:
+    test rax, rax
+    jz .nb0
+    mov edx, [rax + MBI_TYPE]
+    test edx, 8
+    jnz .nb1
+    test edx, 0x100
+    jnz .nb0
+    movzx eax, byte [rax + MBI_CBP]
+    shr eax, 4
+    test ecx, ecx
+    jnz .cn2
+    test eax, eax
+    setnz al
+    ret
+.cn2:
+    cmp eax, 2
+    sete al
+    movzx eax, al
+    ret
+
+; read_dqp(rdi H) -> eax
+FN(read_dqp)
+read_dqp:
+    PROLOG 0
+    mov rbx, rdi
+    mov rax, [rbx + H_P]
+    cmp dword [rax + PPS_CABAC], 0
+    jne .cabac
+    call rd_se
+    jmp .ret
+.cabac:
+    xor esi, esi
+    cmp dword [rbx + H_LAST_DQP], 0
+    setne sil
+    add esi, 60
+    call cabac_dec
+    test eax, eax
+    jz .ret
+    mov r12d, 1
+    DEC 62
+.l:
+    test eax, eax
+    jz .d
+    inc r12d
+    cmp r12d, 102
+    jg .z
+    DEC 63
+    jmp .l
+.z:
+    xor eax, eax
+    jmp .ret
+.d:
+    mov eax, r12d
+    shr eax, 1
+    test r12d, 1
+    jz .n
+    inc eax
+    jmp .ret
+.n:
+    neg eax
+.ret:
+    EPILOG 0
+
+; read_t8x8(rdi H) -> eax
+FN(read_t8x8)
+read_t8x8:
+    PROLOG 0
+    mov rbx, rdi
+    mov rax, [rbx + H_P]
+    cmp dword [rax + PPS_CABAC], 0
+    jne .cabac
+    call rd_bit
+    jmp .ret
+.cabac:
+    xor esi, esi
+    mov rax, [rbx + H_MA]
+    test rax, rax
+    jz .a
+    movzx eax, byte [rax + MBI_T8X8]
+    add esi, eax
+.a:
+    mov rax, [rbx + H_MB]
+    test rax, rax
+    jz .b
+    movzx eax, byte [rax + MBI_T8X8]
+    add esi, eax
+.b:
+    add esi, 399
+    call cabac_dec
+.ret:
+    EPILOG 0
+
+; read_chroma_mode(rdi H) -> eax
+FN(read_chroma_mode)
+read_chroma_mode:
+    PROLOG 0
+    mov rbx, rdi
+    mov rax, [rbx + H_P]
+    cmp dword [rax + PPS_CABAC], 0
+    jne .cabac
+    call rd_ue
+    jmp .ret
+.cabac:
+    xor esi, esi
+    mov rax, [rbx + H_MA]
+    call .c
+    mov rax, [rbx + H_MB]
+    call .c
+    add esi, 64
+    call cabac_dec
+    test eax, eax
+    jz .ret
+    DEC 67
+    test eax, eax
+    jz .r1
+    DEC 67
+    add eax, 2
+    jmp .ret
+.r1:
+    mov eax, 1
+.ret:
+    EPILOG 0
+.c:
+    test rax, rax
+    jz .cr
+    mov edx, [rax + MBI_TYPE]
+    test edx, 15
+    jz .cr
+    test edx, 8
+    jnz .cr
+    cmp byte [rax + MBI_CPM], 0
+    je .cr
+    inc esi
+.cr:
+    ret
+
+; read_ipm(rdi H, esi pred) -> eax
+FN(read_ipm)
+read_ipm:
+    PROLOG 0
+    mov rbx, rdi
+    mov r12d, esi
+    mov rax, [rbx + H_P]
+    cmp dword [rax + PPS_CABAC], 0
+    jne .cabac
+    call rd_bit
+    test eax, eax
+    jnz .pred
+    mov ecx, 3
+    call rd_bits
+    jmp .rem
+.cabac:
+    DEC 68
+    test eax, eax
+    jnz .pred
+    DEC 69
+    mov r13d, eax
+    DEC 69
+    lea r13d, [r13 + rax * 2]
+    DEC 69
+    lea eax, [r13 + rax * 4]
+.rem:
+    cmp eax, r12d
+    jl .ret
+    inc eax
+    jmp .ret
+.pred:
+    mov eax, r12d
+.ret:
+    EPILOG 0
+
 %include "h264dsp.asm"
