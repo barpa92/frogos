@@ -1728,6 +1728,18 @@ dequant:
     lea r8, [rbx + H_DQ8 + rax]
     xor ecx, ecx
 .q8:
+    test ecx, 15
+    jnz .q8g
+    mov rax, [rbx + H_COEF + rcx * 2]
+    or rax, [rbx + H_COEF + rcx * 2 + 8]
+    or rax, [rbx + H_COEF + rcx * 2 + 16]
+    or rax, [rbx + H_COEF + rcx * 2 + 24]
+    jnz .q8g
+    add ecx, 16
+    cmp ecx, 256
+    jl .q8
+    jmp .chroma
+.q8g:
     movsx eax, word [rbx + H_COEF + rcx * 2]
     test eax, eax
     jz .q8n
@@ -1751,6 +1763,18 @@ dequant:
     lea r8, [rbx + H_DQ4 + rax]
     xor ecx, ecx
 .q4l:
+    test ecx, 15
+    jnz .q4g
+    mov rax, [rbx + H_COEF + rcx * 2]
+    or rax, [rbx + H_COEF + rcx * 2 + 8]
+    or rax, [rbx + H_COEF + rcx * 2 + 16]
+    or rax, [rbx + H_COEF + rcx * 2 + 24]
+    jnz .q4g
+    add ecx, 16
+    cmp ecx, 256
+    jl .q4l
+    jmp .chroma
+.q4g:
     movsx eax, word [rbx + H_COEF + rcx * 2]
     test eax, eax
     jz .q4n

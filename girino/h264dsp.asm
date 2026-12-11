@@ -2414,6 +2414,8 @@ deblock_mb:
     cmp byte [r12 + MBI_T8X8], 0
     jne .lnext
 .l2:
+    cmp dword [rsp + DB_BS + r8 * 4], 0
+    je .lnext
     call .pm                    ; rax = pm
     movzx ecx, byte [rax + MBI_QP]
     movzx edx, byte [r12 + MBI_QP]
@@ -2472,6 +2474,8 @@ deblock_mb:
     cmp dword [rsp + DB_AV], 0
     je .cnext
 .c1:
+    cmp dword [rsp + DB_BS + r8 * 4], 0
+    je .cnext
     mov dword [rsp + DB_PL], 0
 .cpl:
     call .pm
