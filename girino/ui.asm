@@ -2120,6 +2120,32 @@ redraw:
 .ret:
     ret
 
+; mailto_spawn: rdi = "mailto:..." -> libellula in un processo nuovo
+mailto_spawn:
+    push rbx
+    sub rsp, 32
+    mov rbx, rdi
+    SYS 57
+    test eax, eax
+    jnz .o
+    lea rax, [s_libellula_n]
+    mov [rsp], rax
+    mov [rsp + 8], rbx
+    mov qword [rsp + 16], 0
+    lea rdi, [s_selfexe_n]
+    mov rsi, rsp
+    mov rdx, [envp]
+    SYS 59
+    mov edi, 127
+    SYS 231
+.o: add rsp, 32
+    pop rbx
+    ret
+section .rodata
+s_libellula_n: db "libellula", 0
+s_selfexe_n:   db "/proc/self/exe", 0
+section .text
+
 ; ============================================================================
 ;  Pagina
 ; ============================================================================
@@ -2228,6 +2254,18 @@ set_title:
 ; navigate: rdi = indirizzo completo (stringa C), esi = 1 se va ricordata la pagina attuale
 ; (2 = iframe appena avviato: il referente e' gia' quello del padre)
 navigate:
+    mov eax, [rdi]              ; mailto: si apre in Libellula, il client di posta
+    or eax, 0x20202020
+    cmp eax, 'mail'
+    jne .nomail
+    movzx eax, word [rdi + 4]
+    or eax, 0x2020
+    cmp eax, 'to'
+    jne .nomail
+    cmp byte [rdi + 6], ':'
+    jne .nomail
+    jmp mailto_spawn
+.nomail:
     push rbx
     push r12
     push r13
