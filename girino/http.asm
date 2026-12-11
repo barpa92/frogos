@@ -97,6 +97,7 @@ k_chunked:  db "chunked", 0
 
 section .text
 global http_fetch, kc_drop, hdr_find
+global resolve_host, tcp_connect     ; anche per Libellula (IMAP e SMTP)
 extern tls_connect, tls_send, tls_recv, tls_alert
 
 ; --- piccoli attrezzi -------------------------------------------------------------------

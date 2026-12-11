@@ -45,11 +45,13 @@ s_image:    db "IMG", 0
 s_q:        db ' "', 0
 m_open:     db "girino: non riesco ad aprire il file", 0
 o_tree:     db "--tree", 0
+s_libellula: db "libellula", 0
 s_text:     db "#text ", 0
 ; le applicazioni: girino lanciato con un altro nome (link in /bin) e' un'altra applicazione.
 ; Tabella nome -> funzione (edi = argc, rsi = argv); per aggiungerne una basta una riga.
 app_tab:    dq a_loto, loto_main
             dq a_raganella, raganella_main
+            dq s_libellula, libellula_app
             dq 0
 a_loto:     db "loto", 0
 a_raganella: db "raganella", 0
@@ -60,10 +62,20 @@ extern loto_main, raganella_main
 extern shot_fd
 extern vp8_ivf, vp8_webm, opus_webm, img_decode, ui_shot, font_load, x509_set_ca, tls_insecure
 extern keymap_path
+extern posta_main
 extern js_trace, env_ptr, css_dbg_sel, css_dbg_len, css_dbg_on, dbg_node
 extern net_msg, fetch, cur_url, copy_cstr, has_scheme, final_url, page_referrer
 global _start
 extern os_stack_top
+; libellula: il client di posta (posta.asm) vuole anche il TLS dall'ambiente e envp in rdx;
+; r12 = argc e r13 = argv valgono ancora (si arriva qui con un salto da _start)
+libellula_app:
+    mov rdi, [env_ptr]
+    call env_tls
+    mov rdi, r12
+    mov rsi, r13
+    lea rdx, [r13 + r12 * 8 + 8]
+    jmp posta_main
 _start:
     mov [os_stack_top], rsp
     mov r12, [rsp]              ; argc
@@ -848,6 +860,21 @@ dump_tree:
     ret
 
 ; env_tls: rdi = ambiente. GIRINO_CA=file (radici fidate), GIRINO_INSECURE=1 (niente verifica dei certificati)
+; prog_name: rdi = argv[0] -> rdi = nome base, rdx = sua lunghezza (per str_eq_c)
+prog_name:
+    mov rsi, rdi
+.l: mov al, [rsi]
+    test al, al
+    jz .e
+    inc rsi
+    cmp al, '/'
+    jne .l
+    mov rdi, rsi
+    jmp .l
+.e: mov rdx, rsi
+    sub rdx, rdi
+    ret
+
 env_tls:
     push rbx
     mov rbx, rdi

@@ -109,6 +109,8 @@ tmp_url:    resb URL_MAX
 addr:       resb URL_MAX
 hover_url:  resb URL_MAX
 title_buf:  resb 256
+ev_hook:    resq 1              ; Libellula (pwin.asm)
+gui_hook:   resq 1
 zbuf:       resq 1              ; pagina disegnata a parte per lo zoom
 zbuf_size:  resq 1
 hist:       resb HIST_MAX * URL_MAX
@@ -141,8 +143,10 @@ s_reload:   db "R", 0
 extern fix_items
 section .text
 global gui_main, cur_url, win_w, win_h, adv_char, font_adv_init, font_load
-; per le applicazioni (app.asm): il disegno di girino su un altro buffer
-global pix, clip_x0, clip_x1, clip_y0, clip_y1, g_color, g_scale, g_prop, g_fs, g_bold, fill_rect, draw_text
+; Libellula (posta.asm, il client di posta) usa la stessa finestra e lo stesso disegno
+global wl_req, wl_put, wl_end, wl_puts, wl_flush, make_buffer, fill_rect, draw_text, draw_page, link_at, key_cp
+global load_keymap, now_ms, wl, pix, pool_id, buffer_id, items, g_color, g_bold, g_scale, g_prop, g_fs, mods
+global clip_x0, clip_x1, clip_y0, clip_y1, uni_cp, adv, wl_read, configured, ev_hook, gui_hook
 
 ; ============================================================================
 ;  Protocollo Wayland
@@ -356,6 +360,20 @@ wl_read:
 
 ; handle: edi = oggetto, esi = codice, rdx = argomenti
 handle:
+    mov rax, [ev_hook]          ; Libellula: i suoi eventi (eax != 0: gestito)
+    test rax, rax
+    jz .hk
+    push rdi
+    push rsi
+    push rdx
+    call rax
+    pop rdx
+    pop rsi
+    pop rdi
+    test eax, eax
+    jz .hk
+    ret
+.hk:
     cmp byte [host_mode], 0
     je .h0
     push rdi
@@ -2102,6 +2120,32 @@ redraw:
 .ret:
     ret
 
+; mailto_spawn: rdi = "mailto:..." -> libellula in un processo nuovo
+mailto_spawn:
+    push rbx
+    sub rsp, 32
+    mov rbx, rdi
+    SYS 57
+    test eax, eax
+    jnz .o
+    lea rax, [s_libellula_n]
+    mov [rsp], rax
+    mov [rsp + 8], rbx
+    mov qword [rsp + 16], 0
+    lea rdi, [s_selfexe_n]
+    mov rsi, rsp
+    mov rdx, [envp]
+    SYS 59
+    mov edi, 127
+    SYS 231
+.o: add rsp, 32
+    pop rbx
+    ret
+section .rodata
+s_libellula_n: db "libellula", 0
+s_selfexe_n:   db "/proc/self/exe", 0
+section .text
+
 ; ============================================================================
 ;  Pagina
 ; ============================================================================
@@ -2210,6 +2254,18 @@ set_title:
 ; navigate: rdi = indirizzo completo (stringa C), esi = 1 se va ricordata la pagina attuale
 ; (2 = iframe appena avviato: il referente e' gia' quello del padre)
 navigate:
+    mov eax, [rdi]              ; mailto: si apre in Libellula, il client di posta
+    or eax, 0x20202020
+    cmp eax, 'mail'
+    jne .nomail
+    movzx eax, word [rdi + 4]
+    or eax, 0x2020
+    cmp eax, 'to'
+    jne .nomail
+    cmp byte [rdi + 6], ':'
+    jne .nomail
+    jmp mailto_spawn
+.nomail:
     push rbx
     push r12
     push r13
@@ -2894,6 +2950,12 @@ gui_main:
     call wl_put
     call wl_end
 .noddm:
+    mov rax, [gui_hook]         ; Libellula: la sua finestra al posto delle schede
+    test rax, rax
+    jz .nogh
+    pop rdi
+    jmp rax
+.nogh:
     ; prima scheda
     pop rdi
     test rdi, rdi

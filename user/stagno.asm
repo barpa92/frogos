@@ -67,6 +67,7 @@ IK_BARS equ 3
 IK_PAGE equ 4
 IK_PHOTO equ 5                  ; Loto: una foto con montagne e sole
 IK_NOTE equ 6                   ; Raganella: una nota musicale
+IK_MAIL equ 7                   ; Libellula: una busta
 RROWH   equ 24
 RMAX    equ 1000                ; risultati al massimo per elenco
 NLIST   equ 6                   ; programmi, cartelle, file; ognuno: inizio del nome, altrove
@@ -285,6 +286,8 @@ bn_gir:   db "Girino", 0
 bn_term:  db "Terminale", 0
 bn_top:   db "Processi", 0
 bn_vi:    db "Editor di testo", 0
+bn_mail:  db "Posta", 0
+s_libel:  db "libellula", 0
 be_top:   db "top", 0
 ; native: nome, comando, opzioni (1 = da terminale) | disegno << 8, colore
 builtins: dq bn_file, s_stagno, IK_FOLDER << 8, 0
@@ -292,6 +295,7 @@ builtins: dq bn_file, s_stagno, IK_FOLDER << 8, 0
           dq bn_term, s_term, IK_TERM << 8, 0
           dq bn_top, be_top, 1 | IK_BARS << 8, 0
           dq bn_vi, s_ninfea, IK_PAGE << 8, 0
+          dq bn_mail, s_libel, IK_MAIL << 8, 0x1C71D8
           dq bn_shop, s_bottega, IK_LETTER << 8, 0xC64600
           dq bn_loto, s_loto, IK_PHOTO << 8, 0xC0457E
           dq bn_rag, s_rag, IK_NOTE << 8, 0x26A269
@@ -334,7 +338,7 @@ tk9:      db "SAL_USE_VCLPLUGIN=gtk3", 0
 pathdirs: db "/bin", 0, "/sbin", 0, "/usr/bin", 0, "/usr/sbin", 0, "/usr/local/bin", 0, 0
 skiproot: db "proc", 0, "sys", 0, "dev", 0, 0
 guiapps:  db "girino", 0, "stagno", 0, "frogterm", 0, "wlraw", 0, "firefox", 0, "loto", 0, "raganella", 0
-          db "gtkdemo", 0, "sdldemo", 0, "wlpaint", 0, 0
+          db "gtkdemo", 0, "sdldemo", 0, "wlpaint", 0, "libellula", 0, 0
 s_slash:  db "/", 0
 s_root:   db "/root", 0
 s_bin:    db "/bin", 0
@@ -5569,6 +5573,8 @@ app_icon:
     je .photo
     cmp r14d, IK_NOTE
     je .note
+    cmp r14d, IK_MAIL
+    je .mail
     call app_letter
     lea edi, [r12 + 16]
     lea esi, [r13 + 8]
@@ -5586,6 +5592,20 @@ app_icon:
     mov edx, '_'
     mov ecx, 0x7DCB82
     call glyph2x
+    jmp .r
+.mail: lea eax, [r12 + 8]           ; la busta e la sua piega a V
+    lea ecx, [r13 + 13]
+    FILL eax, ecx, 32, 22, 0xFFFFFF
+%assign k 0
+%rep 8
+    lea eax, [r12 + 9 + k * 2]
+    lea ecx, [r13 + 14 + k * 2]
+    FILL eax, ecx, 2, 2, 0x1C71D8
+    lea eax, [r12 + 37 - k * 2]
+    lea ecx, [r13 + 14 + k * 2]
+    FILL eax, ecx, 2, 2, 0x1C71D8
+%assign k k + 1
+%endrep
     jmp .r
 .bars: lea eax, [r12 + 10]
     lea ecx, [r13 + 28]

@@ -170,6 +170,17 @@ else:
             check("TLS 1.3 con solo P-256 (ECDHE secp256r1 nel key_share): 300 KB identici", o.returncode == 0 and body == big)
         finally:
             sv.kill()
+        # server che chiede un certificato del client (come smtp.gmail.com): Certificate vuoto e avanti
+        s2 = socket.socket(); s2.bind(("127.0.0.1", 0)); p2 = s2.getsockname()[1]; s2.close()
+        sv = subprocess.Popen(["openssl", "s_server", "-accept", str(p2), "-cert", f"{T}/c.pem", "-key", f"{T}/k.pem",
+                               "-verify", "1", "-tls1_3", "-WWW", "-quiet"], cwd=www,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        time.sleep(1)
+        try:
+            o = subprocess.run([f"{T}/tlstest", str(p2), "/index.html", "localhost", f"{T}/ca.pem"], capture_output=True)
+            check("CertificateRequest del server: Certificate vuoto, poi la pagina", o.returncode == 0 and b"ciao dal server TLS" in o.stdout)
+        finally:
+            sv.kill()
     finally:
         srv.kill()
 

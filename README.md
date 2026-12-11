@@ -1069,3 +1069,62 @@ differenza massima 1 LSB su 16 bit e meno dell'1% di campioni diversi (in pratic
 come fra libvorbis e ffmpeg); la ricerca deve dare esattamente la coda giusta, e `<audio>` di
 girino lo stesso PCM di Raganella. Il floor 0 non si puo' provare (nessun codificatore attuale
 lo produce): e' scritto seguendo la specifica.
+
+## Libellula: la posta
+`libellula` e' `girino` lanciato con un altro nome (un link, come `ninfea` per `stagno`): un
+client di posta IMAP/SMTP con la sua finestra Wayland, tutto in assembly, che usa il TLS di
+girino (verifica dei certificati compresa) e il suo motore HTML per mostrare i messaggi. Nella
+griglia di Stagno e' "Posta"; un collegamento `mailto:` in girino apre Libellula.
+
+- **Conti** (fino a 4) in `~/.config/libellula/conti` (cartella 0700, file 0600; con
+  `LIBELLULA_CONF` un altro file). La prima volta si apre la finestra dei conti: indirizzo,
+  nome, password; uscendo dall'indirizzo i server si riempiono da soli per Gmail, Outlook/Hotmail,
+  Libero/Virgilio/Tiscali, Fastmail, Yahoo, iCloud, GMX, Posteo, mailbox.org, Zoho (altrimenti
+  `imap.dominio` e `smtp.dominio`). Porte 993/465: TLS subito; 143/587: STARTTLS obbligatorio
+  (senza, niente password in chiaro).
+- **IMAP4rev1**: LOGIN o AUTHENTICATE PLAIN (anche SASL-IR), LIST con SPECIAL-USE (o i nomi
+  soliti: Sent/Inviata/Posta inviata, Trash/Cestino/Posta eliminata...), SELECT, FETCH a blocchi
+  (gli ultimi 50 subito, poi 100 alla volta scorrendo: anche cartelle con migliaia di messaggi si
+  aprono subito), BODY.PEEK[], STORE \Seen, MOVE (o COPY + \Deleted + EXPUNGE), SEARCH (UTF-8
+  con letterale), APPEND. NOOP ogni 60 s per la posta nuova (e F5).
+- **MIME**: multipart mixed/alternative/related, quoted-printable, base64, intestazioni RFC 2047
+  e nomi RFC 2231, UTF-8, ISO-8859-1/15, Windows-1252, format=flowed, nomi di cartella in UTF-7
+  modificato. Gli HTML si impaginano con girino **senza JavaScript**; le immagini `cid:` vengono
+  dalla mail, quelle remote (e i fogli di stile remoti) restano bloccate finche' non si preme
+  "Mostra immagini". Gli allegati si salvano in `~/Scaricati` con un clic (mai sovrascrivendo).
+- **SMTP**: AUTH PLAIN o LOGIN, Date, Message-ID, In-Reply-To/References, testo UTF-8
+  quoted-printable, allegati in base64; dopo l'invio una copia nella cartella Inviata (APPEND).
+- **Scrivere**: Scrivi, Rispondi, A tutti, Inoltra preparano una bozza (righe `A:`, `Cc:`,
+  `Ccn:`, `Oggetto:`, `Allegati:` con i percorsi, poi una riga vuota e il testo) e la aprono in
+  Ninfea (o in `$LIBELLULA_EDITOR`); salvata e chiusa l'editor, Libellula chiede se inviarla.
+- **La rete non blocca la finestra**: per ogni conto un processo di servizio tiene la connessione
+  IMAP e risponde alla finestra su un socketpair; l'invio SMTP avviene in un suo figlio (lo stato
+  TLS di girino e' uno per processo).
+
+Tasti: frecce su/giu' (messaggio precedente/seguente), PagSu/PagGiu/Spazio e Inizio/Fine nel
+messaggio, Canc elimina (nel cestino; dal cestino per sempre), `m` letto/non letto, Ctrl-N scrivi,
+Ctrl-R rispondi, Ctrl-Shift-R a tutti, Ctrl-L inoltra, Ctrl-F o `/` cerca (Invio cerca, Esc torna
+alla cartella), F5 aggiorna, Ctrl-Q esce. Nella finestra dei conti Tab passa al campo seguente,
+Invio o Ctrl-S salva, Esc annulla.
+
+Senza finestra, per le prove e gli script (conto `$LIBELLULA_CONTO`, se no il primo):
+`libellula --saluta SERVER PORTA` (solo TLS, certificato e saluto, senza accedere),
+`--elenca [CARTELLA] [N]`, `--leggi CARTELLA UID`, `--html CARTELLA UID`, `--cerca CARTELLA
+TESTO`, `--salva CARTELLA UID N [DIR]`, `--segna CARTELLA UID +|-`, `--elimina CARTELLA UID`,
+`--invia BOZZA`, `--mime FILE.eml [html]` (un messaggio locale), `--shot L A FILE [CARTELLA]
+[N|dialogo|nuovo]` (la finestra disegnata in un file, come `girino --shot`;
+`tools/mailtest/shot2png.py` la converte in PNG).
+
+Prove: `tools/mailtest/server.py` e' un server IMAP/SMTP di prova (Python, TLS 1.3, porte 9930
+IMAP, 10143 IMAP+STARTTLS, 4650 SMTP, 10587 SMTP+STARTTLS) con una casella di messaggi
+vari (`casella.py`: charset, codifiche, allegati, HTML con immagini remote e `cid:`, risposte) e
+una cartella con molti messaggi; i messaggi inviati finiscono in `DIR/inviati`. Il certificato del
+server lo firma una CA di prova passata a Libellula con `GIRINO_CA` (non va mai nel deposito
+delle radici di FrogOS).
+
+Limiti: la password e' salvata in chiaro (file leggibile solo dall'utente); niente OAuth2, quindi
+niente Outlook/Hotmail personali (Microsoft accetta solo OAuth2) e per Gmail serve una
+"password per le app"; si scrive in un editor esterno (niente HTML in uscita); niente IDLE
+(si controlla ogni 60 s), niente conteggi dei non letti per cartella, niente cache delle
+intestazioni su disco, niente filtri, firme o rubrica; le immagini remote, se le chiedi, si scaricano nella finestra
+stessa (che intanto aspetta); una bozza alla volta.
