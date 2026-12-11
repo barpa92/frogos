@@ -54,6 +54,11 @@ l_sfin:    db "server finished", 0
 section .bss
 global tls_verified, tls_insecure, tls_alert
 tls_alert:  resd 1              ; descrizione dell'ultimo allarme ricevuto
+creq:       resd 1              ; il server ha chiesto un certificato (TLS 1.3)
+creq_n:     resd 1
+creq_ctx:   resb 256
+creq_msg:   resb 272
+fhash:      resb 48
 tls_verified: resd 1
 tls_insecure: resd 1
 t_cipher:   resd 1             ; 0 = ChaCha20-Poly1305, 1 = AES-128-GCM, 2 = AES-256-GCM
@@ -1029,6 +1034,16 @@ hs_feed:
     je .cert
     cmp byte [hs_buf], 15
     je .cver
+    cmp byte [hs_buf], 13
+    je .creq
+    jmp .add
+.creq:                          ; CertificateRequest: niente certificato nostro, ma si risponde
+    movzx ecx, byte [hs_buf + 4] ; (Certificate vuoto) con lo stesso contesto
+    lea rdi, [creq_ctx]
+    lea rsi, [hs_buf + 5]
+    mov [creq_n], ecx
+    rep movsb
+    mov dword [creq], 1
     jmp .add
 .cert:                          ; Certificate: catena, radice fidata, nome
     mov esi, ecx
@@ -1222,6 +1237,7 @@ tls_connect:
     call tls12_hs
     jmp .ret
 .v13:
+    mov dword [creq], 0
     cmp dword [t_group], 0x17
     jne .x13
     lea rdi, [rnd + 96]         ; P-256: il segreto e' la x del punto comune
@@ -1262,6 +1278,32 @@ tls_connect:
     ; Finished del server verificato: tocca a noi
     lea rdi, [thash]
     call tr_hash                ; trascrizione fino al Finished del server
+    lea rdi, [fhash]            ; il nostro Finished: dopo il nostro Certificate, se chiesto
+    lea rsi, [thash]
+    mov ecx, 48
+    rep movsb
+    cmp dword [creq], 0
+    je .nocr
+    mov ecx, [creq_n]           ; Certificate: tipo 11, contesto, lista vuota
+    lea eax, [rcx + 4]
+    mov byte [creq_msg], 11
+    mov byte [creq_msg + 1], 0
+    mov byte [creq_msg + 2], 0
+    mov [creq_msg + 3], al
+    mov [creq_msg + 4], cl
+    lea rdi, [creq_msg + 5]
+    lea rsi, [creq_ctx]
+    rep movsb
+    mov byte [rdi], 0
+    mov byte [rdi + 1], 0
+    mov byte [rdi + 2], 0
+    lea rdi, [creq_msg]
+    mov esi, [creq_n]
+    add esi, 8
+    call tr_update
+    lea rdi, [fhash]
+    call tr_hash
+.nocr:
     lea rdi, [c_hs]
     lea rsi, [l_fin]
     xor edx, edx
@@ -1276,7 +1318,7 @@ tls_connect:
     mov [rsp], eax
     lea rdi, [tmp32]
     mov esi, [t_hl]
-    lea rdx, [thash]
+    lea rdx, [fhash]
     mov ecx, [t_hl]
     lea r8, [rsp + 4]
     call hmac_h
@@ -1285,6 +1327,16 @@ tls_connect:
     call write_all
     test eax, eax
     jnz .finerr
+    cmp dword [creq], 0
+    je .nocr2
+    lea rdi, [creq_msg]
+    mov esi, [creq_n]
+    add esi, 8
+    mov edx, 22
+    call send_rec
+    test eax, eax
+    jnz .finerr
+.nocr2:
     mov rdi, rsp
     mov esi, [t_hl]
     add esi, 4
