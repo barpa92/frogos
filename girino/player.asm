@@ -41,10 +41,11 @@
 ;      decodifica(rdi, esi) -> eax = 0 se va; piani(rdi = 7 qword: y, u, v, passo y, passo uv,
 ;      larghezza, altezza) -> eax = 1 se c'e' un fotogramma da mostrare; azzera() prima di ripartire
 ;      da un chiave. I420 (4:2:0, 8 bit).
-;      H.264 (girino/h264.asm): h264_init(rdi = avcC, esi = byte), h264_is_key, h264_decode,
-;        h264_planes con le firme qui sopra (h264_decode accetta un campione MP4, NAL con
-;        lunghezza davanti; h264_planes da' i fotogrammi in ordine di presentazione).
-;        Oggi i posti VC_H264 sono h264s_* qui sotto, che rifiutano.
+;      H.264 (girino/h264.asm): un decodificatore per file (h264_new, h264_avcc dall'avcC);
+;        chiave = c'e' un NAL IDR; decodifica = h264_decode di un campione MP4 intero (flag 3);
+;        piani = l'ultima figura uscita da h264_frame, copiata (ritagliata) in hv_buf perche'
+;        la figura vale solo fino alla h264_decode seguente; azzera = h264_flush e si buttano
+;        le figure rimaste. Tempi della tabella: dts + cto del primo - lista di edit, in ms.
 ; =============================================================================
 bits 64
 default rel
@@ -53,12 +54,14 @@ default rel
 global pl_open, pl_stream, pl_video, pl_err_msg, pl_rawch
 global pl_acodec, pl_rate, pl_ch, pl_srcch, pl_atab, pl_an, pl_preskip, pl_end, pl_dur
 global pl_ahdr, pl_ahlen, pl_vcodec, pl_vw, pl_vh, pl_vtab, pl_vn, pl_vhdr, pl_vhlen, pl_vpix
-global pl_warn
+global pl_warn, pl_vdump
 global pl_title, pl_tlen, pl_artist, pl_arlen, pl_album, pl_allen, pl_cover, pl_covlen, pl_cname
 
 extern palloc, read_file
 extern mp4_ctx_size, mp4_open, mp4_track, mp4_sample, mp4_close
 extern aac_state_size, aac_init, aac_decode, aac_adts_len
+extern h264_new, h264_avcc, h264_decode, h264_frame, h264_flush, h264_free
+%include "h264off.inc"
 extern mp3_scan, mp3_reset, mp3_frame, mp3_ch, mp3_hz, mp3_spf, mp3_skip, mp3_total
 extern ogg_scan, ogg_codec, ogg_ch, ogg_rate, ogg_preskip, ogg_end, ogg_join, ogg_hdr
 extern vorbis_ok, vorbis_start, vorbis_packet
@@ -111,7 +114,7 @@ vcodec_tab:                     ; chiave, decodifica, piani, azzera
     dq vc_no, vc_no, vc_no, vc_nop
     dq vp8_key, vp8_dec, vp8_planes, vc_nop
     dq vp9_is_key, vp9_dec, vp9_planes, vp9_reset
-    dq h264s_key, h264s_dec, h264s_planes, vc_nop
+    dq hv_key, hv_dec, hv_planes, hv_reset
 pl_cname:                       ; nomi dei codec audio (per la barra)
     dq s_none, s_pcm, s_mp3, s_opus, s_vorbis, s_flac, s_aac
 s_none:     db "", 0
@@ -136,7 +139,7 @@ dm_w:       dw 1024,0, 0,1024, 724,724, 0,0, 0,0, 0,0, 0,0, 0,0          ; FL FR
             dw 1024,0, 0,1024, 724,724, 724,724, 0,0, 0,0, 0,0, 0,0      ; AAC 4.0
 dm_div:     dd 1748, 1748, 2472, 2472, 2984, 3196, 2472
 asc_rates:  dd 96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350
-s_eh264:    db "video H.264 non ancora supportato", 0
+s_eh264:    db "video H.264 non supportato (interlacciato, 4:2:2 o oltre 8 bit)", 0
 s_wvideo:   db "video non supportato (solo l'audio)", 0
 k_title:    db "TITLE=", 0
 k_artist:   db "ARTIST=", 0
@@ -145,7 +148,6 @@ k_pic:      db "METADATA_BLOCK_PICTURE=", 0
 
 section .data
 pl_rawch:   db 0                ; prove (--pcmraw): tutti i canali in uscita
-h264_ok:    db 0                ; 1 quando c'e' il decodificatore H.264 (h264.asm)
 section .bss
 alignb 8
 pl_data:    resq 1
@@ -182,6 +184,11 @@ pl_allen:   resd 1
 pl_covlen:  resd 1
 pl_spf:     resd 1
 pl_warn:    resq 1              ; avviso da mostrare (stringa C) o 0
+hv_dec_p:   resq 1              ; decodificatore H.264 del file aperto (0 = nessuno)
+hv_buf:     resq 1              ; l'ultima figura, I420 compatto
+hv_cap:     resq 1
+hv_nallen:  resd 1              ; byte del prefisso di lunghezza dei NAL (avcC)
+hv_one:     resd 1              ; 1 = hv_planes prende una figura sola (pl_vdump)
 pl_mp4:     resb 2048           ; contesto di mp4.asm (mp4_ctx_size e' minore)
 pl_mp4on:   resd 1              ; 1 = pl_mp4 aperto (da chiudere col prossimo file)
 aac_st:     resq 1              ; stato del decodificatore AAC (mmap, una volta sola)
@@ -1163,23 +1170,174 @@ aac_trial:
     stc
     ret
 
-; mp4_video: edi = traccia video -> per ora solo l'avviso (H.264 non c'e' ancora)
+; mp4_video: edi = traccia video -> pl_vtab/pl_vn con H.264 (avc1/avc3); altrimenti un avviso.
+;   Un primo fotogramma si decodifica subito: se il flusso non si sa decodificare
+;   (interlacciato, 4:2:2, 10 bit...) resta solo l'audio, con l'avviso.
 mp4_video:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8
+    mov r15d, edi
     lea rdi, [pl_mp4]
-    mov esi, edi
+    mov esi, r15d
     call mp4_track
+    mov rbx, rax
     lea rcx, [s_wvideo]
     test rax, rax
-    jz .w
+    jz .warn
     mov edx, [rax + TK_CODEC]
     cmp edx, 'avc1'
     je .h
     cmp edx, 'avc3'
-    jne .w
+    jne .warn
 .h:
     lea rcx, [s_eh264]
-.w:
+    mov r12d, [rbx + TK_NS]
+    test r12d, r12d
+    jz .warn
+    mov rdi, [hv_dec_p]         ; un decodificatore nuovo per ogni file
+    test rdi, rdi
+    jz .nw
+    call h264_free
+    mov qword [hv_dec_p], 0
+.nw:
+    call h264_new
+    lea rcx, [s_eh264]
+    test rax, rax
+    jz .warn
+    mov [hv_dec_p], rax
+    mov dword [hv_nallen], 4
+    mov rsi, [rbx + TK_EXTRA]   ; avcC: SPS, PPS e prefisso
+    mov edx, [rbx + TK_EXTRAL]
+    cmp edx, 7
+    jb .noc
+    movzx eax, byte [rsi + 4]
+    and eax, 3
+    inc eax
+    mov [hv_nallen], eax
+    mov rdi, [hv_dec_p]
+    call h264_avcc
+    lea rcx, [s_eh264]
+    test eax, eax
+    jnz .warn
+.noc:
+    ; tabella: puntatore, byte, tempo (ms) = (dts + cto del primo - lista di edit) / scala
+    mov edi, r12d
+    shl rdi, 4
+    add rdi, 16
+    call palloc
+    mov [pl_vtab], rax
+    mov r14, rax
+    xor r13d, r13d              ; scostamento dei tempi (scala della traccia)
+    lea rdi, [pl_mp4]
+    mov esi, r15d
+    xor edx, edx
+    call mp4_sample
+    test rax, rax
+    jz .t0
+    movsxd r13, dword [rax + S_CTO]
+.t0:
+    mov rax, [rbx + TK_ELST]
+    test rax, rax
+    js .t1
+    sub r13, rax
+.t1:
+    xor ebp, ebp
+.f:
+    cmp ebp, r12d
+    jae .fd
+    lea rdi, [pl_mp4]
+    mov esi, r15d
+    mov edx, ebp
+    call mp4_sample
+    mov ecx, ebp
+    shl rcx, 4
+    add rcx, r14
+    mov qword [rcx], 0
+    mov qword [rcx + 8], 0
+    test rax, rax
+    jz .fn
+    mov rdi, [rax + S_OFF]
+    mov esi, [rax + S_SIZE]
+    lea rdx, [rdi + rsi]
+    cmp rdx, [pl_len]
+    ja .fn
+    add rdi, [pl_data]
+    mov [rcx], rdi
+    mov [rcx + 8], esi
+    mov rax, [rax + S_DTS]
+    add rax, r13
+    jns .f1
+    xor eax, eax
+.f1:
+    push rcx
+    mov ecx, 1000
+    mul rcx
+    mov ecx, [rbx + TK_SCALE]
+    test ecx, ecx
+    jnz .f2
+    mov ecx, 1000
+.f2:
+    cmp rdx, rcx
+    jb .f3
+    mov eax, 0x7FFFFFFF         ; fuori misura
+    jmp .f3b
+.f3:
+    div rcx
+.f3b:
+    pop rcx
+    cmp rax, 0x7FFFFFFF
+    jbe .f4
+    mov eax, 0x7FFFFFFF
+.f4:
+    mov [rcx + 12], eax
+.fn:
+    inc ebp
+    jmp .f
+.fd:
+    ; prova: il primo campione
+    mov rdi, [r14]
+    test rdi, rdi
+    jz .bad
+    mov rsi, rdi
+    mov edx, [r14 + 8]
+    mov rdi, [hv_dec_p]
+    xor ecx, ecx
+    mov r8d, 3
+    call h264_decode
+    test eax, eax
+    jnz .bad
+    call hv_reset
+    mov [pl_vn], r12d
+    mov dword [pl_vcodec], VC_H264
+    mov eax, [rbx + TK_W]
+    mov [pl_vw], eax
+    mov eax, [rbx + TK_H]
+    mov [pl_vh], eax
+    mov eax, [pl_dur]           ; durata: anche dal video (ultimo tempo)
+    lea ecx, [r12 - 1]
+    shl rcx, 4
+    mov ecx, [r14 + rcx + 12]
+    cmp ecx, eax
+    jbe .out
+    mov [pl_dur], ecx
+    jmp .out
+.bad:
+    lea rcx, [s_eh264]
+.warn:
     mov [pl_warn], rcx
+.out:
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
     ret
 
 ; ADTS: fotogrammi AAC con intestazione (.aac), anche dopo un'etichetta ID3
@@ -2492,12 +2650,183 @@ vp8_planes:
 vp9_dec:
     xor edx, edx
     jmp vp9_decode_chunk
-h264s_key:                      ; posti per h264.asm (vedi l'intestazione)
-h264s_dec:
+; ---------------------------------------------------------------- H.264 (h264.asm)
+hv_key:                         ; rdi = campione (NAL con prefisso) -> eax = 1 se c'e' un IDR
+    mov ecx, [hv_nallen]
+    mov esi, esi
+    lea r8, [rdi + rsi]
+.l:
+    lea r9, [rdi + rcx]
+    cmp r9, r8
+    jae .no
+    xor edx, edx
+.b:
+    shl edx, 8
+    movzx eax, byte [rdi]
+    or edx, eax
+    inc rdi
+    cmp rdi, r9
+    jb .b
+    cmp rdi, r8
+    jae .no
+    movzx eax, byte [rdi]
+    and eax, 31
+    cmp eax, 5
+    je .y
+    add rdi, rdx
+    jc .no
+    jmp .l
+.y:
     mov eax, 1
     ret
-h264s_planes:
+.no:
     xor eax, eax
+    ret
+hv_dec:                         ; un'unita' d'accesso intera; un errore non ferma il video
+    mov edx, esi
+    mov rsi, rdi
+    mov rdi, [hv_dec_p]
+    xor ecx, ecx
+    mov r8d, 3
+    call h264_decode
+    xor eax, eax
+    ret
+hv_reset:
+    mov rdi, [hv_dec_p]
+    call h264_flush
+.d:
+    mov rdi, [hv_dec_p]
+    call h264_frame
+    test rax, rax
+    jnz .d
+    ret
+; hv_planes: rdi = 7 qword -> eax = 1 con l'ultima figura uscita, copiata (I420 compatto) in hv_buf
+hv_planes:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8
+    mov [rsp], rdi
+    xor r12d, r12d
+.f:
+    mov rdi, [hv_dec_p]
+    call h264_frame
+    test rax, rax
+    jz .fd
+    mov r12, rax
+    cmp dword [hv_one], 0
+    je .f
+.fd:
+    xor eax, eax
+    test r12, r12
+    jz .out
+    mov r13d, [r12 + PIC_CROP_W]
+    mov r14d, [r12 + PIC_CROP_H]
+    test r13d, r13d
+    jz .out
+    test r14d, r14d
+    jz .out
+    mov eax, r13d               ; byte: w*h + 2 * (w/2)*(h/2)
+    imul eax, r14d
+    lea ecx, [r13 + 1]
+    shr ecx, 1
+    lea edx, [r14 + 1]
+    shr edx, 1
+    imul ecx, edx
+    lea rbx, [rax + rcx * 2]
+    cmp rbx, [hv_cap]
+    jbe .have
+    mov rdi, [hv_buf]
+    test rdi, rdi
+    jz .nf
+    mov rsi, [hv_cap]
+    SYS 11
+.nf:
+    lea rsi, [rbx + 0xFFFF]
+    and rsi, -65536
+    mov [hv_cap], rsi
+    xor edi, edi
+    mov edx, 3
+    mov r10d, 0x22
+    mov r8, -1
+    xor r9d, r9d
+    SYS 9
+    cmp rax, -4096
+    jb .ok
+    xor eax, eax
+    mov [hv_buf], rax
+    mov [hv_cap], rax
+    jmp .out
+.ok:
+    mov [hv_buf], rax
+.have:
+    mov rdi, [hv_buf]
+    mov rbp, [rsp]
+    mov [rbp], rdi              ; y
+    mov [rbp + 24], r13         ; passo y
+    mov [rbp + 40], r13         ; larghezza
+    mov [rbp + 48], r14         ; altezza
+    mov rsi, [r12 + PIC_Y]      ; luma
+    movsxd rdx, dword [r12 + PIC_STRIDE]
+    mov eax, [r12 + PIC_CROP_T]
+    imul rax, rdx
+    add rsi, rax
+    movsxd rax, dword [r12 + PIC_CROP_L]
+    add rsi, rax
+    mov r8d, r13d
+    mov r9d, r14d
+    call .copy
+    lea r15d, [r13 + 1]         ; croma: meta' per lato
+    shr r15d, 1
+    mov [rbp + 32], r15
+    xor ebx, ebx
+.c:
+    mov [rbp + 8 + rbx * 8], rdi
+    mov rsi, [r12 + PIC_U]
+    test ebx, ebx
+    jz .cu
+    mov rsi, [r12 + PIC_V]
+.cu:
+    movsxd rdx, dword [r12 + PIC_CSTRIDE]
+    mov eax, [r12 + PIC_CROP_T]
+    shr eax, 1
+    imul rax, rdx
+    add rsi, rax
+    mov eax, [r12 + PIC_CROP_L]
+    shr eax, 1
+    add rsi, rax
+    mov r8d, r15d
+    lea r9d, [r14 + 1]
+    shr r9d, 1
+    call .copy
+    inc ebx
+    cmp ebx, 2
+    jb .c
+    mov eax, 1
+.out:
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+; .copy: rsi = sorgente, rdx = suo passo, rdi = destinazione (avanza), r8d = larghezza, r9d = righe
+.copy:
+    test r9d, r9d
+    jz .cr
+    push rsi
+    mov ecx, r8d
+    rep movsb
+    pop rsi
+    add rsi, rdx
+    dec r9d
+    jmp .copy
+.cr:
     ret
 
 %macro VCALL 1                  ; chiama la funzione %1 (0 chiave, 1 decodifica, 2 piani, 3 azzera)
@@ -2597,6 +2926,102 @@ pl_video:
     pop r12
     pop rbp
     pop rbx
+    ret
+
+; pl_vdump: decodifica tutto il video in ordine e scrive ogni fotogramma (I420 compatto,
+;   larghezza x altezza visibili) sull'uscita standard -> eax = 0
+pl_vdump:
+    push rbx
+    push r12
+    push r13
+    sub rsp, 8
+    mov dword [hv_one], 1
+    VCALL 3
+    xor ebx, ebx
+.l:
+    cmp ebx, [pl_vn]
+    jae .end
+    mov eax, ebx
+    shl rax, 4
+    add rax, [pl_vtab]
+    mov rdi, [rax]
+    mov esi, [rax + 8]
+    inc ebx
+    test rdi, rdi
+    jz .l
+    VCALL 1
+.w:
+    lea rdi, [vplanes]
+    VCALL 2
+    test eax, eax
+    jz .l
+    call .put
+    jmp .w
+.end:
+    cmp dword [pl_vcodec], VC_H264  ; le figure ancora nel decodificatore
+    jne .out
+    mov rdi, [hv_dec_p]
+    call h264_flush
+.e:
+    lea rdi, [vplanes]
+    call hv_planes
+    test eax, eax
+    jz .out
+    call .put
+    jmp .e
+.out:
+    mov dword [hv_one], 0
+    xor eax, eax
+    add rsp, 8
+    pop r13
+    pop r12
+    pop rbx
+    ret
+.put:                           ; i tre piani di vplanes, riga per riga
+    xor r12d, r12d
+.p:
+    mov r13d, [vplanes + 48]
+    mov rsi, [vplanes + r12 * 8]
+    mov rdx, [vplanes + 40]
+    test r12d, r12d
+    jz .r
+    add r13d, 1
+    shr r13d, 1
+    mov rdx, [vplanes + 40]
+    add rdx, 1
+    shr rdx, 1
+.r:
+    test r13d, r13d
+    jz .pn
+    push rsi
+    push rdx
+    mov edi, 1
+.wr:
+    push rsi
+    push rdx
+    SYS 1
+    pop rdx
+    pop rsi
+    test rax, rax
+    jle .wd
+    add rsi, rax
+    sub rdx, rax
+    jnz .wr
+.wd:
+    pop rdx
+    pop rsi
+    mov rax, [vplanes + 24]
+    test r12d, r12d
+    jz .st
+    mov rax, [vplanes + 32]
+.st:
+    add rsi, rax
+    dec r13d
+    jmp .r
+.pn:
+    inc r12d
+    cmp r12d, 3
+    jb .p
     ret
 
 ; yuv_argb: vplanes (I420) -> pl_vpix (BT.601, gamma ridotta), pl_vw/pl_vh

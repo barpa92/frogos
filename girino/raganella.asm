@@ -6,6 +6,7 @@
 ;    raganella --info FILE                codifica, frequenza, canali, durata, metadati, video
 ;    raganella --flac FILE > raw          FLAC: i campioni veri in int32, tutti i canali (prove)
 ;    raganella --pcmraw FILE [ms] > raw   come --pcm ma con tutti i canali, senza mescolarli (prove)
+;    raganella --yuv FILE > yuv           il video: ogni fotogramma in I420, in ordine (prove)
 ;    raganella --shot FILE [L A [ms]]     disegna senza finestra (come --shot di girino)
 ;
 ;  Musica: copertina (APIC, METADATA_BLOCK_PICTURE, PICTURE di FLAC, decodificata come in Loto),
@@ -33,7 +34,7 @@ extern read_file, page_reset, cstr_len, parse_uint, img_decode, img_free
 extern out_str, out_cstr, out_num, out_char, out_flush
 extern pl_open, pl_stream, pl_video, pl_err_msg, pl_cname
 extern pl_acodec, pl_rate, pl_ch, pl_srcch, pl_an, pl_dur, pl_vcodec, pl_vw, pl_vh, pl_vn, pl_vpix
-extern pl_warn
+extern pl_warn, pl_vdump
 extern pl_title, pl_tlen, pl_artist, pl_arlen, pl_album, pl_allen, pl_cover, pl_covlen
 extern flac_scan, flac_frame, flac_raw, vorbis_raw, pl_rawch
 
@@ -70,6 +71,7 @@ s_info:     db "--info", 0
 s_pcmraw:   db "--pcmraw", 0
 s_flac:     db "--flac", 0
 s_shot:     db "--shot", 0
+s_yuv:      db "--yuv", 0
 s_title:    db "Raganella", 0
 s_appid:    db "raganella", 0
 s_sfx:      db " - Raganella", 0
@@ -165,6 +167,10 @@ raganella_main:
     lea rsi, [s_shot]
     call streq
     je .shot
+    mov rdi, [r13 + 8]
+    lea rsi, [s_yuv]
+    call streq
+    je .yuv
 .win:
     call set_cbs
     cmp r12d, 2
@@ -259,6 +265,16 @@ raganella_main:
     call open_file
     mov ebx, eax
     call print_info
+    mov edi, ebx
+    SYS 231
+.yuv:                           ; --yuv FILE: tutti i fotogrammi in I420 (prove)
+    mov rdi, [r13 + 16]
+    call open_file
+    mov ebx, eax
+    test eax, eax
+    jnz .yv
+    call pl_vdump
+.yv:
     mov edi, ebx
     SYS 231
 .shot:                          ; --shot FILE [L A [ms]]
@@ -523,9 +539,9 @@ print_info:
 
 vname:                          ; -> rsi = nome del codec video
     lea rsi, [s_vp]
-    mov eax, [pl_vcodec]
+    mov ecx, [pl_vcodec]        ; (lodsb cambia al: il contatore sta in ecx)
 .l:
-    dec eax
+    dec ecx
     jle .r
 .s:
     lodsb
