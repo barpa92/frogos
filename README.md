@@ -744,6 +744,26 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   traccia `V_VP9` del WebM) e con MSE (`isTypeSupported` accetta `vp9` e `vp09.00.LL.08`, con
   width/height fino a 1920x1080). Prove: `girino --vp8 FILE` riconosce un IVF `VP90` o un WebM VP9;
   `tests/vp9*.ivf` contro l'impronta dell'uscita di ffmpeg. Mancano i profili 1-3 (4:4:4, 10/12 bit).
+- **Video H.264/AVC** (`h264.asm` con `h264dsp.asm`): decodificatore dei profili Constrained Baseline,
+  Main e High, 8 bit, 4:2:0, immagini progressive: CAVLC e CABAC, tutti i macroblocchi I/P/B, trasformata
+  8x8 e matrici di quantizzazione, predizione intra 4x4/8x8/16x16/croma, inter con piu' riferimenti,
+  predizione pesata esplicita e implicita, B diretto spaziale e temporale, filtro di blocco, gestione dei
+  riferimenti (finestra scorrevole, MMCO, liste e loro modifica, frame_num mancanti), POC 0/1/2, ordine di
+  uscita del DPB (C.4.5.3), ritaglio. Fatto come il VP9 (`tools/h264/`): `estrai.py` prende le tabelle dal
+  testo della specifica ITU-T H.264 (codici CAVLC, m/n del CABAC...), `h264c.c` e' il modello C (stato in
+  una struttura `H`, una per decodificatore), `h264.asm` lo traduce funzione per funzione verificata dentro
+  il modello (`ibrido.sh`; `NOASM="f g"` rimette il C per le funzioni indicate), con scostamenti e tabelle
+  generati da `h264inc.py`. Interpolazione e combinazione delle predizioni con SSE2. Prove: `girino --h264
+  FILE.h264` scrive l'MD5 di ogni fotogramma come `ffmpeg -f framemd5` (`yuv`: i fotogrammi I420, `tempo`:
+  solo la velocita'); `tools/h264test.py GIRINO --gen` genera 30 flussi con ffmpeg/openh264 (tre profili,
+  CAVLC/CABAC, dimensioni non multiple di 16) e li confronta col decodificatore di ffmpeg, `--conf DIR` con
+  i flussi di conformita' JVT (ITU-T H.264.1, presi dal sito dell'ITU) e i loro YUV di riferimento:
+  identici 30 su 30 e 100 su 100 progressivi. In FrogOS con KVM, un core: 854x480 a 3 Mbit/s 193
+  fotogrammi al secondo, 1280x720 a 5 Mbit/s 99. API per i lettori (Raganella): `h264_new`, `h264_avcc`
+  (avcC dell'MP4), `h264_decode` (Annex B o NAL con prefisso di lunghezza, con pts), `h264_frame` (figure
+  in ordine di uscita), `h264_flush`, `h264_free`, descritta in testa a `h264.asm`. Mancano: campi e
+  MBAFF (interlacciato), FMO/ASO e fette SP/SI (profilo Extended), 4:0:0, 4:2:2 e piu' di 8 bit; non e'
+  ancora collegato a `<video>` (servira' `mp4.asm`).
 - **Media Source Extensions**: `MediaSource`, `SourceBuffer` (`appendBuffer`, `buffered`, `remove`, eventi
   `updatestart`/`update`/`updateend`), `MediaSource.isTypeSupported`, `URL.createObjectURL` per i
   MediaSource, collegati a `<video>`/`<audio>`. Ogni SourceBuffer e' un flusso WebM: i byte vanno in una

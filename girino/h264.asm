@@ -22,10 +22,13 @@
 ;                                     Resta valida fino alla prossima h264_decode/h264_flush.
 ;    h264_flush(rdi dec)           : fine del flusso; poi h264_frame restituisce le rimanenti.
 ;    h264_free(rdi dec)            : libera tutto.
-;  Figura (scostamenti PIC_* di h264off.inc): PIC_Y, PIC_U, PIC_V puntatori ai piani gia'
-;  spostati sul ritaglio; PIC_STRIDE (luma), PIC_CSTRIDE (croma); PIC_CROP_W, PIC_CROP_H
-;  dimensioni mostrate; PIC_PTS il pts passato con i dati. I campi sono interi a 32 bit
-;  (PIC_PTS 64).
+;  Figura (scostamenti PIC_* di h264off.inc, campi a 32 bit salvo i puntatori e PIC_PTS a 64):
+;  PIC_Y, PIC_U, PIC_V puntatori ai piani interi (con bordo), PIC_STRIDE passo del luma,
+;  PIC_CSTRIDE del croma; parte da mostrare: PIC_CROP_L, PIC_CROP_T (in campioni di luma, pari),
+;  PIC_CROP_W x PIC_CROP_H; PIC_PTS il pts dato a h264_decode con i dati della figura.
+;  Con h264_avcc la lunghezza dei prefissi (1, 2 o 4 byte) viene dall'avcC, altrimenti e' 4.
+;  Errori: i NAL non gestiti (interlacciato, FMO, SP/SI, 4:2:2...) fanno restituire -1 con un
+;  messaggio su stderr; il decodificatore resta usabile.
 ; =============================================================================
 bits 64
 default rel
