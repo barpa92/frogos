@@ -244,7 +244,7 @@ t_drafts:   db "Bozze", 0
 t_junk:     db "Indesiderata", 0
 t_addacc:   db "+ Aggiungi un conto", 0
 t_conn:     db "collegamento...", 0
-t_noconn:   db "non collegato (clic per le impostazioni)", 0
+t_noconn:   db "non collegato: clic qui", 0
 t_loading:  db "Caricamento dei messaggi...", 0
 t_more:     db "Caricamento di altri messaggi...", 0
 t_empty:    db "Nessun messaggio.", 0
@@ -1122,15 +1122,15 @@ got_exists:
     cmp edi, eax
     je .r
     jb reopen
-    push rdi
+    mov ecx, edi
+    sub ecx, eax                ; quanti nuovi
+    push rcx
     lea esi, [rdi]
     lea edi, [rax + 1]
     mov [exists], esi
     mov edx, 3
     call req_hdrs
     pop rax
-    sub eax, [exists]
-    mov eax, [exists]
     call u2s
     mov rdx, rax
     lea rsi, [n_new]
@@ -2916,10 +2916,14 @@ compose:
     call dsb_ch
     lea rsi, [d_refs]
     call dsb_cs
+    mov r12, [dr_sb + 8]
     lea rdi, [h_refs]
     call dsb_hdr
+    cmp [dr_sb + 8], r12        ; lo spazio solo se c'erano gia' riferimenti
+    je .nref
     mov esi, ' '
     call dsb_ch
+.nref:
     lea rdi, [h_mid]
     call dsb_hdr
     mov esi, 10
@@ -4165,10 +4169,12 @@ draw_list:
     jne .msg
     lea rsi, [acc_err]
     mov dword [g_color], C_ERR
-.msg: mov edi, [lx0]
+.msg: push rsi
+    mov edi, [lx0]
     add edi, 16
     mov esi, [win_w]
     call clip_x
+    pop rsi
     mov edi, [lx0]
     add edi, 16
     mov r9d, [ly0]
