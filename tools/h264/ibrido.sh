@@ -8,7 +8,7 @@ G=$D/../../girino
 T=${TMPDIR:-/tmp}/h264ib
 mkdir -p $T
 OBJ=
-for f in h264dsp h264; do
+for f in h264; do
     [ -f $G/$f.asm ] || continue
     nasm -f elf64 -g -DIBRIDO -I $G/ -o $T/$f.o $G/$f.asm
     OBJ="$OBJ $T/$f.o"

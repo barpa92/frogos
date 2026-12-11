@@ -1,18 +1,16 @@
 ; =============================================================================
 ;  Girino - h264dsp.asm: parti numeriche del decodificatore H.264 (h264.asm)
 ;
-;  Tradotte dal modello C tools/h264/h264c.c con gli stessi nomi e argomenti
+;  Inclusa da h264.asm. Tradotte dal modello C tools/h264/h264c.c con gli stessi nomi e argomenti
 ;  (convenzione System V), cosi' si provano dentro il modello (tools/h264/ibrido.sh).
 ;  Interpolazione, combinazione delle predizioni e bordo usano SSE2.
 ; =============================================================================
-bits 64
-default rel
-%include "h264off.inc"
 
+%ifdef IBRIDO
 global emu_edge, mc_luma_blk, mc_chroma_blk, put_pred, idct4_add, idct8_add, pad_plane
+%endif
 
 section .rodata
-%include "h264tab.inc"
 align 16
 w_20:   times 8 dw 20
 w_5:    times 8 dw 5
@@ -1058,7 +1056,9 @@ idct8_add:
 ; =============================================================================
 ;  Predizione intra (8.3). T[-1..], L[-1..]: interi (T[-1] = L[-1] = angolo)
 ; =============================================================================
+%ifdef IBRIDO
 global pred_nxn, pred_16, pred_chroma, filter8
+%endif
 
 ; eax = (base[rcx] + 2 base[rcx+1] + base[rcx+2] + 2) >> 2   (cambia r10... no: usa solo eax, edx)
 %macro F3 1
@@ -1794,7 +1794,9 @@ filter8:
 ; =============================================================================
 ;  Filtro di deblocking (8.7)
 ; =============================================================================
+%ifdef IBRIDO
 global mv_bs, filter_line, deblock_mb
+%endif
 MB_INTRA equ 15
 
 ; eax = 1 se i vettori in [r10] e [r11] differiscono di 4 o piu' (quarti di campione)
