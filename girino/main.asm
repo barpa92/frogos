@@ -49,12 +49,14 @@ s_text:     db "#text ", 0
 ; le applicazioni: girino lanciato con un altro nome (link in /bin) e' un'altra applicazione.
 ; Tabella nome -> funzione (edi = argc, rsi = argv); per aggiungerne una basta una riga.
 app_tab:    dq a_loto, loto_main
+            dq a_raganella, raganella_main
             dq 0
 a_loto:     db "loto", 0
+a_raganella: db "raganella", 0
 
 section .text
 extern media_pcm
-extern loto_main
+extern loto_main, raganella_main
 extern shot_fd
 extern vp8_ivf, vp8_webm, opus_webm, img_decode, ui_shot, font_load, x509_set_ca, tls_insecure
 extern keymap_path

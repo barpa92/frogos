@@ -8,7 +8,8 @@
 ;      finisce nella sua pagina, altrimenti -1. I pacchetti a cavallo di piu' pagine
 ;      si copiano nel buffer di unione (byte necessari: ogg_join, dopo la prima passata).
 ;      Dopo: ogg_codec (1 Opus, 2 Vorbis, 0 altro), ogg_ch, ogg_rate, ogg_preskip,
-;      ogg_end (granule dell'ultima pagina), ogg_hdr (le 3 intestazioni Vorbis: puntatore, byte).
+;      ogg_end (granule dell'ultima pagina), ogg_hdr (le 3 intestazioni Vorbis: puntatore, byte;
+;      con Opus la seconda e' OpusTags).
 ; =============================================================================
 bits 64
 default rel
@@ -144,9 +145,11 @@ og_emit:
 .notfirst:
     cmp dword [ogg_codec], 1
     jne .nv
-    cmp eax, 2                  ; Opus: OpusHead e OpusTags
-    jb .done
-    jmp .audio
+    cmp eax, 2                  ; Opus: OpusHead e OpusTags (i commenti: in ogg_hdr + 16)
+    jae .audio
+    mov [ogg_hdr + 16], rsi
+    mov [ogg_hdr + 24], rdx
+    jmp .done
 .nv:
     cmp dword [ogg_codec], 2
     jne .done
