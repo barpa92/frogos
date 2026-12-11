@@ -84,8 +84,8 @@ build/rootfs/bin/%: user/%.asm $(wildcard user/*.inc)
 GIRINO_SRC = $(wildcard girino/*.asm girino/*.inc girino/*.js)
 build/rootfs/bin/girino: $(GIRINO_SRC)
 	@mkdir -p $(dir $@) build/girino
-	cd girino && for f in gc ustr image jpeg gif webp vp8l svg rt html css layout net http cookie brotli cache prefetch bg media mp3 ogg vorbis vp8 vp9 webm opus silk ui jsval jslex jsparse jseval jslib jsdom jsbig sha256 sha512 bn pk x509 x25519 chacha gcm tls app loto flac player raganella pu mime imap smtp posta pwin main; do $(ASM) -f elf64 -o ../build/girino/$$f.o $$f.asm || exit 1; done
-	$(LD) -o $@ $(addprefix build/girino/,gc.o ustr.o image.o jpeg.o gif.o webp.o vp8l.o svg.o rt.o html.o css.o layout.o net.o http.o cookie.o brotli.o cache.o prefetch.o bg.o media.o mp3.o ogg.o vorbis.o vp8.o vp9.o webm.o opus.o silk.o ui.o jsval.o jslex.o jsparse.o jseval.o jslib.o jsdom.o jsbig.o sha256.o sha512.o bn.o pk.o x509.o x25519.o chacha.o gcm.o tls.o app.o loto.o flac.o player.o raganella.o pu.o mime.o imap.o smtp.o posta.o pwin.o main.o)
+	cd girino && for f in gc ustr image jpeg gif webp vp8l svg rt html css layout net http cookie brotli cache prefetch bg media mp3 ogg vorbis vp8 vp9 webm opus silk aac aacsbr aacps mp4 mp4tool ui jsval jslex jsparse jseval jslib jsdom jsbig sha256 sha512 bn pk x509 x25519 chacha gcm tls app loto flac player raganella pu mime imap smtp posta pwin main; do $(ASM) -f elf64 -o ../build/girino/$$f.o $$f.asm || exit 1; done
+	$(LD) -o $@ $(addprefix build/girino/,gc.o ustr.o image.o jpeg.o gif.o webp.o vp8l.o svg.o rt.o html.o css.o layout.o net.o http.o cookie.o brotli.o cache.o prefetch.o bg.o media.o mp3.o ogg.o vorbis.o vp8.o vp9.o webm.o opus.o silk.o aac.o aacsbr.o aacps.o mp4.o mp4tool.o ui.o jsval.o jslex.o jsparse.o jseval.o jslib.o jsdom.o jsbig.o sha256.o sha512.o bn.o pk.o x509.o x25519.o chacha.o gcm.o tls.o app.o loto.o flac.o player.o raganella.o pu.o mime.o imap.o smtp.o posta.o pwin.o main.o)
 	strip $@
 
 # Albero dell'initramfs: programmi compilati + file fissi da rootfs/ + link

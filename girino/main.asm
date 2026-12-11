@@ -21,6 +21,8 @@ o_img:      db "--img", 0
 o_vp8:      db "--vp8", 0
 o_opus:     db "--opus", 0
 o_pcm:      db "--pcm", 0
+o_aac:      db "--aac", 0
+o_mp4:      db "--mp4", 0
 o_shot:     db "--shot", 0
 o_runshot:  db "--runshot", 0
 s_fontenv:  db "GIRINO_FONT="
@@ -57,7 +59,7 @@ a_loto:     db "loto", 0
 a_raganella: db "raganella", 0
 
 section .text
-extern media_pcm
+extern media_pcm, mp4_dump, aac_dump
 extern loto_main, raganella_main
 extern shot_fd
 extern vp8_ivf, vp8_webm, opus_webm, img_decode, ui_shot, font_load, x509_set_ca, tls_insecure
@@ -237,6 +239,22 @@ _start:
     call cstr_len
     mov rdx, rax
     mov rdi, [r13 + 8]
+    mov rsi, o_aac
+    call str_eq_c
+    test eax, eax
+    jnz .aac
+    mov rdi, [r13 + 8]
+    call cstr_len
+    mov rdx, rax
+    mov rdi, [r13 + 8]
+    mov rsi, o_mp4
+    call str_eq_c
+    test eax, eax
+    jnz .mp4
+    mov rdi, [r13 + 8]
+    call cstr_len
+    mov rdx, rax
+    mov rdi, [r13 + 8]
     mov rsi, o_tree
     call str_eq_c
     mov r14d, eax               ; 1 = --tree
@@ -368,6 +386,21 @@ _start:
     mov rsi, rdx
     mov edx, ebx
     call media_pcm
+    mov edi, eax
+    SYS 60
+.aac:                           ; --aac FILE: l'AAC (ADTS o MP4) in PCM s16le, tutti i canali
+    mov rdi, [r13 + 16]
+    call read_file
+    test rax, rax
+    jz .noopen
+    mov rdi, rax
+    mov rsi, rdx
+    call aac_dump
+    mov edi, eax
+    SYS 60
+.mp4:                           ; --mp4 FILE: tracce, metadati e campioni di un MP4
+    mov rdi, [r13 + 16]
+    call mp4_dump
     mov edi, eax
     SYS 60
 .get:                           ; --get URL: scarica la pagina e ne scrive il contenuto
