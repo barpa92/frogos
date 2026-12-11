@@ -35,7 +35,7 @@ extern pw_main, pw_shot
 
 global posta_main, acc, acc_n, cfg_save, cfg_load, home_dir, draft_parse, draft_rcpt, p_tmp
 global hdr_get, att_save, att_size, att_name, wk_start, fold_special, ac_ptr, prov_fill, note
-global mv_sb, mv_html, rcpt_sb, p_tmp2
+global argv_p, argc_p, mv_sb, mv_html, rcpt_sb, p_tmp2, ac_init, wk_close_fd, cfg_path
 
 ACC_MAX     equ 4
 FSLOT       equ 256             ; byte per campo
@@ -53,6 +53,8 @@ Q_SEND      equ 8
 Q_NOOP      equ 9
 R_EXISTS    equ 0x40            ; avviso spontaneo: nuovi messaggi
 
+section .data
+wk_close_fd: dd -1
 section .bss
 acc:        resb ACC_MAX * AC_SIZE
 acc_n:      resd 1
@@ -68,6 +70,8 @@ rcpt_sb:    resq 3
 note:       resb 600            ; ultimo messaggio di stato (stringa C)
 argc_:      resq 1
 argv_:      resq 1
+argv_p      equ argv_
+argc_p      equ argc_
 wk_fd:      resd 1
 wk_gen:     resd 1
 wk_ok:      resd 1              ; 1 = collegato
@@ -1963,6 +1967,11 @@ wk_start:
 .child:
     mov edi, [rsp]
     SYS 3
+    mov edi, [wk_close_fd]      ; la connessione Wayland della finestra
+    test edi, edi
+    js .c1
+    SYS 3
+.c1:
     mov eax, [rsp + 4]
     mov [wk_fd], eax
     mov edi, ebx
@@ -2238,8 +2247,7 @@ wk_do:
     call im_body
     test ecx, ecx
     js .net
-    mov eax, ecx
-    jnz .rep0
+    jnz .bfail
     mov rcx, rax
     mov r8, rdx
     xor eax, eax
@@ -2249,6 +2257,9 @@ wk_do:
     mov [im_errmsg], rax
     mov eax, 1
     jmp .rep
+.bfail:
+    mov eax, ecx
+    jmp .rep0
 .flag:
     mov edi, [r12]
     mov esi, [r12 + 4]
