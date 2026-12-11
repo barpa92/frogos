@@ -83,6 +83,7 @@ section .text
 
 ; ---------------------------------------------------------------- lettore di bit
 ; aac_gb: ecx = n (0..32) -> eax = n bit; r15 = stato. Usa rcx, rdx, r8, r9.
+global aac_gb
 aac_gb:
     mov rdx, [r15+A_pos]
     mov r8, rdx
