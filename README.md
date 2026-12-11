@@ -1047,5 +1047,5 @@ Limiti: la password e' salvata in chiaro (file leggibile solo dall'utente); nien
 niente Outlook/Hotmail personali (Microsoft accetta solo OAuth2) e per Gmail serve una
 "password per le app"; si scrive in un editor esterno (niente HTML in uscita); niente IDLE
 (si controlla ogni 60 s), niente conteggi dei non letti per cartella, niente cache delle
-intestazioni su disco, niente filtri, firme o rubrica; le immagini remote si caricano senza
-far aspettare la rete in un processo a parte (la finestra attende); un messaggio alla volta.
+intestazioni su disco, niente filtri, firme o rubrica; le immagini remote, se le chiedi, si scaricano nella finestra
+stessa (che intanto aspetta); una bozza alla volta.
