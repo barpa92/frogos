@@ -1567,7 +1567,7 @@ document.implementation = {
       if (m.id >= 0) { m.src = cand[k]; break; }
     }
     if (m.id < 0) {
-      m.err = { code: 4, message: 'Formato non supportato: Girino legge WAV (PCM), MP3, Ogg (Opus' + (__vorbisOk ? ', Vorbis' : '') + ') , AAC (ADTS, MP4/M4A: LC, HE-AAC, HE-AACv2) e WebM (video VP8/VP9, audio Opus)' };
+      m.err = { code: 4, message: 'Formato non supportato: Girino legge WAV (PCM), MP3, Ogg (Opus' + (__vorbisOk ? ', Vorbis' : '') + ') , AAC (ADTS, MP4/M4A: LC, HE-AAC, HE-AACv2), MP4 (video H.264 8 bit 4:2:0 progressivo) e WebM (video VP8/VP9, audio Opus)' };
       fire(this, 'error'); return;
     }
     m.dur = __mediaInfo(m.id, 3); m.ready = 4;
@@ -1643,11 +1643,12 @@ document.implementation = {
       if (/^audio\/opus/i.test(t) && !cl) return 'probably';
       return cl ? only(__vorbisOk ? /^(opus|vorbis)$/ : /^opus$/) : 'maybe';
     }
-    // AAC (LC, HE-AAC, HE-AACv2) in ADTS o in MP4/M4A; niente video MP4 (H.264) qui
+    // AAC (LC, HE-AAC, HE-AACv2) in ADTS o in MP4/M4A
     var aac = /^mp4a\.(40\.0?(2|5|29)|67)$/;
     if (/^audio\/(aac|aacp|x-aac|x-hx-aac-adts)\s*(;|$)/i.test(t)) return cl ? only(aac) : 'probably';
     if (/^audio\/(mp4|x-m4a|m4a|3gpp|3gpp2)\s*(;|$)/i.test(t)) return cl ? only(aac) : 'maybe';
-    if (/^video\/(mp4|3gpp)\s*(;|$)/i.test(t)) return cl ? only(aac) : '';
+    // video MP4: H.264 Constrained Baseline/Baseline (42), Main (4D), High (64), 8 bit, piu' l'AAC
+    if (/^video\/(mp4|3gpp|quicktime)\s*(;|$)/i.test(t)) return cl ? only(/^(mp4a\.(40\.0?(2|5|29)|67)|avc[13]\.(42|4d|64)[0-9a-f]{4})$/) : 'maybe';
     if (/^(video|audio)\/webm\b/i.test(t)) {        // WebM: video VP8/VP9 (profilo 0), audio Opus
       var c = /codecs\s*=\s*"?([^";]*)"?/i.exec(t), l, i, v;
       if (!c) return 'maybe';

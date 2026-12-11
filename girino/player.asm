@@ -55,6 +55,7 @@ global pl_open, pl_stream, pl_video, pl_err_msg, pl_rawch
 global pl_acodec, pl_rate, pl_ch, pl_srcch, pl_atab, pl_an, pl_preskip, pl_end, pl_dur
 global pl_ahdr, pl_ahlen, pl_vcodec, pl_vw, pl_vh, pl_vtab, pl_vn, pl_vhdr, pl_vhlen, pl_vpix
 global pl_warn, pl_vdump
+global hv_open, hv_key, hv_dec, hv_dec_chk, hv_planes, hv_reset   ; anche per <video> di girino (media.asm)
 global pl_title, pl_tlen, pl_artist, pl_arlen, pl_album, pl_allen, pl_cover, pl_covlen, pl_cname
 
 extern palloc, read_file
@@ -1199,32 +1200,12 @@ mp4_video:
     mov r12d, [rbx + TK_NS]
     test r12d, r12d
     jz .warn
-    mov rdi, [hv_dec_p]         ; un decodificatore nuovo per ogni file
-    test rdi, rdi
-    jz .nw
-    call h264_free
-    mov qword [hv_dec_p], 0
-.nw:
-    call h264_new
-    lea rcx, [s_eh264]
-    test rax, rax
-    jz .warn
-    mov [hv_dec_p], rax
-    mov dword [hv_nallen], 4
-    mov rsi, [rbx + TK_EXTRA]   ; avcC: SPS, PPS e prefisso
-    mov edx, [rbx + TK_EXTRAL]
-    cmp edx, 7
-    jb .noc
-    movzx eax, byte [rsi + 4]
-    and eax, 3
-    inc eax
-    mov [hv_nallen], eax
-    mov rdi, [hv_dec_p]
-    call h264_avcc
+    mov rdi, [rbx + TK_EXTRA]   ; un decodificatore nuovo per ogni file, con l'avcC
+    mov esi, [rbx + TK_EXTRAL]
+    call hv_open
     lea rcx, [s_eh264]
     test eax, eax
     jnz .warn
-.noc:
     ; tabella: puntatore, byte, tempo (ms) = (dts + cto del primo - lista di edit) / scala
     mov edi, r12d
     shl rdi, 4
@@ -2651,6 +2632,47 @@ vp9_dec:
     xor edx, edx
     jmp vp9_decode_chunk
 ; ---------------------------------------------------------------- H.264 (h264.asm)
+; hv_open: rdi = avcC, esi = byte (0: NAL con prefisso di 4 byte) -> eax = 0, o -1.
+;   Il decodificatore di prima si butta (ce n'e' uno solo: Raganella o un <video> di girino)
+hv_open:
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov r13d, esi
+    mov rdi, [hv_dec_p]
+    test rdi, rdi
+    jz .nw
+    call h264_free
+    mov qword [hv_dec_p], 0
+.nw:
+    call h264_new
+    test rax, rax
+    jz .no
+    mov [hv_dec_p], rax
+    mov dword [hv_nallen], 4
+    cmp r13d, 7
+    jb .ok
+    movzx eax, byte [r12 + 4]
+    and eax, 3
+    inc eax
+    mov [hv_nallen], eax
+    mov rdi, [hv_dec_p]
+    mov rsi, r12
+    mov edx, r13d
+    call h264_avcc
+    test eax, eax
+    jnz .no
+.ok:
+    xor eax, eax
+    jmp .r
+.no:
+    mov eax, -1
+.r:
+    pop r13
+    pop r12
+    pop rbx
+    ret
 hv_key:                         ; rdi = campione (NAL con prefisso) -> eax = 1 se c'e' un IDR
     mov ecx, [hv_nallen]
     mov esi, esi
@@ -2691,6 +2713,13 @@ hv_dec:                         ; un'unita' d'accesso intera; un errore non ferm
     call h264_decode
     xor eax, eax
     ret
+hv_dec_chk:                     ; come hv_dec, ma -> eax = esito di h264_decode (0 / -1)
+    mov edx, esi
+    mov rsi, rdi
+    mov rdi, [hv_dec_p]
+    xor ecx, ecx
+    mov r8d, 3
+    jmp h264_decode
 hv_reset:
     mov rdi, [hv_dec_p]
     call h264_flush

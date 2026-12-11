@@ -26,6 +26,8 @@ extern mp3_scan, mp3_reset, mp3_frame, mp3_hz, mp3_ch, mp3_spf, mp3_skip, mp3_to
 extern ogg_scan, ogg_codec, ogg_ch, ogg_rate, ogg_preskip, ogg_end, ogg_join, ogg_hdr
 extern vorbis_ok, vorbis_start, vorbis_packet
 extern aac_stream_open, aac_stream_frame, aac_stream_seek, aac_stream_count
+extern mp4_open, mp4_track, mp4_sample, mp4_close
+extern hv_open, hv_key, hv_dec, hv_dec_chk, hv_planes, hv_reset
 extern webm_parse, webm_w, webm_h, webm_dur, webm_na, webm_preskip, opus_state, opus_decoder_init, opus_decode, vp8_decode, vp8_w, vp8_h, vp8_y, vp8_u, vp8_v, vp8_ys, vp8_uvs, vp8_shown
 
 MEDIA_MAX   equ 16
@@ -56,14 +58,16 @@ M_APOS      equ 124             ; prossimo pacchetto audio da decodificare
 M_DISC      equ 128             ; campioni da scartare
 M_PEND      equ 132             ; campioni decodificati ancora da scrivere
 M_POFF      equ 136             ; da dove (campioni) in m_mpcm
-M_VCODEC    equ 140             ; video: 8 (VP8) o 9 (VP9)
+M_VCODEC    equ 140             ; video: 8 (VP8), 9 (VP9) o 264 (H.264 da MP4)
 M_PCAP      equ 144             ; pixel (ARGB) che M_PIX puo' contenere
 M_ACODEC    equ 152             ; audio da file: 0 WebM/WAV, 1 MP3, 2 Opus in Ogg, 3 Vorbis in Ogg,
                                 ; 4 AAC (ADTS o MP4)
 M_END       equ 156             ; fin dove suonare (campioni, nella scala del contenitore)
 M_SPF       equ 160             ; MP3, AAC: campioni per fotogramma
 M_AACF      equ 164             ; AAC: bit 0 = frequenza dimezzata (88,2/96 kHz -> /dev/dsp)
-M_SIZE      equ 168
+M_HAVCC     equ 168             ; H.264 da MP4: avcC (dentro il file) e byte
+M_HAVCL     equ 176
+M_SIZE      equ 184
 
 SB_MAX      equ 8
 SB_STRUCT   equ 256             ; struttura del flusso (vedi webm.asm: ST_*)
@@ -87,6 +91,8 @@ m_pcm:      resw 5760 * 2
 a_pcm:      resw 8192 * 2       ; audio da file (MP3, Ogg): un pacchetto decodificato
 vs_planes:  resq 7              ; fotogramma da convertire: y, u, v, passi, larghezza, altezza
 vs_have9:   resd 1
+hv_owner:   resq 1              ; elemento per cui e' aperto il decodificatore H.264
+mv_ctx:     resb 2048           ; contesto di mp4.asm per leggere la traccia video
 v_owner:    resq 1              ; elemento che ha lo stato del decodificatore VP8
 global media_redraw
 media_redraw: resb 1
@@ -161,6 +167,7 @@ media_reset:
 .z:
     mov dword [m_n], 0
     mov qword [v_owner], 0
+    mov qword [hv_owner], 0
     xor ebx, ebx                ; i flussi MSE della pagina
 .s:
     cmp ebx, [sb_n]
@@ -292,7 +299,7 @@ nat_media_open:
 .fail:
     mov rax, -1
     jmp .ret
-.other:                         ; MP3 o Ogg (Opus/Vorbis)
+.other:                         ; MP3, Ogg (Opus/Vorbis), AAC; MP4 anche con video H.264
     mov eax, [m_n]
     imul rbx, rax, M_SIZE
     lea rcx, [m_tab]
@@ -301,7 +308,44 @@ nat_media_open:
     mov rsi, r13
     sub rsi, r12
     call audio_probe
-    jc .fail
+    setnc r14b                  ; c'e' l'audio?
+    mov eax, [r12 + 4]
+    cmp eax, 'ftyp'
+    je .mp4
+    cmp eax, 'moov'
+    je .mp4
+    test r14b, r14b
+    jz .fail
+    jmp .oadd
+.mp4:
+    mov rdi, r12
+    mov rsi, r13
+    sub rsi, r12
+    call mp4_vopen
+    jnc .mv
+    test r14b, r14b             ; niente video H.264: basta l'audio
+    jz .fail
+    jmp .oadd
+.mv:
+    mov [rbx + M_DATA], r12
+    mov edi, [rbx + M_VW]
+    imul edi, [rbx + M_VH]
+    shl rdi, 2
+    call palloc
+    mov [rbx + M_PIX], rax
+    mov rdi, rax
+    mov ecx, [rbx + M_VW]
+    imul ecx, [rbx + M_VH]
+    mov [rbx + M_PCAP], ecx
+    mov eax, 0xFF000000
+    rep stosd
+    mov [rbx + M_NODE], r15
+    mov dword [rbx + M_ISV], 1
+    mov dword [rbx + M_CUR], -1
+    xor edi, edi
+    call video_show
+    mov byte [dom_dirty], 1
+.oadd:
     mov eax, [m_n]
     inc dword [m_n]
 .ret:
@@ -398,6 +442,189 @@ nat_media_open:
     inc dword [m_n]
     jmp .ret
 
+; mp4_vopen: rbx = elemento, rdi = file, rsi = byte -> CF se non c'e' un video H.264 che si sa
+;   decodificare; altrimenti M_FR/M_NF (puntatore, byte, ms come in player.asm), M_VW/M_VH,
+;   M_VCODEC = 264, M_HAVCC/M_HAVCL, M_DUR. Il primo campione si prova subito (interlacciato,
+;   4:2:2, 10 bit: niente video).
+mp4_vopen:
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r12, rdi
+    mov r13, rsi
+    lea rdi, [mv_ctx]
+    mov esi, -1
+    mov rdx, r12
+    mov rcx, r13
+    call mp4_open
+    test eax, eax
+    jle .no0
+    mov ebp, eax
+    xor r15d, r15d
+.t:
+    cmp r15d, ebp
+    jae .no
+    lea rdi, [mv_ctx]
+    mov esi, r15d
+    call mp4_track
+    test rax, rax
+    jz .tn
+    cmp dword [rax + 4], 1      ; TK_TYPE: video
+    jne .tn
+    mov ecx, [rax + 8]          ; TK_CODEC
+    cmp ecx, 'avc1'
+    je .tf
+    cmp ecx, 'avc3'
+    je .tf
+.tn:
+    inc r15d
+    jmp .t
+.tf:
+    mov r14, rax
+    mov ecx, [r14 + 60]         ; TK_NS
+    test ecx, ecx
+    jz .no
+    cmp dword [r14 + 24], 0     ; TK_W, TK_H
+    je .no
+    cmp dword [r14 + 28], 0
+    je .no
+    cmp dword [r14 + 24], 4096
+    ja .no
+    cmp dword [r14 + 28], 4096
+    ja .no
+    mov [rbx + M_NF], ecx
+    mov eax, [r14 + 24]
+    mov [rbx + M_VW], eax
+    mov eax, [r14 + 28]
+    mov [rbx + M_VH], eax
+    mov rax, [r14 + 48]         ; TK_EXTRA: avcC
+    mov [rbx + M_HAVCC], rax
+    mov eax, [r14 + 56]
+    mov [rbx + M_HAVCL], eax
+    mov dword [rbx + M_VCODEC], 264
+    mov edi, ecx
+    shl rdi, 4
+    add rdi, 16
+    call palloc
+    mov [rbx + M_FR], rax
+    ; scostamento dei tempi: cto del primo campione - lista di edit
+    push rbx
+    mov rbx, rax                ; tabella
+    lea rdi, [mv_ctx]
+    mov esi, r15d
+    xor edx, edx
+    call mp4_sample
+    xor ebp, ebp
+    test rax, rax
+    jz .o0
+    movsxd rbp, dword [rax + 20]    ; S_CTO
+.o0:
+    mov rax, [r14 + 88]         ; TK_ELST
+    test rax, rax
+    js .o1
+    sub rbp, rax
+.o1:
+    xor ecx, ecx
+.f:
+    cmp ecx, [r14 + 60]
+    jae .fd
+    push rcx
+    lea rdi, [mv_ctx]
+    mov esi, r15d
+    mov edx, ecx
+    call mp4_sample
+    pop rcx
+    mov r8d, ecx
+    shl r8, 4
+    add r8, rbx
+    mov qword [r8], 0
+    mov qword [r8 + 8], 0
+    test rax, rax
+    jz .fn
+    mov rdi, [rax]              ; S_OFF
+    mov esi, [rax + 16]         ; S_SIZE
+    lea rdx, [rdi + rsi]
+    cmp rdx, r13
+    ja .fn
+    add rdi, r12
+    mov [r8], rdi
+    mov [r8 + 8], esi
+    mov rax, [rax + 8]          ; S_DTS
+    add rax, rbp
+    jns .f1
+    xor eax, eax
+.f1:
+    push rcx
+    mov ecx, 1000
+    mul rcx
+    mov ecx, [r14 + 12]         ; TK_SCALE
+    test ecx, ecx
+    jnz .f2
+    mov ecx, 1000
+.f2:
+    mov r9d, 0x7FFFFFFF
+    cmp rdx, rcx
+    jae .f3
+    div rcx
+    cmp rax, r9
+    cmova rax, r9
+    mov r9d, eax
+.f3:
+    mov [r8 + 12], r9d
+    pop rcx
+.fn:
+    inc ecx
+    jmp .f
+.fd:
+    mov rax, rbx
+    pop rbx
+    mov ecx, [rbx + M_NF]       ; durata: anche dall'ultimo fotogramma
+    dec ecx
+    shl rcx, 4
+    mov ecx, [rax + rcx + 12]
+    cmp ecx, [rbx + M_DUR]
+    jbe .d
+    mov [rbx + M_DUR], ecx
+.d:
+    lea rdi, [mv_ctx]
+    call mp4_close
+    ; prova: il primo campione
+    mov rdi, [rbx + M_HAVCC]
+    mov esi, [rbx + M_HAVCL]
+    call hv_open
+    mov qword [hv_owner], 0
+    test eax, eax
+    jnz .bad
+    mov rax, [rbx + M_FR]
+    mov rdi, [rax]
+    test rdi, rdi
+    jz .bad
+    mov esi, [rax + 8]
+    call hv_dec_chk
+    test eax, eax
+    jnz .bad
+    clc
+    jmp .r
+.bad:
+    mov dword [rbx + M_NF], 0
+    mov dword [rbx + M_VCODEC], 0
+    stc
+    jmp .r
+.no:
+    lea rdi, [mv_ctx]
+    call mp4_close
+.no0:
+    stc
+.r:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    ret
+
 ; video_show: rbx = elemento della tabella, edi = tempo in ms -> eax = 1 se c'e' un fotogramma nuovo
 video_show:
     push r12
@@ -439,9 +666,19 @@ video_show:
     shl eax, 4
     cmp dword [rbx + M_VCODEC], 9
     je .k9
+    cmp dword [rbx + M_VCODEC], 264
+    je .k264
     mov rax, [r12 + rax]
     test byte [rax], 1
     jz .kd
+    dec ebp
+    jmp .kl
+.k264:
+    mov rdi, [r12 + rax]
+    mov esi, [r12 + rax + 8]
+    call hv_key
+    test eax, eax
+    jnz .kd
     dec ebp
     jmp .kl
 .k9:
@@ -461,6 +698,23 @@ video_show:
     mov r15d, ebp
 .go:
     mov [v_owner], rbx
+    cmp dword [rbx + M_VCODEC], 264
+    jne .go0
+    cmp [hv_owner], rbx         ; H.264: un decodificatore solo, aperto con l'avcC dell'elemento
+    je .gh
+    mov rdi, [rbx + M_HAVCC]
+    mov esi, [rbx + M_HAVCL]
+    call hv_open
+    test eax, eax
+    jnz .derr
+    mov [hv_owner], rbx
+    mov r15d, ebp
+.gh:
+    cmp r15d, ebp
+    jne .go1
+    call hv_reset
+    jmp .go1
+.go0:
     cmp dword [rbx + M_VCODEC], 9
     jne .go1
     cmp r15d, ebp               ; VP9: si riparte da un fotogramma chiave
@@ -477,6 +731,8 @@ video_show:
     mov esi, [r12 + rax + 8]
     cmp dword [rbx + M_VCODEC], 9
     je .d9
+    cmp dword [rbx + M_VCODEC], 264
+    je .d264
     call vp8_decode
     test eax, eax
     jnz .derr
@@ -496,11 +752,21 @@ video_show:
     or ebp, eax
     inc r15d
     jmp .dl
+.d264:                          ; la figura uscita e' gia' copiata (vs_planes resta valido)
+    call hv_dec
+    mov [rbx + M_CUR], r15d
+    lea rdi, [vs_planes]
+    call hv_planes
+    or ebp, eax
+    inc r15d
+    jmp .dl
 .derr:
     mov qword [v_owner], 0      ; stato incerto: la prossima volta si riparte da un chiave
 .dd:
     test ebp, ebp
     jz .none
+    cmp dword [rbx + M_VCODEC], 264
+    je .y8
     cmp dword [rbx + M_VCODEC], 9
     je .y9
     mov rax, [vp8_y]                ; piani di VP8

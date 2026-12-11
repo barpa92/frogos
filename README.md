@@ -328,7 +328,7 @@ salta al nome seguente che comincia cosi'; Ctrl-1/Ctrl-2 elenco/griglia; F2 rino
 Ctrl-N nuova cartella, Canc elimina (chiede conferma), F4 apre `vi`, F5 o Ctrl-R ricarica,
 Ctrl-H file nascosti, Ctrl-T `frogterm` nella cartella, Ctrl-Q esce, F1 aiuto; la rotella scorre.
 Aprire: le cartelle si visitano, le pagine (`.html`) vanno a girino, le immagini (`.png`, `.jpg`,
-`.gif`, `.webp`, `.svg`...) a Loto, audio e video (`.mp3`, `.flac`, `.opus`, `.ogg`, `.wav`, `.webm`...) a Raganella,
+`.gif`, `.webp`, `.svg`...) a Loto, audio e video (`.mp3`, `.flac`, `.opus`, `.ogg`, `.wav`, `.webm`, `.m4a`, `.mp4`, `.aac`...) a Raganella,
 gli eseguibili a `frogterm -e`, il resto a `frogterm -e less`.
 `stagno FILE` apre la sua cartella con il file selezionato.
 
@@ -729,8 +729,8 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   qualche GB): tracce (avc1/avc3/hev1/hvc1/mp4a con avcC/hvcC/ASC), tabelle dei campioni, frammenti
   (moof/trun), lista di edit (il "priming" dell'AAC), metadati iTunes (titolo, artista, album, copertina);
   l'interfaccia e' descritta in testa al file (la usa anche Raganella). `<audio>` suona .aac e .m4a/.mp4
-  con audio AAC (5.1 e 7.1 ridotti a stereo, 88,2/96 kHz dimezzati per `/dev/dsp`); in `<video>` di un MP4
-  per ora si sente solo l'audio. Prove: `girino --aac FILE > pcm` (s16le, tutti i canali), `girino --mp4
+  con audio AAC (5.1 e 7.1 ridotti a stereo, 88,2/96 kHz dimezzati per `/dev/dsp`); `<video>` con un MP4
+  H.264 mostra anche il video (vedi H.264 piu' sotto). Prove: `girino --aac FILE > pcm` (s16le, tutti i canali), `girino --mp4
   FILE` (tracce, metadati, una riga per campione), `python3 tools/aactest.py [--fate CARTELLA]`
   (modello C, ffmpeg, ffprobe). Mancano: AAC Main/LTP/SSR, CCE, fotogrammi di 960 campioni, SBR
   "sottocampionato" (esce al doppio della frequenza), ER/LD/ELD/USAC; MediaSource con MP4 frammentato.
@@ -776,8 +776,16 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   fotogrammi al secondo, 1280x720 a 5 Mbit/s 99. API per i lettori (Raganella): `h264_new`, `h264_avcc`
   (avcC dell'MP4), `h264_decode` (Annex B o NAL con prefisso di lunghezza, con pts), `h264_frame` (figure
   in ordine di uscita), `h264_flush`, `h264_free`, descritta in testa a `h264.asm`. Mancano: campi e
-  MBAFF (interlacciato), FMO/ASO e fette SP/SI (profilo Extended), 4:0:0, 4:2:2 e piu' di 8 bit; non e'
-  ancora collegato a `<video>` (servira' `mp4.asm`).
+  MBAFF (interlacciato), FMO/ASO e fette SP/SI (profilo Extended), 4:0:0, 4:2:2 e piu' di 8 bit.
+  In `<video>` da file MP4/MOV (traccia avc1/avc3 letta con `mp4.asm`, insieme all'audio AAC): un
+  decodificatore solo, condiviso con Raganella (`hv_*` in `player.asm`), riaperto con l'avcC
+  dell'elemento che lo usa; la ricerca riparte dall'IDR precedente (`h264_flush` prima); il primo
+  campione si decodifica gia' all'apertura, e un flusso che non si sa decodificare lascia solo
+  l'audio. `canPlayType('video/mp4; codecs="avc1.42E01E, mp4a.40.2"')` dice "probably" per
+  avc1/avc3 con profilo 42 (Baseline), 4D (Main) o 64 (High), "" per gli altri (High 10, 4:2:2...),
+  "maybe" senza codecs. MediaSource con MP4 frammentato non c'e' (`isTypeSupported` resta falso).
+  Con i fotogrammi B l'immagine mostrata puo' restare indietro di uno o due fotogrammi (si mostra
+  l'ultima figura uscita dal DPB dopo il campione col dts giusto).
 - **Media Source Extensions**: `MediaSource`, `SourceBuffer` (`appendBuffer`, `buffered`, `remove`, eventi
   `updatestart`/`update`/`updateend`), `MediaSource.isTypeSupported`, `URL.createObjectURL` per i
   MediaSource, collegati a `<video>`/`<audio>`. Ogni SourceBuffer e' un flusso WebM: i byte vanno in una
@@ -1056,6 +1064,8 @@ scacchiera.
     raganella --info FILE      formato, durata, titolo, artista, album, copertina
     raganella --pcm FILE [MS]  l'audio decodificato (s16, al piu' 2 canali) su stdout, da MS
     raganella --flac FILE      i campioni FLAC veri (int32, tutti i canali), per le prove
+    raganella --pcmraw FILE [MS]  come --pcm ma con tutti i canali (prove)
+    raganella --yuv FILE       tutti i fotogrammi del video in I420, in ordine (prove)
     raganella --shot FILE [L A [MS]]   la schermata al tempo MS, senza finestra
 
 Un solo lettore per musica e video, con un unico elenco (la cartella del file). Con un file
@@ -1070,17 +1080,29 @@ ricomincia il brano), `f`/F11 schermo intero, `q` chiude. A fine brano si passa 
 
 Formati: MP3, Ogg Opus e Vorbis, Opus e Vorbis in WebM, WAV (8/16/24/32 bit), FLAC (`girino/flac.asm`: tutto lo
 standard, 8-32 bit, fino a 8 canali; identico bit per bit a ffmpeg, `tools/flactest.py`),
-video WebM VP8 e VP9 (4:2:0, 8 bit) con audio Opus, sincronizzato sull'audio. L'audio va su
+AAC (LC, HE-AAC, HE-AACv2, fino a 8 canali e 96 kHz) in MP4/M4A/MOV/3GP o ADTS (`.aac`), con
+titolo, artista, album e copertina dell'MP4, video WebM VP8 e VP9 (4:2:0, 8 bit) con audio Opus e
+video MP4 H.264 (Baseline/Main/High, 8 bit, 4:2:0, progressivo) con audio AAC, sincronizzati
+sull'audio. Oltre 2 canali (AAC, FLAC, WAV; Vorbis li mescola da se') si mescolano in stereo:
+davanti 1, centro e dietro 0,707, LFE escluso, diviso per la somma (niente saturazione). L'audio va su
 `/dev/dsp` da un processo figlio; il tempo mostrato viene da quanto la scheda ha davvero
 suonato (GETODELAY). Senza `/dev/dsp` il video va lo stesso, col solo orologio.
 
 Il motore e' `girino/player.asm`, a tabelle: contenitori (`demux_tab`: prova, apri), codec
 audio (`acodec_tab`: avvio, decodifica, campioni da scartare dopo una ricerca) e video
-(`vcodec_tab`: chiave?, decodifica, piani I420, azzera). L'intestazione del file descrive le
-firme attese per MP4 (`mp4_parse`), AAC (`aac_init`/`aac_frame`) e H.264 (`h264_init`,
-`h264_is_key`, `h264_decode`, `h264_planes`): oggi al loro posto ci sono stub che rifiutano.
-Mancano: MP4/AAC/H.264 (in arrivo), VP9 4:4:4 o 10 bit (lo schermo resta nero), il
-riempimento finale di Opus in WebM (pochi ms in piu').
+(`vcodec_tab`: chiave?, decodifica, piani I420, azzera). L'MP4 lo legge `mp4.asm` (in memoria:
+la tabella dei campioni diventa quella dei pacchetti, con l'inizio dts x frequenza / scala e il
+"priming" della lista di edit da scartare); l'AAC lo decodifica `aac.asm` (frequenza, canali e
+campioni per pacchetto dal primo pacchetto: l'SBR li raddoppia), con 8192 campioni di
+pre-rollio dopo una ricerca; l'ADTS si conta con `aac_adts_len`. Il video H.264 usa
+`h264.asm`; la figura d'uscita si copia (ritagliata) perche' vale solo fino alla decodifica
+seguente. Un flusso H.264 interlacciato, 4:2:2 o a 10 bit, o un video di altro tipo (HEVC,
+MPEG-4), da' un avviso e si sente solo l'audio. Prove: `raganella --pcmraw` e' identico a
+`girino --aac` su tutti i file di `aactest.py` e della fate-suite; `raganella --yuv` identico
+a ffmpeg (openh264, anche 1280x720) e allo YUV di riferimento JVT di CABA3_SVA_B (fotogrammi
+B). Dopo una ricerca il rumore sintetico dell'AAC (PNS, SBR) puo' differire da quello di una
+decodifica da capo (stato casuale), con lo stesso spettro. Mancano: VP9 4:4:4 o 10 bit (lo
+schermo resta nero), MP3 dentro MP4, il riempimento finale di Opus in WebM (pochi ms in piu').
 
 **Vorbis** (`girino/vorbis.asm`, usato da Raganella e da `<audio>` di girino): tutto Vorbis I.
 Codebook (lunghezze ordinate e sparse, albero canonico come libvorbis piu' una tabella veloce a
