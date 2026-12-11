@@ -5994,4 +5994,398 @@ setup_dequant:
 .cr:
     ret
 
+; =============================================================================
+;  Intestazione della fetta (7.3.3)
+; =============================================================================
+; parse_slice_header(rdi H, rsi sh, edx nut, ecx nri) -> eax 0 / -1
+FN(parse_slice_header)
+parse_slice_header:
+    PROLOG 16
+    mov rbx, rdi
+    mov r12, rsi
+    mov [rsp], edx
+    mov [rsp + 4], ecx
+    mov rdi, r12
+    mov ecx, SH_MMCO
+    xor eax, eax
+    rep stosb
+    mov eax, [rsp]
+    mov [r12 + SH_NAL_UNIT_TYPE], eax
+    xor ecx, ecx
+    cmp eax, 5
+    sete cl
+    mov [r12 + SH_IDR], ecx
+    mov eax, [rsp + 4]
+    mov [r12 + SH_NAL_REF_IDC], eax
+    UE
+    mov [r12 + SH_FIRST_MB], eax
+    UE
+    xor edx, edx
+    mov ecx, 5
+    div ecx
+    mov [r12 + SH_SLICE_TYPE], edx
+    mov r15d, edx
+    UE
+    mov [r12 + SH_PPS_ID], eax
+    cmp eax, 255
+    ja .err
+    imul eax, eax, PPS_SIZE
+    lea r13, [rbx + H_PPS + rax]
+    cmp dword [r13 + PPS_VALID], 0
+    je .err
+    imul eax, [r13 + PPS_SPS_ID], SPS_SIZE
+    lea r14, [rbx + H_SPS + rax]
+    cmp dword [r14 + SPS_VALID], 0
+    je .err
+    BITS [r14 + SPS_LOG2_MAX_FRAME_NUM]
+    mov [r12 + SH_FRAME_NUM], eax
+    cmp dword [r14 + SPS_FRAME_MBS_ONLY], 0
+    jne .f1
+    BIT
+    mov [r12 + SH_FIELD_PIC], eax
+    test eax, eax
+    jz .f1
+    BIT
+    mov [r12 + SH_BOTTOM_FIELD], eax
+.f1:
+    cmp dword [r12 + SH_IDR], 0
+    je .f2
+    UE
+    mov [r12 + SH_IDR_PIC_ID], eax
+.f2:
+    mov eax, [r14 + SPS_POC_TYPE]
+    test eax, eax
+    jnz .f3
+    BITS [r14 + SPS_LOG2_MAX_POC_LSB]
+    mov [r12 + SH_POC_LSB], eax
+    call .bfp
+    jz .f4
+    SE
+    mov [r12 + SH_DELTA_POC_BOTTOM], eax
+    jmp .f4
+.f3:
+    cmp eax, 1
+    jne .f4
+    cmp dword [r14 + SPS_DELTA_PIC_ORDER_ALWAYS_ZERO], 0
+    jne .f4
+    SE
+    mov [r12 + SH_DELTA_POC], eax
+    call .bfp
+    jz .f4
+    SE
+    mov [r12 + SH_DELTA_POC + 4], eax
+.f4:
+    cmp dword [r13 + PPS_REDUNDANT_PIC_CNT_PRESENT], 0
+    je .f5
+    UE
+    mov [r12 + SH_REDUNDANT_PIC_CNT], eax
+.f5:
+    cmp r15d, SL_B
+    jne .f6
+    BIT
+    mov [r12 + SH_DIRECT_SPATIAL], eax
+.f6:
+    mov eax, [r13 + PPS_NUM_REF_IDX_DEFAULT]
+    mov [r12 + SH_NUM_REF_IDX_ACTIVE], eax
+    mov eax, [r13 + PPS_NUM_REF_IDX_DEFAULT + 4]
+    mov [r12 + SH_NUM_REF_IDX_ACTIVE + 4], eax
+    cmp r15d, SL_I
+    je .f7
+    cmp r15d, SL_SI
+    je .f7
+    BIT
+    test eax, eax
+    jz .f7
+    UE
+    inc eax
+    mov [r12 + SH_NUM_REF_IDX_ACTIVE], eax
+    cmp r15d, SL_B
+    jne .f7
+    UE
+    inc eax
+    mov [r12 + SH_NUM_REF_IDX_ACTIVE + 4], eax
+.f7:
+    cmp r15d, SL_B
+    je .f8
+    mov dword [r12 + SH_NUM_REF_IDX_ACTIVE + 4], 0
+.f8:
+    cmp r15d, SL_I
+    je .f9
+    cmp r15d, SL_SI
+    jne .f10
+.f9:
+    mov dword [r12 + SH_NUM_REF_IDX_ACTIVE], 0
+.f10:
+    mov eax, 16
+    cmp dword [r12 + SH_FIELD_PIC], 0
+    je .f11
+    mov eax, 32
+.f11:
+    cmp [r12 + SH_NUM_REF_IDX_ACTIVE], eax
+    ja .err
+    cmp [r12 + SH_NUM_REF_IDX_ACTIVE + 4], eax
+    ja .err
+    ; modifica delle liste
+    mov qword [r12 + SH_N_MOD], 0
+    xor ebp, ebp                    ; numero di liste
+    cmp r15d, SL_B
+    jne .m1
+    mov ebp, 2
+    jmp .m3
+.m1:
+    cmp r15d, SL_I
+    je .m3
+    cmp r15d, SL_SI
+    je .m3
+    mov ebp, 1
+.m3:
+    xor r8d, r8d                    ; l
+.ml:
+    cmp r8d, ebp
+    jge .md
+    push r8
+    push r8
+    BIT
+    pop r8
+    pop r8
+    test eax, eax
+    jz .mn
+.mi:
+    push r8
+    push r8
+    UE
+    pop r8
+    pop r8
+    cmp eax, 3
+    je .mn
+    ja .err
+    mov ecx, [r12 + SH_N_MOD + r8 * 4]
+    cmp ecx, 40
+    jge .err
+    imul edx, r8d, 40
+    add edx, ecx
+    mov [r12 + SH_MOD + rdx * 8], eax
+    push rdx
+    push r8
+    UE
+    pop r8
+    pop rdx
+    mov [r12 + SH_MOD + rdx * 8 + 4], eax
+    inc dword [r12 + SH_N_MOD + r8 * 4]
+    jmp .mi
+.mn:
+    inc r8d
+    jmp .ml
+.md:
+    ; pesi espliciti
+    cmp r15d, SL_B
+    je .wb
+    cmp r15d, SL_I
+    je .wn
+    cmp r15d, SL_SI
+    je .wn
+    cmp dword [r13 + PPS_WEIGHTED_PRED], 0
+    je .wn
+    mov ebp, 1
+    jmp .w
+.wb:
+    cmp dword [r13 + PPS_WEIGHTED_BIPRED_IDC], 1
+    jne .wn
+    mov ebp, 2
+.w:
+    UE
+    mov [r12 + SH_LUMA_LOG2_WD], eax
+    cmp eax, 7
+    ja .err
+    UE
+    mov [r12 + SH_CHROMA_LOG2_WD], eax
+    cmp eax, 7
+    ja .err
+    xor r14d, r14d                  ; l (r14 non serve piu')
+.wl:
+    xor r13d, r13d                  ; i
+.wi:
+    cmp r13d, [r12 + SH_NUM_REF_IDX_ACTIVE + r14 * 4]
+    jge .wln
+    mov eax, r14d
+    shl eax, 5
+    add eax, r13d
+    mov [rsp + 8], eax              ; l * 32 + i
+    imul eax, eax, 12
+    lea rax, [r12 + SH_WT + rax]
+    mov [rsp], eax                  ; (non usato)
+    ; luma
+    mov ecx, [r12 + SH_LUMA_LOG2_WD]
+    mov edx, 1
+    shl edx, cl
+    mov [rax], dx
+    mov word [rax + 2], 0
+    mov ecx, [r12 + SH_CHROMA_LOG2_WD]
+    mov edx, 1
+    shl edx, cl
+    mov [rax + 4], dx
+    mov word [rax + 6], 0
+    mov [rax + 8], dx
+    mov word [rax + 10], 0
+    BIT
+    test eax, eax
+    jz .wc
+    call .wfl
+    SE
+    call .wpt
+    mov [rax], dx
+    SE
+    call .wpt
+    mov [rax + 2], dx
+.wc:
+    BIT
+    test eax, eax
+    jz .win
+    call .wfl
+    SE
+    call .wpt
+    mov [rax + 4], dx
+    SE
+    call .wpt
+    mov [rax + 6], dx
+    SE
+    call .wpt
+    mov [rax + 8], dx
+    SE
+    call .wpt
+    mov [rax + 10], dx
+.win:
+    inc r13d
+    jmp .wi
+.wln:
+    inc r14d
+    cmp r14d, ebp
+    jl .wl
+.wn:
+    ; marcatura dei riferimenti
+    mov dword [r12 + SH_N_MMCO], 0
+    cmp dword [r12 + SH_NAL_REF_IDC], 0
+    je .cab
+    cmp dword [r12 + SH_IDR], 0
+    je .am
+    BIT
+    mov [r12 + SH_NO_OUTPUT_OF_PRIOR_PICS], eax
+    BIT
+    mov [r12 + SH_LONG_TERM_REFERENCE_FLAG], eax
+    jmp .cab
+.am:
+    BIT
+    mov [r12 + SH_ADAPTIVE_MARKING], eax
+    test eax, eax
+    jz .cab
+.mm:
+    UE
+    test eax, eax
+    jz .cab
+    cmp eax, 6
+    ja .err
+    mov ecx, [r12 + SH_N_MMCO]
+    cmp ecx, 66
+    jge .err
+    inc dword [r12 + SH_N_MMCO]
+    imul ecx, ecx, 12
+    lea rbp, [r12 + SH_MMCO + rcx]
+    mov [rbp], eax
+    mov qword [rbp + 4], 0
+    mov r13d, eax
+    cmp eax, 1
+    je .m1v
+    cmp eax, 2
+    je .m1v
+    cmp eax, 3
+    je .m1v
+    cmp eax, 4
+    jne .m2v
+.m1v:
+    UE
+    mov [rbp + 4], eax
+.m2v:
+    cmp r13d, 3
+    je .m2r
+    cmp r13d, 6
+    jne .mm
+.m2r:
+    UE
+    mov [rbp + 8], eax
+    jmp .mm
+.cab:
+    mov rax, [rbx + H_PPS]          ; (segnaposto: r13 e' stato riusato)
+    mov eax, [r12 + SH_PPS_ID]
+    imul eax, eax, PPS_SIZE
+    lea r13, [rbx + H_PPS + rax]
+    cmp dword [r13 + PPS_CABAC], 0
+    je .qp
+    cmp r15d, SL_I
+    je .qp
+    cmp r15d, SL_SI
+    je .qp
+    UE
+    mov [r12 + SH_CABAC_INIT_IDC], eax
+    cmp eax, 2
+    ja .err
+.qp:
+    SE
+    mov [r12 + SH_QP_DELTA], eax
+    cmp r15d, SL_SP
+    je .sp
+    cmp r15d, SL_SI
+    jne .db
+    jmp .qs
+.sp:
+    BIT
+    mov [r12 + SH_SP_FOR_SWITCH], eax
+.qs:
+    SE
+    mov [r12 + SH_QS_DELTA], eax
+.db:
+    cmp dword [r13 + PPS_DEBLOCKING_FILTER_CONTROL_PRESENT], 0
+    je .ok
+    UE
+    mov [r12 + SH_DBIDC], eax
+    cmp eax, 2
+    ja .err
+    cmp eax, 1
+    je .ok
+    SE
+    add eax, eax
+    mov [r12 + SH_ALPHA_OFF], eax
+    SE
+    add eax, eax
+    mov [r12 + SH_BETA_OFF], eax
+.ok:
+    xor eax, eax
+    jmp .ret
+.err:
+    mov eax, -1
+.ret:
+    EPILOG 16
+; ZF = 0 se c'e' il delta del campo inferiore (pps e !field_pic)
+.bfp:
+    cmp dword [r13 + PPS_BOTTOM_FIELD_PIC_ORDER_IN_FRAME_PRESENT], 0
+    je .bf0
+    cmp dword [r12 + SH_FIELD_PIC], 0
+    jne .bf0
+    or eax, 1                       ; ZF = 0
+    ret
+.bf0:
+    xor eax, eax                    ; ZF = 1
+    ret
+; wflag[l][i] = 1 (pila spostata di 8)
+.wfl:
+    mov eax, [rsp + 8 + 8]
+    mov dword [r12 + SH_WFLAG + rax * 4], 1
+    ret
+; edx = eax; rax = &wt[l][i] (pila spostata di 8)
+.wpt:
+    mov edx, eax
+    mov eax, [rsp + 8 + 8]
+    imul eax, eax, 12
+    lea rax, [r12 + SH_WT + rax]
+    ret
+
 %include "h264dsp.asm"
