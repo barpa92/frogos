@@ -713,13 +713,13 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   **MP3** (`mp3.asm`: minimp3, CC0, tradotto in assembly funzione per funzione e identico bit per bit al C;
   MPEG-1/2/2.5 layer III, tag ID3 saltati, ritardo e riempimento del tag LAME tolti come ffmpeg) e **Ogg**
   (`ogg.asm`: pagine, pacchetti a cavallo di pagine, granule per la durata e i salti) con **Opus** (pre-skip
-  tolto). `media.asm` scarica il file e fa la tabella dei fotogrammi/pacchetti, un processo figlio decodifica
+  tolto) o **Vorbis** (`vorbis.asm`, vedi sotto). `media.asm` scarica il file e fa la tabella dei fotogrammi/pacchetti, un processo figlio decodifica
   da dove serve (anche dopo `currentTime = x`) e suona su `/dev/dsp` con la frequenza e i canali del file
   (la finestra resta viva). `canPlayType` dice il vero (`audio/mpeg` "maybe", con `codecs=mp3` "probably";
-  `audio/ogg; codecs=opus` "probably"; Vorbis, AAC/MP4 e FLAC ""), e `load()` prova i `<source>` in ordine
-  passando al seguente se uno non si apre. Prove: `girino --pcm FILE > pcm` (s16le, quello che suonerebbe
-  `<audio>`), `python3 tools/mp3test.py` (21 file generati con ffmpeg: identici a minimp3, stessa lunghezza
-  di ffmpeg e differenza massima 1). Mancano Ogg Vorbis (`vorbis.asm` per ora e' vuoto: `vorbis_ok = 0`),
+  `audio/ogg; codecs=opus` o `codecs=vorbis` "probably"; AAC/MP4 e FLAC ""), e `load()` prova i `<source>` in ordine
+  passando al seguente se uno non si apre. Prove: `girino --pcm FILE [ms] > pcm` (s16le, quello che
+  suonerebbe `<audio>`, anche da un punto), `python3 tools/mp3test.py` (21 file generati con ffmpeg: identici
+  a minimp3, stessa lunghezza di ffmpeg e differenza massima 1), `python3 tools/vorbistest.py`. Mancano
   AAC/M4A (contenitore MP4 e decodificatore AAC) e FLAC; il volume (`volume`) non si applica.
   `<audio controls>` e' un pulsante (clic: suona/ferma); senza controls non si vede.
 - **Video**: `<video>` con file WebM e codec VP8 (senza audio, per ora). `webm.asm` legge il contenitore
@@ -1035,7 +1035,7 @@ schermo intero. Tasti: spazio o `k` play/pausa, frecce sinistra/destra +-5 s (Ma
 su/giu' volume, `m` muto, PagSu/PagGiu' o `p`/`n` brano precedente/seguente (indietro dopo 3 s
 ricomincia il brano), `f`/F11 schermo intero, `q` chiude. A fine brano si passa al seguente.
 
-Formati: MP3, Ogg Opus, Opus in WebM, WAV (8/16/24/32 bit), FLAC (`girino/flac.asm`: tutto lo
+Formati: MP3, Ogg Opus e Vorbis, Opus e Vorbis in WebM, WAV (8/16/24/32 bit), FLAC (`girino/flac.asm`: tutto lo
 standard, 8-32 bit, fino a 8 canali; identico bit per bit a ffmpeg, `tools/flactest.py`),
 video WebM VP8 e VP9 (4:2:0, 8 bit) con audio Opus, sincronizzato sull'audio. L'audio va su
 `/dev/dsp` da un processo figlio; il tempo mostrato viene da quanto la scheda ha davvero
@@ -1046,5 +1046,26 @@ audio (`acodec_tab`: avvio, decodifica, campioni da scartare dopo una ricerca) e
 (`vcodec_tab`: chiave?, decodifica, piani I420, azzera). L'intestazione del file descrive le
 firme attese per MP4 (`mp4_parse`), AAC (`aac_init`/`aac_frame`) e H.264 (`h264_init`,
 `h264_is_key`, `h264_decode`, `h264_planes`): oggi al loro posto ci sono stub che rifiutano.
-Mancano: Ogg Vorbis (`vorbis.asm` e' vuoto), MP4/AAC/H.264 (in arrivo), VP9 4:4:4 o 10 bit
-(lo schermo resta nero), il riempimento finale di Opus in WebM (pochi ms in piu').
+Mancano: MP4/AAC/H.264 (in arrivo), VP9 4:4:4 o 10 bit (lo schermo resta nero), il
+riempimento finale di Opus in WebM (pochi ms in piu').
+
+**Vorbis** (`girino/vorbis.asm`, usato da Raganella e da `<audio>` di girino): tutto Vorbis I.
+Codebook (lunghezze ordinate e sparse, albero canonico come libvorbis piu' una tabella veloce a
+10 bit, VQ con lookup 1 e 2), floor 0 (LSP) e floor 1, residue 0, 1 e 2, mapping con
+sottomappe e accoppiamento quadrato polare, finestre lunghe/corte e sovrapposizione, IMDCT
+con una FFT complessa di N/4 punti (pre-rotazione, FFT radix 2, post-rotazione). Calcoli in
+virgola mobile doppia (seno, coseno, arcotangente ed esponenziale con l'x87), fino a 8 canali:
+oltre 2 si mescolano in stereo (ordine dei canali di Vorbis, centrale e surround a -3 dB, LFE
+escluso). Nell'Ogg la lunghezza viene dalla granule dell'ultima pagina; nel WebM le posizioni
+dalle misure dei blocchi (`vorbis_blocksize`) e la fine da DiscardPadding. Dopo una ricerca si
+decodifica anche il pacchetto prima (il primo non da' campioni), cosi' il risultato e' identico
+a quello senza ricerca. Circa 600 volte il tempo reale sul PC.
+Prove: `raganella --pcmraw FILE [ms]` (tutti i canali, senza mescolare) e
+`python3 tools/vorbistest.py`: 32 file (qualita' -1..10, bitrate gestito, 1-8 canali, 8-96 kHz,
+rumore, silenzio, impulsi, file di 30 ms, WebM) contro ffmpeg sia con libvorbis sia col
+decodificatore nativo. Vorbis e' in virgola mobile e ogni decodificatore arrotonda a modo suo
+(libvorbis e ffmpeg tra loro differiscono di 1 LSB): il criterio e' stessa lunghezza,
+differenza massima 1 LSB su 16 bit e meno dell'1% di campioni diversi (in pratica lo 0,1-0,3%,
+come fra libvorbis e ffmpeg); la ricerca deve dare esattamente la coda giusta, e `<audio>` di
+girino lo stesso PCM di Raganella. Il floor 0 non si puo' provare (nessun codificatore attuale
+lo produce): e' scritto seguendo la specifica.

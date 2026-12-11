@@ -5,6 +5,7 @@
 ;    raganella --pcm FILE [ms] > raw      l'audio come lo suonerebbe (s16, canali e Hz del file)
 ;    raganella --info FILE                codifica, frequenza, canali, durata, metadati, video
 ;    raganella --flac FILE > raw          FLAC: i campioni veri in int32, tutti i canali (prove)
+;    raganella --pcmraw FILE [ms] > raw   come --pcm ma con tutti i canali, senza mescolarli (prove)
 ;    raganella --shot FILE [L A [ms]]     disegna senza finestra (come --shot di girino)
 ;
 ;  Musica: copertina (APIC, METADATA_BLOCK_PICTURE, PICTURE di FLAC, decodificata come in Loto),
@@ -33,7 +34,7 @@ extern out_str, out_cstr, out_num, out_char, out_flush
 extern pl_open, pl_stream, pl_video, pl_err_msg, pl_cname
 extern pl_acodec, pl_rate, pl_ch, pl_srcch, pl_an, pl_dur, pl_vcodec, pl_vw, pl_vh, pl_vn, pl_vpix
 extern pl_title, pl_tlen, pl_artist, pl_arlen, pl_album, pl_allen, pl_cover, pl_covlen
-extern flac_scan, flac_frame, flac_raw
+extern flac_scan, flac_frame, flac_raw, vorbis_raw, pl_rawch
 
 global raganella_main
 
@@ -65,6 +66,7 @@ rag_exts:   db "mp3", 0, "ogg", 0, "oga", 0, "opus", 0, "flac", 0, "wav", 0, "we
             db "mp4", 0, "m4a", 0, "m4v", 0, "mov", 0, "aac", 0, 0
 s_pcm:      db "--pcm", 0
 s_info:     db "--info", 0
+s_pcmraw:   db "--pcmraw", 0
 s_flac:     db "--flac", 0
 s_shot:     db "--shot", 0
 s_title:    db "Raganella", 0
@@ -72,7 +74,7 @@ s_appid:    db "raganella", 0
 s_sfx:      db " - Raganella", 0
 s_dsp:      db "/dev/dsp", 0
 s_none:     db "Nessun brano", 0
-s_hint:     db "raganella FILE o CARTELLA: MP3, Ogg Opus, FLAC, WAV, WebM", 0
+s_hint:     db "raganella FILE o CARTELLA: MP3, Ogg Vorbis e Opus, FLAC, WAV, WebM", 0
 s_nodsp:    db "  (senza scheda audio)", 0
 s_khz:      db " Hz  ", 0
 s_ch1:      db "mono", 0
@@ -140,6 +142,14 @@ raganella_main:
     lea rsi, [s_pcm]
     call streq
     je .pcm
+    mov rdi, [r13 + 8]
+    lea rsi, [s_pcmraw]
+    call streq
+    jne .npr
+    mov byte [vorbis_raw], 1    ; tutti i canali (Vorbis) e nessun limite a 2 in player.asm
+    mov byte [pl_rawch], 1
+    jmp .pcm
+.npr:
     mov rdi, [r13 + 8]
     lea rsi, [s_info]
     call streq

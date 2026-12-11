@@ -333,13 +333,28 @@ _start:
     call opus_webm
     mov edi, eax
     SYS 60
-.pcm:                           ; --pcm FILE: l'audio MP3/Ogg in PCM s16le come lo suonerebbe <audio>
+.pcm:                           ; --pcm FILE [ms]: l'audio MP3/Ogg in PCM s16le come lo suonerebbe <audio>
+    xor ebx, ebx                ; da dove (ms)
+    cmp r12d, 4
+    jb .pcm1
+    mov rsi, [r13 + 24]
+.pcmd:
+    movzx eax, byte [rsi]
+    sub eax, '0'
+    cmp eax, 9
+    ja .pcm1
+    imul ebx, ebx, 10
+    add ebx, eax
+    inc rsi
+    jmp .pcmd
+.pcm1:
     mov rdi, [r13 + 16]
     call read_file
     test rax, rax
     jz .noopen
     mov rdi, rax
     mov rsi, rdx
+    mov edx, ebx
     call media_pcm
     mov edi, eax
     SYS 60

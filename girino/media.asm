@@ -1360,6 +1360,15 @@ astream:
     call vorbis_start
     test eax, eax
     jnz .done
+    test r15d, r15d             ; il primo pacchetto non da' campioni: si decodifica
+    jz .loop                    ; anche quello prima, cosi' il pacchetto scelto esce intero
+    lea eax, [r15 - 1]
+    shl rax, 4
+    mov rdi, [r14 + rax]
+    mov esi, [r14 + rax + 8]
+    lea rdx, [a_pcm]
+    mov ecx, 8192
+    call vorbis_packet
 .loop:
     cmp r15d, [rbx + M_ANF]
     jae .done
@@ -1487,19 +1496,22 @@ chconv:
 
 ; media_pcm(rdi = file, rsi = byte) -> eax = codice d'uscita: girino --pcm FILE scrive sull'uscita
 ;   standard il PCM s16le che suonerebbe <audio> (MP3, Ogg), da capo alla fine (per le prove)
-media_pcm:
+media_pcm:                      ; rdi = file, rsi = byte, edx = da dove (ms)
     push rbx
     push r12
     push r13
+    push r15
+    mov r15d, edx
     lea rbx, [m_tab]
     call audio_probe
     mov eax, 3
     jc .r
     mov r12d, 1
-    xor r13d, r13d
+    mov r13d, r15d
     call astream
     xor eax, eax
 .r:
+    pop r15
     pop r13
     pop r12
     pop rbx

@@ -53,7 +53,7 @@ bits 64
 default rel
 %include "g.inc"
 
-global pl_open, pl_stream, pl_video, pl_err_msg
+global pl_open, pl_stream, pl_video, pl_err_msg, pl_rawch
 global pl_acodec, pl_rate, pl_ch, pl_srcch, pl_atab, pl_an, pl_preskip, pl_end, pl_dur
 global pl_ahdr, pl_ahlen, pl_vcodec, pl_vw, pl_vh, pl_vtab, pl_vn, pl_vhdr, pl_vhlen, pl_vpix
 global pl_title, pl_tlen, pl_artist, pl_arlen, pl_album, pl_allen, pl_cover, pl_covlen, pl_cname
@@ -63,6 +63,7 @@ extern mp3_scan, mp3_reset, mp3_frame, mp3_ch, mp3_hz, mp3_spf, mp3_skip, mp3_to
 extern ogg_scan, ogg_codec, ogg_ch, ogg_rate, ogg_preskip, ogg_end, ogg_join, ogg_hdr
 extern vorbis_ok, vorbis_start, vorbis_packet
 extern webm_parse, webm_w, webm_h, webm_dur, webm_na, webm_preskip, webm_vcodec
+extern webm_vorbis, webm_acodec, webm_arate, webm_ahdr, webm_ach, vorbis_blocksize, webm_adisc
 extern opus_state, opus_decoder_init, opus_decode
 extern flac_scan, flac_frame, flac_rate, flac_ch, flac_bps, flac_total, flac_vc, flac_vclen, flac_pic, flac_piclen
 extern vp8_decode, vp8_y, vp8_u, vp8_v, vp8_ys, vp8_uvs, vp8_w, vp8_h, vp8_shown
@@ -127,6 +128,8 @@ k_artist:   db "ARTIST=", 0
 k_album:    db "ALBUM=", 0
 k_pic:      db "METADATA_BLOCK_PICTURE=", 0
 
+section .data
+pl_rawch:   db 0                ; prove (--pcmraw): tutti i canali in uscita
 section .bss
 alignb 8
 pl_data:    resq 1
@@ -221,6 +224,8 @@ pl_open:
     cmp dword [pl_acodec], AC_NONE
     je .na
     mov eax, [pl_srcch]         ; canali in uscita
+    cmp byte [pl_rawch], 0      ; prove: tutti
+    jne .c
     cmp eax, 2
     jbe .c
     mov eax, 2
@@ -604,6 +609,7 @@ open_webm:
     push r13
     mov r12, rdi
     mov r13, rsi
+    mov byte [webm_vorbis], 1   ; Raganella sa anche il Vorbis nel WebM
     xor edx, edx
     xor ecx, ecx
     call webm_parse
@@ -641,6 +647,8 @@ open_webm:
 .au:
     cmp dword [pl_an], 0
     je .ok
+    cmp dword [webm_acodec], 2
+    je .vorb
     mov dword [pl_acodec], AC_OPUS
     mov dword [pl_rate], 48000
     mov dword [pl_srcch], 2
@@ -677,6 +685,94 @@ open_webm:
 .ok:
     clc
     jmp .out
+.vorb:                          ; Vorbis: posizioni esatte dalle misure dei blocchi
+    mov dword [pl_acodec], AC_VORBIS
+    mov eax, [webm_arate]
+    test eax, eax
+    jz .bad
+    mov [pl_rate], eax
+    mov eax, [webm_ach]
+    mov [pl_srcch], eax
+    mov dword [pl_preskip], 0
+    mov edi, 48
+    call palloc
+    mov [pl_ahdr], rax
+    mov rdi, rax
+    lea rsi, [webm_ahdr]
+    mov ecx, 6
+    rep movsq
+    mov rdi, [pl_ahdr]
+    call vorbis_start
+    test eax, eax
+    jnz .bad
+    mov rbx, [pl_atab]
+    movsxd rax, dword [rbx + 12]    ; inizio: il tempo del primo pacchetto (negativo: 0)
+    test rax, rax
+    jns .vs
+    xor eax, eax
+.vs:
+    mov ecx, [pl_rate]
+    imul rax, rcx
+    xor edx, edx
+    mov ecx, 1000
+    div rcx
+    mov r12d, eax               ; posizione
+    xor r13d, r13d              ; blocco precedente
+    push r14
+    xor r14d, r14d
+.vp:
+    cmp r14d, [pl_an]
+    jae .vpd
+    mov eax, r14d
+    shl eax, 4
+    mov [rbx + rax + 12], r12d
+    mov rdi, [rbx + rax]
+    mov esi, [rbx + rax + 8]
+    call vorbis_blocksize
+    test eax, eax
+    jz .vpn
+    test r13d, r13d
+    jz .vp1
+    mov ecx, r13d
+    shr ecx, 2
+    add r12d, ecx
+    mov ecx, eax
+    shr ecx, 2
+    add r12d, ecx
+.vp1:
+    mov r13d, eax
+.vpn:
+    inc r14d
+    jmp .vp
+.vpd:
+    pop r14
+    mov rax, [webm_adisc]       ; il riempimento alla fine (DiscardPadding, ns)
+    test rax, rax
+    jle .vpe
+    mov ecx, [pl_rate]
+    imul rax, rcx
+    add rax, 500000000          ; arrotondato
+    xor edx, edx
+    mov rcx, 1000000000
+    div rcx
+    sub r12d, eax
+    jns .vpe
+    xor r12d, r12d
+.vpe:
+    mov [pl_end], r12d
+    mov eax, r12d
+    imul rax, rax, 1000
+    xor edx, edx
+    mov ecx, [pl_rate]
+    div rcx
+    mov [pl_dur], eax
+    mov rdi, [webm_ahdr + 16]   ; commenti
+    mov esi, [webm_ahdr + 24]
+    add rdi, 7
+    sub esi, 7
+    jle .ok
+    call vc_meta
+    jmp .ok
 .bad:
     stc
 .out:
@@ -1490,11 +1586,9 @@ vorb_start:                     ; Vorbis: solo se vorbis.asm c'e' davvero
     call vorbis_start
 .r:
     ret
-vorb_packet:
+vorb_packet:                    ; ecx = canali in uscita: 1, 2 (oltre: mescolati) o tutti
     mov ecx, 65536
-    call vorbis_packet
-    mov ecx, [pl_srcch]
-    ret
+    jmp vorbis_packet
 
 flac_packet:
     call flac_frame
@@ -1616,6 +1710,15 @@ pl_stream:
     call [rcx + rax]
     test eax, eax
     jnz .done
+    cmp dword [pl_acodec], AC_VORBIS    ; Vorbis: il primo pacchetto non da' campioni, serve
+    jne .loop                           ; quello prima perche' il pacchetto scelto esca intero
+    test r15d, r15d
+    jz .loop
+    lea eax, [r15 - 1]
+    shl rax, 4
+    mov rdi, [r14 + rax]
+    mov esi, [r14 + rax + 8]
+    call ac_call
 .loop:
     cmp r15d, [pl_an]
     jae .done

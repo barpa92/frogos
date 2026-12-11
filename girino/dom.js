@@ -1491,7 +1491,7 @@ document.implementation = {
 // ---- <audio> e <video> (HTMLMediaElement): file WAV (PCM), MP3, Ogg (Opus), suonati da un processo figlio su /dev/dsp,
 //      e video WebM/VP8 (senza audio per ora), decodificati in media.asm e disegnati nel riquadro ----
 (function () {
-  var __vorbisOk = false;      // vorbis.asm: decodificatore Vorbis presente
+  var __vorbisOk = true;       // vorbis.asm: decodificatore Vorbis presente
   function isMedia(el) { var t = el.tagName; return t === 'AUDIO' || t === 'VIDEO'; }
   function st(el) {
     if (!el.__m) el.__m = { id: -1, off: 0, t0: 0, playing: false, ended: false, dur: NaN, timer: 0, vol: 1, muted: false, rate: 1, err: null, ready: 0, video: false, vw: 0, vh: 0, lastTu: 0 };

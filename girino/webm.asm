@@ -6,6 +6,8 @@
 ;      le tabelle hanno 16 byte per fotogramma: dati (qword), byte (dword), tempo in ms (dword);
 ;      dopo: webm_w, webm_h (dimensioni dichiarate), webm_dur (durata in ms),
 ;      webm_ach (canali dell'audio), webm_preskip (campioni da scartare all'inizio, a 48 kHz)
+;      Con webm_vorbis = 1 (Raganella) vale anche una traccia A_VORBIS: allora webm_acodec = 2,
+;      webm_arate, webm_ahdr (le tre intestazioni: puntatore e byte, da CodecPrivate).
 ;  vp8_webm(rdi = file, rsi = byte) -> eax = 0: decodifica e scrive i fotogrammi I420 (prove)
 ;
 ;  Il file si percorre in modo piatto: negli elementi contenitore che interessano (Segment, Info,
@@ -53,9 +55,19 @@ global opus_state
 opus_state: resb 72 + 8600 + 18304 ; decodificatore Opus stereo (vedi opus.asm)
 w_pcm:      resw 5760 * 2
 
+global webm_vorbis, webm_acodec, webm_arate, webm_ahdr, webm_adisc
+webm_adisc: resq 1              ; DiscardPadding (ns) dell'ultimo blocco che lo dichiara
+webm_acodec: resd 1             ; 1 Opus, 2 Vorbis
+webm_arate: resd 1
+webm_ahdr:  resq 6
+
+section .data
+webm_vorbis: db 0               ; 1 = si accettano anche le tracce A_VORBIS
+
 section .rodata
 s_vp8:      db "V_VP8"
 s_opus:     db "A_OPUS"
+s_vorbis:   db "A_VORBIS"
 
 section .text
 global webm_parse, vp8_webm, opus_webm, webm_stream_init, webm_stream_feed, webm_stream_info
@@ -154,8 +166,11 @@ w_commit:
     je .r
     cmp dword [w_atrack], 0
     jne .r
+    cmp dword [w_copus], 2
+    je .vb
     mov eax, [w_cnum]
     mov [w_atrack], eax
+    mov dword [webm_acodec], 1
     mov dword [webm_ach], 2
     mov dword [webm_preskip], 0
     mov rax, [w_cpriv]
@@ -169,10 +184,75 @@ w_commit:
     mov [webm_ach], ecx
     movzx ecx, word [rax + 10]
     mov [webm_preskip], ecx
+    jmp .r
+.vb:                            ; Vorbis: CodecPrivate = 2, due lunghezze in lacing Xiph, i 3 pacchetti
+    push rsi
+    push rdx
+    push r8
+    push r9
+    call w_vhdr
+    pop r9
+    pop r8
+    pop rdx
+    pop rsi
 .r:
     mov dword [w_cvp8], 0
     mov dword [w_copus], 0
     mov qword [w_cpriv], 0
+    ret
+
+; w_vhdr: le tre intestazioni Vorbis da CodecPrivate (tocca rax, rcx, rdx, rsi, r8, r9)
+w_vhdr:
+    mov rsi, [w_cpriv]
+    test rsi, rsi
+    jz .r
+    mov ecx, [w_cplen]
+    lea rdx, [rsi + rcx]        ; fine
+    cmp byte [rsi], 2
+    jne .r
+    inc rsi
+    xor r8d, r8d                ; prima lunghezza
+.l1:
+    cmp rsi, rdx
+    jae .r
+    movzx eax, byte [rsi]
+    inc rsi
+    add r8d, eax
+    cmp eax, 255
+    je .l1
+    xor r9d, r9d                ; seconda
+.l2:
+    cmp rsi, rdx
+    jae .r
+    movzx eax, byte [rsi]
+    inc rsi
+    add r9d, eax
+    cmp eax, 255
+    je .l2
+    mov rax, rdx
+    sub rax, rsi
+    sub rax, r8
+    sub rax, r9
+    jle .r                      ; la terza: il resto
+    cmp r8d, 30
+    jb .r
+    mov [webm_ahdr], rsi
+    mov [webm_ahdr + 8], r8
+    lea rcx, [rsi + r8]
+    mov [webm_ahdr + 16], rcx
+    mov [webm_ahdr + 24], r9
+    add rcx, r9
+    mov [webm_ahdr + 32], rcx
+    mov [webm_ahdr + 40], rax
+    movzx eax, byte [rsi + 11]
+    mov [webm_ach], eax
+    mov eax, [rsi + 12]
+    mov [webm_arate], eax
+    mov dword [webm_preskip], 0
+    mov dword [webm_acodec], 2
+    mov eax, [w_cnum]
+    mov [w_atrack], eax
+.r:
     ret
 
 webm_parse:
@@ -200,6 +280,8 @@ webm_parse:
     mov [w_alast], eax
     mov [webm_ach], eax
     mov [webm_preskip], eax
+    mov [webm_acodec], eax
+    mov [webm_adisc], rax
     mov [w_cpriv], rax
     mov [w_cnum], eax
     mov [w_cvp8], eax
@@ -322,6 +404,16 @@ webm_parse:
     mov dword [w_copus], 1
     jmp .skip
 .n5b:
+    cmp rbx, 8
+    jne .n5d
+    cmp byte [webm_vorbis], 0
+    je .skip
+    mov rax, [rsi]
+    cmp rax, [s_vorbis]
+    jne .skip
+    mov dword [w_copus], 2
+    jmp .skip
+.n5d:
     cmp rbx, 5
     jne .skip
     mov eax, [rsi]
@@ -355,6 +447,12 @@ webm_parse:
     mov [w_ctc], rax
     jmp .skip
 .n9:
+    cmp ebp, 0x75A2             ; DiscardPadding (ns): dell'ultimo blocco che ce l'ha
+    jne .n9b
+    call w_uint
+    mov [webm_adisc], rax
+    jmp .skip
+.n9b:
     cmp ebp, 0xA3               ; SimpleBlock
     je .block
     cmp ebp, 0xA1               ; Block
