@@ -1,5 +1,6 @@
 ; =============================================================================
-;  Girino - media.asm: <audio> e <video>: file WAV (PCM 8/16 bit) e video WebM/VP8 (senza audio)
+;  Girino - media.asm: <audio> e <video>: WAV, MP3, Ogg (Opus/Vorbis), AAC (ADTS, MP4/M4A),
+;  video WebM (VP8/VP9) con audio Opus
 ;
 ;  __mediaOpen(url, el)    -> id (>= 0), o -1: scarica il file e ne legge l'intestazione
 ;  __mediaInfo(id, k)      -> k = 0 canali, 1 frequenza, 2 bit, 3 durata in secondi,
@@ -24,6 +25,7 @@ extern vp9_decode_chunk, vp9_is_key, vp9_planes, vp9_reset, webm_vcodec
 extern mp3_scan, mp3_reset, mp3_frame, mp3_hz, mp3_ch, mp3_spf, mp3_skip, mp3_total
 extern ogg_scan, ogg_codec, ogg_ch, ogg_rate, ogg_preskip, ogg_end, ogg_join, ogg_hdr
 extern vorbis_ok, vorbis_start, vorbis_packet
+extern aac_stream_open, aac_stream_frame, aac_stream_seek, aac_stream_count
 extern webm_parse, webm_w, webm_h, webm_dur, webm_na, webm_preskip, opus_state, opus_decoder_init, opus_decode, vp8_decode, vp8_w, vp8_h, vp8_y, vp8_u, vp8_v, vp8_ys, vp8_uvs, vp8_shown
 
 MEDIA_MAX   equ 16
@@ -56,9 +58,11 @@ M_PEND      equ 132             ; campioni decodificati ancora da scrivere
 M_POFF      equ 136             ; da dove (campioni) in m_mpcm
 M_VCODEC    equ 140             ; video: 8 (VP8) o 9 (VP9)
 M_PCAP      equ 144             ; pixel (ARGB) che M_PIX puo' contenere
-M_ACODEC    equ 152             ; audio da file: 0 WebM/WAV, 1 MP3, 2 Opus in Ogg, 3 Vorbis in Ogg
+M_ACODEC    equ 152             ; audio da file: 0 WebM/WAV, 1 MP3, 2 Opus in Ogg, 3 Vorbis in Ogg,
+                                ; 4 AAC (ADTS o MP4)
 M_END       equ 156             ; fin dove suonare (campioni, nella scala del contenitore)
-M_SPF       equ 160             ; MP3: campioni per fotogramma
+M_SPF       equ 160             ; MP3, AAC: campioni per fotogramma
+M_AACF      equ 164             ; AAC: bit 0 = frequenza dimezzata (88,2/96 kHz -> /dev/dsp)
 M_SIZE      equ 168
 
 SB_MAX      equ 8
@@ -726,6 +730,8 @@ nat_media_info:
     jne .i1
     cmp dword [rbx + M_ANF], 0
     jne .vdur
+    cmp dword [rbx + M_ACODEC], 0   ; MP3, Ogg, AAC: durata calcolata all'apertura
+    jne .vdur
 .i1:
     cmp dword [rbx + M_ISV], 0
     je .audio
@@ -1167,9 +1173,15 @@ audio_probe:
     cmp r13, 8
     jb .no
     mov [rbx + M_DATA], r12
+    mov [rbx + M_LEN], r13
     mov dword [rbx + M_BITS], 16
     cmp dword [r12], 'OggS'
     je .ogg
+    call aac_probe                  ; AAC: ADTS o MP4
+    jnc .dur
+    cmp dword [r12 + 4], 'ftyp'     ; un MP4 senza AAC: niente
+    je .no
+    mov [rbx + M_DATA], r12
     mov rdi, r12                ; MP3
     mov rsi, r13
     xor edx, edx
@@ -1308,6 +1320,8 @@ astream:
 .e0:
     mov [rsp + 4], eax
     mov r14, [rbx + M_AFR]
+    cmp dword [rbx + M_ACODEC], 4
+    je .aac
     cmp dword [rbx + M_ACODEC], 1
     jne .og
     mov eax, [rsp]              ; MP3: due fotogrammi prima (riserva di bit, sovrapposizioni)
@@ -1360,7 +1374,29 @@ astream:
     call vorbis_start
     test eax, eax
     jnz .done
+.aac:                           ; AAC: due pacchetti prima (sovrapposizione, SBR)
+    mov eax, [rsp]
+    xor edx, edx
+    div dword [rbx + M_SPF]
+    sub eax, 2
+    jns .c0
+    xor eax, eax
+.c0:
+    mov r15d, eax
+    imul eax, [rbx + M_SPF]
+    mov [rsp + 8], eax
+    mov rdi, [rbx + M_DATA]
+    mov rsi, [rbx + M_LEN]
+    call aac_stream_open
+    test eax, eax
+    jnz .done
+    mov edi, r15d
+    call aac_stream_seek
+    test eax, eax
+    jnz .done
 .loop:
+    cmp dword [rbx + M_ACODEC], 4
+    je .daac
     cmp r15d, [rbx + M_ANF]
     jae .done
     mov eax, r15d
@@ -1384,6 +1420,31 @@ astream:
     rep stosw
     pop rax
     mov ecx, [rbx + M_CH]
+    jmp .got
+.daac:
+    lea rdi, [a_pcm]
+    call aac_stream_frame
+    cmp eax, -2
+    je .done
+    cmp eax, -1
+    jne .da1
+    mov eax, [rbx + M_SPF]          ; pacchetto rotto: silenzio
+    test dword [rbx + M_AACF], 1
+    jz .da0
+    add eax, eax
+.da0:
+    mov ecx, eax
+    add ecx, ecx
+    lea rdi, [a_pcm]
+    push rax
+    xor eax, eax
+    rep stosw
+    pop rax
+    mov ecx, 2
+.da1:
+    test eax, eax
+    jz .loop
+    call aac_pcm                    ; piu' di 2 canali -> stereo; 96 kHz -> 48 kHz
     jmp .got
 .dvb:
     lea rdx, [a_pcm]
@@ -1457,6 +1518,179 @@ astream:
     pop rbp
     ret
 
+; aac_probe: rbx = elemento (azzerato), r12 = file, r13 = byte -> CF se non e' AAC
+;   Apre il flusso, decodifica i primi pacchetti per sapere canali, frequenza e campioni
+;   per pacchetto, conta i pacchetti e calcola "priming" e fine (in campioni d'uscita).
+aac_probe:
+    push rbp
+    push r14
+    push r15
+    sub rsp, 24
+    mov rdi, r12
+    mov rsi, r13
+    call aac_stream_open
+    test eax, eax
+    jnz .no
+    mov [rsp], ecx                  ; priming (scala della traccia)
+    mov [rsp + 4], edx              ; scala (0 = ADTS)
+    xor ebp, ebp
+.f: lea rdi, [a_pcm]
+    call aac_stream_frame
+    cmp eax, -2
+    je .no
+    test eax, eax
+    jg .got
+    inc ebp
+    cmp ebp, 8
+    jb .f
+    jmp .no
+.got:
+    mov [rbx + M_SPF], eax
+    cmp edx, 8000
+    jb .no
+    cmp edx, 96000
+    ja .no
+    mov r14d, edx                   ; frequenza del decodificatore
+    cmp edx, 48000
+    jbe .r1
+    or dword [rbx + M_AACF], 1
+    shr edx, 1
+    shr dword [rbx + M_SPF], 1
+.r1:
+    mov [rbx + M_RATE], edx
+    cmp ecx, 1
+    jb .no
+    cmp ecx, 2
+    jbe .c1
+    mov ecx, 2
+.c1:
+    mov [rbx + M_CH], ecx
+    call aac_stream_count
+    imul eax, [rbx + M_SPF]
+    mov [rbx + M_END], eax
+    mov eax, [rsp]                  ; priming * frequenza d'uscita / scala
+    mov ecx, [rsp + 4]
+    test ecx, ecx
+    jz .p
+    mov edx, [rbx + M_RATE]
+    imul rax, rdx
+    xor edx, edx
+    div rcx
+.p: mov [rbx + M_PRESKIP], eax
+    mov dword [rbx + M_ACODEC], 4
+    clc
+    jmp .r
+.no:
+    stc
+.r: lea rsp, [rsp + 24]             ; senza toccare CF
+    pop r15
+    pop r14
+    pop rbp
+    ret
+
+; aac_pcm: eax = campioni per canale in a_pcm, ecx = canali -> eax, ecx = 1 o 2 canali
+;   Piu' di due canali (ordine di FFmpeg: FL FR FC LFE BL BR ...): L = FL + 0,707 FC +
+;   0,707 BL, R = FR + 0,707 FC + 0,707 BR, normalizzati (niente saturazione); l'LFE
+;   si lascia. Con M_AACF bit 0 la frequenza si dimezza (media di due campioni).
+aac_pcm:
+    push rbp
+    push r12
+    push r13
+    cmp ecx, 2
+    jbe .half
+    mov r12d, 3                     ; surround sinistro e destro
+    mov r13d, 4
+    cmp ecx, 4
+    jne .s1
+    mov r13d, 3                     ; 4 canali: centro posteriore
+.s1:
+    cmp ecx, 6
+    jb .s2
+    mov r12d, 4
+    mov r13d, 5
+.s2:
+    mov ebp, 2472                   ; 1024 + 724 + 724
+    cmp ecx, 3
+    jne .s3
+    mov ebp, 1748
+.s3:
+    lea rdi, [a_pcm]
+    xor r8d, r8d                    ; campione
+.l: cmp r8d, eax
+    jae .ld
+    mov r9d, r8d
+    imul r9d, ecx
+    lea r9, [rdi + r9 * 2]          ; fotogramma di ingresso
+    movsx r10d, word [r9 + 4]       ; centro
+    imul r10d, 724
+    push rax
+    movsx eax, word [r9]
+    shl eax, 10
+    add eax, r10d
+    cmp ecx, 3
+    je .l1
+    movsx edx, word [r9 + r12 * 2]
+    imul edx, 724
+    add eax, edx
+.l1:
+    cdq
+    idiv ebp
+    mov r11d, eax                   ; sinistro
+    movsx eax, word [r9 + 2]
+    shl eax, 10
+    add eax, r10d
+    cmp ecx, 3
+    je .l2
+    movsx edx, word [r9 + r13 * 2]
+    imul edx, 724
+    add eax, edx
+.l2:
+    cdq
+    idiv ebp
+    mov [rdi + r8 * 4], r11w
+    mov [rdi + r8 * 4 + 2], ax
+    pop rax
+    inc r8d
+    jmp .l
+.ld:
+    mov ecx, 2
+.half:
+    test dword [rbx + M_AACF], 1
+    jz .r
+    shr eax, 1                      ; meta' dei campioni: media di coppie
+    lea rdi, [a_pcm]
+    xor r8d, r8d
+.h: cmp r8d, eax
+    jae .r
+    cmp ecx, 1
+    je .hm
+    lea r9d, [r8 * 2]
+    movsx edx, word [rdi + r9 * 4]
+    movsx r10d, word [rdi + r9 * 4 + 4]
+    add edx, r10d
+    sar edx, 1
+    mov [rdi + r8 * 4], dx
+    movsx edx, word [rdi + r9 * 4 + 2]
+    movsx r10d, word [rdi + r9 * 4 + 6]
+    add edx, r10d
+    sar edx, 1
+    mov [rdi + r8 * 4 + 2], dx
+    inc r8d
+    jmp .h
+.hm:
+    lea r9d, [r8 * 2]
+    movsx edx, word [rdi + r9 * 2]
+    movsx r10d, word [rdi + r9 * 2 + 2]
+    add edx, r10d
+    sar edx, 1
+    mov [rdi + r8 * 2], dx
+    inc r8d
+    jmp .h
+.r: pop r13
+    pop r12
+    pop rbp
+    ret
+
 ; chconv: eax = campioni per canale in a_pcm, ecx = canali -> nei canali dell'elemento (1 o 2)
 chconv:
     lea rdi, [a_pcm]
@@ -1486,7 +1720,7 @@ chconv:
     ret
 
 ; media_pcm(rdi = file, rsi = byte) -> eax = codice d'uscita: girino --pcm FILE scrive sull'uscita
-;   standard il PCM s16le che suonerebbe <audio> (MP3, Ogg), da capo alla fine (per le prove)
+;   standard il PCM s16le che suonerebbe <audio> (MP3, Ogg, AAC), da capo alla fine (per le prove)
 media_pcm:
     push rbx
     push r12

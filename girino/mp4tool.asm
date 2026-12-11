@@ -17,6 +17,7 @@ extern mp4_ctx_size, mp4_open, mp4_track, mp4_next, mp4_sample, mp4_close
 extern aac_state_size, aac_init, aac_decode, aac_adts_len
 
 global mp4_dump, aac_dump, aac_stream_open, aac_stream_frame, aac_stream_reset
+global aac_stream_seek, aac_stream_count
 
 MP_MEM      equ 8
 MP_TITLE    equ 48
@@ -68,7 +69,8 @@ as_len:     resq 1
 as_pos:     resq 1              ; ADTS: prossimo fotogramma; MP4: prossimo campione
 as_asc:     resq 1
 as_ascl:    resd 1
-as_mkasc:   resb 4              ; configurazione ricavata da stsd se manca in esds
+as_mkasc:   resb 4
+as_start:   resq 1              ; ADTS: primo fotogramma (dopo l'ID3)              ; configurazione ricavata da stsd se manca in esds
 
 section .rodata
 s_trk:      db "traccia ", 0
@@ -429,6 +431,7 @@ aac_stream_open:
     mov rsi, r13
     call skip_id3
     mov [as_pos], rax
+    mov [as_start], rax
     lea rdi, [r12+rax]
     mov rsi, r13
     sub rsi, rax
@@ -555,6 +558,83 @@ aac_stream_reset:
     mov rsi, [as_asc]
     mov edx, [as_ascl]
     jmp aac_init
+
+; adts_skip -> CF alla fine; altrimenti as_pos passa al fotogramma successivo
+adts_skip:
+.sync:
+    mov rdx, [as_pos]
+    mov rsi, [as_len]
+    sub rsi, rdx
+    jbe .end
+    mov rdi, [as_data]
+    add rdi, rdx
+    push rdi
+    push rsi
+    call aac_adts_len
+    pop rsi
+    pop rdi
+    test eax, eax
+    jnz .ok
+    call skip_id3
+    test rax, rax
+    jnz .sk
+    mov eax, 1
+.sk:
+    add [as_pos], rax
+    jmp .sync
+.ok:
+    cmp rax, rsi
+    ja .end
+    add [as_pos], rax
+    clc
+    ret
+.end:
+    stc
+    ret
+
+; aac_stream_count -> eax = pacchetti del flusso (ADTS: li conta leggendo le intestazioni)
+aac_stream_count:
+    cmp dword [as_mp4], 0
+    je .a
+    lea rdi, [t_ctx]
+    mov esi, [as_trk]
+    call mp4_track
+    mov eax, [rax+TK_NS]
+    ret
+.a: push rbx
+    push qword [as_pos]
+    mov rax, [as_start]
+    mov [as_pos], rax
+    xor ebx, ebx
+.l: call adts_skip
+    jc .d
+    inc ebx
+    jmp .l
+.d: pop qword [as_pos]
+    mov eax, ebx
+    pop rbx
+    ret
+
+; aac_stream_seek(edi = pacchetto) -> eax = esito di aac_init: il prossimo aac_stream_frame
+;   decodifica quel pacchetto, con il decodificatore azzerato
+aac_stream_seek:
+    cmp dword [as_mp4], 0
+    je .a
+    mov eax, edi
+    mov [as_pos], rax
+    jmp aac_stream_reset
+.a: push rbx
+    mov ebx, edi
+    mov rax, [as_start]
+    mov [as_pos], rax
+.l: test ebx, ebx
+    jz .d
+    call adts_skip
+    jc .d
+    dec ebx
+    jmp .l
+.d: pop rbx
+    jmp aac_stream_reset
 
 ; aac_stream_frame(rdi = uscita, 2048 * 8 campioni) -> eax = campioni per canale
 ;   (-1 pacchetto rotto: silenzio; -2 finito), ecx = canali, edx = frequenza
