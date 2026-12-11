@@ -5,6 +5,7 @@
 bits 64
 %include "g.inc"
 
+extern h264_test
 extern rt_init, read_file, html_parse, out_str, out_cstr, out_char, out_num, out_flush, fatal
 extern js_page_init, js_lib_init, js_run_script, js_dom_init, dom_run_scripts, dom_fire_load, dom_root, timers_run, dom_dirty
 extern view_w, pf_page, nav_pending, nav_post_arm, pending_nav, req_method
@@ -19,6 +20,9 @@ o_js:       db "--js", 0
 o_get:      db "--get", 0
 o_img:      db "--img", 0
 o_vp8:      db "--vp8", 0
+o_h264:     db "--h264", 0
+o_yuv:      db "yuv", 0
+o_tempo:    db "tempo", 0
 o_opus:     db "--opus", 0
 o_pcm:      db "--pcm", 0
 o_aac:      db "--aac", 0
@@ -223,6 +227,14 @@ _start:
     call cstr_len
     mov rdx, rax
     mov rdi, [r13 + 8]
+    mov rsi, o_h264
+    call str_eq_c
+    test eax, eax
+    jnz .h264
+    mov rdi, [r13 + 8]
+    call cstr_len
+    mov rdx, rax
+    mov rdi, [r13 + 8]
     mov rsi, o_opus
     call str_eq_c
     test eax, eax
@@ -351,6 +363,40 @@ _start:
     SYS 60
 .webm:
     call vp8_webm
+    mov edi, eax
+    SYS 60
+.h264:                          ; --h264 FILE [yuv|tempo]: decodifica un flusso H.264 Annex B
+    xor r12d, r12d                  ; modo: 0 MD5 per fotogramma
+    cmp qword [r13 + 24], 0
+    je .h264r
+    mov rdi, [r13 + 24]
+    call cstr_len
+    mov rdx, rax
+    mov rdi, [r13 + 24]
+    mov rsi, o_yuv
+    call str_eq_c
+    mov r12d, 1
+    test eax, eax
+    jnz .h264r
+    mov rdi, [r13 + 24]
+    call cstr_len
+    mov rdx, rax
+    mov rdi, [r13 + 24]
+    mov rsi, o_tempo
+    call str_eq_c
+    mov r12d, 2
+    test eax, eax
+    jnz .h264r
+    xor r12d, r12d
+.h264r:
+    mov rdi, [r13 + 16]
+    call read_file
+    test rax, rax
+    jz .noopen
+    mov rdi, rax
+    mov rsi, rdx
+    mov edx, r12d
+    call h264_test
     mov edi, eax
     SYS 60
 .opus:                          ; --opus FILE.webm: decodifica l'audio Opus in PCM s16le stereo 48 kHz
