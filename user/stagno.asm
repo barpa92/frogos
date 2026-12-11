@@ -65,6 +65,8 @@ IK_FOLDER equ 1
 IK_TERM equ 2
 IK_BARS equ 3
 IK_PAGE equ 4
+IK_PHOTO equ 5                  ; Loto: una foto con montagne e sole
+IK_NOTE equ 6                   ; Raganella: una nota musicale
 RROWH   equ 24
 RMAX    equ 1000                ; risultati al massimo per elenco
 NLIST   equ 6                   ; programmi, cartelle, file; ognuno: inizio del nome, altrove
@@ -171,8 +173,18 @@ errtab:   db 2, "non esiste", 0
           db 18, "dispositivi diversi", 0
           db 22, "nome non valido", 0
           db 0
-; estensioni (in minuscolo, impacchettate) -> 1 pagina, 2 immagine: le apre girino
-extkind:  dd 'html', 1, 'htm', 1, 'png', 2, 'jpg', 2, 'jpeg', 2, 'svg', 2, 'gif', 2, 'webp', 2, 0
+; estensioni (in minuscolo, impacchettate) -> 1 pagina (girino), 2 immagine (loto),
+; 3 audio o video (raganella)
+extkind:  dd 'html', 1, 'htm', 1, 'png', 2, 'jpg', 2, 'jpeg', 2, 'svg', 2, 'gif', 2, 'webp', 2
+          dd 'bmp', 2, 'ico', 2, 'jpe', 2
+          dd 'mp3', 3, 'ogg', 3, 'oga', 3, 'opus', 3, 'flac', 3, 'wav', 3, 'webm', 3, 'mkv', 3
+          dd 'mp4', 3, 'm4a', 3, 'm4v', 3, 'mov', 3, 'aac', 3, 0
+s_loto:   db "loto", 0
+s_rag:    db "raganella", 0
+bn_loto:  db "Loto", 0
+bn_rag:   db "Raganella", 0
+; il programma per ogni tipo di extkind
+kindprog: dq 0, s_girino, s_loto, s_rag
 dots3:    db ".../"
 s_sep:    db "   ", 0
 s_cart:   db "cartella", 0
@@ -281,6 +293,8 @@ builtins: dq bn_file, s_stagno, IK_FOLDER << 8, 0
           dq bn_top, be_top, 1 | IK_BARS << 8, 0
           dq bn_vi, s_ninfea, IK_PAGE << 8, 0
           dq bn_shop, s_bottega, IK_LETTER << 8, 0xC64600
+          dq bn_loto, s_loto, IK_PHOTO << 8, 0xC0457E
+          dq bn_rag, s_rag, IK_NOTE << 8, 0x26A269
           dq 0
 tilecol:  dd 0xE66100, 0x9141AC, 0x1C71D8, 0x2E8B57, 0xC64600, 0x613583, 0x26A269, 0xA51D2D
 s_ph:     db "Cerca applicazioni, programmi, file e cartelle", 0
@@ -319,7 +333,7 @@ tk8:      db "QT_QUICK_BACKEND=software", 0
 tk9:      db "SAL_USE_VCLPLUGIN=gtk3", 0
 pathdirs: db "/bin", 0, "/sbin", 0, "/usr/bin", 0, "/usr/sbin", 0, "/usr/local/bin", 0, 0
 skiproot: db "proc", 0, "sys", 0, "dev", 0, 0
-guiapps:  db "girino", 0, "stagno", 0, "frogterm", 0, "wlraw", 0, "firefox", 0
+guiapps:  db "girino", 0, "stagno", 0, "frogterm", 0, "wlraw", 0, "firefox", 0, "loto", 0, "raganella", 0
           db "gtkdemo", 0, "sdldemo", 0, "wlpaint", 0, 0
 s_slash:  db "/", 0
 s_root:   db "/root", 0
@@ -1799,8 +1813,11 @@ icon_big:
     jne .i
     mov r14d, 0xE66100
 .i: cmp edx, 2
-    jne .x
+    jne .i3
     mov r14d, 0x9141AC
+.i3: cmp edx, 3
+    jne .x
+    mov r14d, 0x1C71D8
 .x: movzx ecx, byte [rbx + 6]
     and ecx, 15
     cmp ecx, T_EXEC
@@ -3869,10 +3886,11 @@ click:
 
 ; open_file: rbx = voce, path = percorso -> lo apre col programma giusto
 open_file:
-    call ent_ext                ; pagina o immagine: girino
+    call ent_ext                ; pagina: girino; immagine: loto; audio o video: raganella
     test edx, edx
     jz .other
-    lea rax, [s_girino]
+    lea rax, [kindprog]
+    mov rax, [rax + rdx * 8]
     mov [argv], rax
     lea rax, [path]
     mov [argv + 8], rax
@@ -5547,6 +5565,10 @@ app_icon:
     je .term
     cmp r14d, IK_BARS
     je .bars
+    cmp r14d, IK_PHOTO
+    je .photo
+    cmp r14d, IK_NOTE
+    je .note
     call app_letter
     lea edi, [r12 + 16]
     lea esi, [r13 + 8]
@@ -5574,6 +5596,67 @@ app_icon:
     lea eax, [r12 + 30]
     lea ecx, [r13 + 22]
     FILL eax, ecx, 7, 18, 0xFFFFFF
+    jmp .r
+.photo: lea eax, [r12 + 8]       ; cornice bianca, cielo, sole, due montagne
+    lea ecx, [r13 + 10]
+    FILL eax, ecx, 32, 26, 0xFFFFFF
+    lea eax, [r12 + 10]
+    lea ecx, [r13 + 12]
+    FILL eax, ecx, 28, 22, 0x8FD3F4
+    lea eax, [r12 + 30]
+    lea ecx, [r13 + 14]
+    FILL eax, ecx, 4, 6, 0xF6D32D
+    lea eax, [r12 + 29]
+    lea ecx, [r13 + 15]
+    FILL eax, ecx, 6, 4, 0xF6D32D
+%assign k 0
+%rep 12
+    lea eax, [r12 + 19 - k]
+    lea ecx, [r13 + 22 + k]
+    FILL eax, ecx, 2 + 2 * k, 1, 0x3C8D40
+%assign k k + 1
+%endrep
+%assign k 0
+%rep 8
+    lea eax, [r12 + 31 - k]
+    lea ecx, [r13 + 26 + k]
+%if k < 7
+    FILL eax, ecx, 2 + 2 * k, 1, 0x2B6B30
+%else
+    FILL eax, ecx, 7 + k, 1, 0x2B6B30
+%endif
+%assign k k + 1
+%endrep
+    jmp .r
+.note: lea eax, [r12 + 27]        ; asta, bandiera e testa ovale
+    lea ecx, [r13 + 9]
+    FILL eax, ecx, 3, 24, 0xFFFFFF
+%assign k 0
+%rep 4
+    lea eax, [r12 + 30]
+    lea ecx, [r13 + 9 + k * 2]
+    FILL eax, ecx, 9 - k * 2, 2, 0xFFFFFF
+%assign k k + 1
+%endrep
+    lea eax, [r12 + 36]
+    lea ecx, [r13 + 15]
+    FILL eax, ecx, 3, 6, 0xFFFFFF
+%assign k 0
+%rep 11
+%if k == 0 || k == 10
+%assign hw 3
+%elif k == 1 || k == 9
+%assign hw 5
+%elif k == 2 || k == 8
+%assign hw 6
+%else
+%assign hw 7
+%endif
+    lea eax, [r12 + 23 - hw]
+    lea ecx, [r13 + 28 + k]
+    FILL eax, ecx, 2 * hw, 1, 0xFFFFFF
+%assign k k + 1
+%endrep
     jmp .r
 .page: lea eax, [r12 + 9]
     lea ecx, [r13 + 2]
@@ -5615,6 +5698,8 @@ app_icon:
 .s1: mov r8d, [rbx + 12]
     cmp r14d, IK_LETTER
     je .s2
+    cmp r14d, IK_PHOTO
+    jae .s2
     mov r8d, 0x263238
     cmp r14d, IK_TERM
     je .s2
