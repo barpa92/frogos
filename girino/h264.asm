@@ -8323,6 +8323,12 @@ decode_nal:
     xor eax, eax
     cmp dword [rsp + SH_REDUNDANT_PIC_CNT], 0
     jg .ret
+    cmp dword [rsp + SH_SLICE_TYPE], SL_SP
+    jb .nsp
+    MSG "h264: fette SP/SI non gestite"
+    mov eax, -1
+    jmp .ret
+.nsp:
     imul eax, [rsp + SH_PPS_ID], PPS_SIZE
     mov r14d, [rbx + H_PPS + rax + PPS_SPS_ID]  ; sps della fetta
     cmp r14d, [rbx + H_SPS_ID_ACTIVE]
