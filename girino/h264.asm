@@ -6388,4 +6388,843 @@ parse_slice_header:
     lea rax, [r12 + SH_WT + rax]
     ret
 
+; =============================================================================
+;  Memoria, figure e riferimenti (8.2.4, 8.2.5, C.4)
+; =============================================================================
+MAXPIC equ H264_MAXPIC
+MAXREF equ H264_MAXREF
+%define PICP(i) (H_PICS + (i) * PIC_SIZE)
+
+; mmap anonima: rsi = byte -> rax (0 se manca memoria); cambia rcx, rdx, rdi, r8-r11
+h_mmap:
+    xor edi, edi
+    mov edx, 3
+    mov r10d, 0x22
+    mov r8, -1
+    xor r9d, r9d
+    mov eax, 9
+    syscall
+    test rax, rax
+    jns .ok
+    xor eax, eax
+.ok:
+    ret
+; rdi = indirizzo (0: niente), rsi = byte
+h_munmap:
+    test rdi, rdi
+    jz .r
+    mov eax, 11
+    syscall
+.r:
+    ret
+
+; pic_release_mem(rdi Pic)
+FN(pic_release_mem)
+pic_release_mem:
+    push rbx
+    mov rbx, rdi
+    mov rdi, [rbx + PIC_MEM]
+    movsxd rsi, dword [rbx + PIC_CAP]
+    call h_munmap
+    mov rdi, rbx
+    mov ecx, PIC_SIZE
+    xor eax, eax
+    rep stosb
+    pop rbx
+    ret
+
+; pic_alloc(rdi H) -> rax Pic (0 se manca memoria o la riserva e' esaurita)
+FN(pic_alloc)
+pic_alloc:
+    PROLOG 0
+    mov rbx, rdi
+    lea r12, [rbx + H_PICS]
+    mov ecx, MAXPIC
+.f1:
+    cmp dword [r12 + PIC_USED], 0
+    jne .n1
+    cmp dword [r12 + PIC_HELD], 0
+    jne .n1
+    cmp qword [r12 + PIC_MEM], 0
+    je .n1
+    mov eax, [r12 + PIC_W]
+    cmp eax, [rbx + H_WIDTH]
+    jne .n1
+    mov eax, [r12 + PIC_H]
+    cmp eax, [rbx + H_HEIGHT]
+    je .got
+.n1:
+    add r12, PIC_SIZE
+    dec ecx
+    jnz .f1
+    lea r12, [rbx + H_PICS]
+    mov ecx, MAXPIC
+.f2:
+    cmp dword [r12 + PIC_USED], 0
+    jne .n2
+    cmp dword [r12 + PIC_HELD], 0
+    je .new
+.n2:
+    add r12, PIC_SIZE
+    dec ecx
+    jnz .f2
+    MSG "h264: riserva di fotogrammi esaurita"
+    xor eax, eax
+    jmp .ret
+.new:
+    mov rdi, r12
+    call pic_release_mem
+    mov r13d, [rbx + H_WIDTH]
+    add r13d, 2 * PADY              ; stride
+    mov r14d, [rbx + H_HEIGHT]
+    add r14d, 2 * PADY              ; righe
+    mov eax, r13d
+    imul eax, r14d                  ; luma
+    mov r15d, r13d
+    shr r15d, 1
+    mov ecx, r14d
+    shr ecx, 1
+    imul ecx, r15d                  ; un piano di croma
+    lea ebp, [rax + rcx * 2 + 64 + 63]
+    and ebp, ~63                    ; inizio dei vettori
+    imul esi, [rbx + H_MBS], 168
+    add esi, ebp
+    push rsi
+    push rcx
+    push rax
+    call h_mmap
+    pop rdx                         ; luma
+    pop rcx                         ; croma
+    pop rsi
+    test rax, rax
+    jz .nomem
+    mov [r12 + PIC_MEM], rax
+    mov [r12 + PIC_CAP], esi
+    mov [r12 + PIC_STRIDE], r13d
+    mov [r12 + PIC_CSTRIDE], r15d
+    ; y = mem + PADY * stride + PADY
+    mov edi, r13d
+    imul edi, PADY
+    lea rdi, [rax + rdi + PADY]
+    mov [r12 + PIC_Y], rdi
+    ; u = mem + luma + (PADY / 2) * cstride + PADY / 2
+    mov edi, r15d
+    imul edi, PADY / 2
+    add rdi, rdx
+    lea rdi, [rax + rdi + PADY / 2]
+    mov [r12 + PIC_U], rdi
+    add rdi, rcx
+    mov [r12 + PIC_V], rdi
+    mov edi, [rbx + H_WIDTH]
+    mov [r12 + PIC_W], edi
+    mov edi, [rbx + H_HEIGHT]
+    mov [r12 + PIC_H], edi
+    lea rdi, [rax + rbp]
+    mov ecx, [rbx + H_MBS]
+    mov [r12 + PIC_MV], rdi
+    shl ecx, 6
+    add rdi, rcx
+    mov [r12 + PIC_MV + 8], rdi
+    add rdi, rcx
+    mov [r12 + PIC_REFI], rdi
+    shr ecx, 4                      ; mbs * 4
+    add rdi, rcx
+    mov [r12 + PIC_REFI + 8], rdi
+    add rdi, rcx
+    mov [r12 + PIC_REFID], rdi
+    shl ecx, 2                      ; mbs * 16
+    add rdi, rcx
+    mov [r12 + PIC_REFID + 8], rdi
+.got:
+    mov dword [r12 + PIC_USED], 1
+    xor eax, eax
+    mov [r12 + PIC_REF], eax
+    mov [r12 + PIC_OUTPUT], eax
+    mov [r12 + PIC_NONEXIST], eax
+    mov [r12 + PIC_IDR], eax
+    mov [r12 + PIC_MMCO5], eax
+    inc dword [rbx + H_CUR_SERIAL]
+    mov eax, [rbx + H_CUR_SERIAL]
+    mov [r12 + PIC_SERIAL], eax
+    mov rax, r12
+    jmp .ret
+.nomem:
+    MSG "h264: memoria esaurita"
+    xor eax, eax
+.ret:
+    EPILOG 0
+
+; output_pic(rdi H, rsi p): consegna un fotogramma
+FN(output_pic)
+output_pic:
+    mov dword [rsi + PIC_OUTPUT], 0
+    mov dword [rsi + PIC_HELD], 1
+    mov eax, [rdi + H_OUTQ_R]
+    add eax, [rdi + H_OUTQ_N]
+    inc dword [rdi + H_OUTQ_N]
+    xor edx, edx
+    mov ecx, MAXPIC
+    div ecx
+    mov [rdi + H_OUTQ + rdx * 8], rsi
+    cmp dword [rsi + PIC_REF], 0
+    jne .r
+    mov dword [rsi + PIC_USED], 0
+.r:
+    ret
+
+; dpb_fullness(rdi H) -> eax
+FN(dpb_fullness)
+dpb_fullness:
+    xor eax, eax
+    lea rsi, [rdi + H_PICS]
+    mov rdx, [rdi + H_CUR]
+    mov ecx, MAXPIC
+.l:
+    cmp dword [rsi + PIC_USED], 0
+    je .n
+    cmp rsi, rdx
+    je .n
+    inc eax
+.n:
+    add rsi, PIC_SIZE
+    dec ecx
+    jnz .l
+    ret
+
+; bump(rdi H) -> eax 1 se ha mostrato un fotogramma
+FN(bump)
+bump:
+    xor r8d, r8d                    ; migliore
+    lea rsi, [rdi + H_PICS]
+    mov rdx, [rdi + H_CUR]
+    mov ecx, MAXPIC
+.l:
+    cmp dword [rsi + PIC_USED], 0
+    je .n
+    cmp dword [rsi + PIC_OUTPUT], 0
+    je .n
+    cmp rsi, rdx
+    je .n
+    test r8, r8
+    jz .b
+    mov eax, [rsi + PIC_POC]
+    cmp eax, [r8 + PIC_POC]
+    jge .n
+.b:
+    mov r8, rsi
+.n:
+    add rsi, PIC_SIZE
+    dec ecx
+    jnz .l
+    xor eax, eax
+    test r8, r8
+    jz .r
+    mov rsi, r8
+    call output_pic
+    mov eax, 1
+.r:
+    ret
+
+; free_unused(rdi H)
+FN(free_unused)
+free_unused:
+    lea rsi, [rdi + H_PICS]
+    mov rdx, [rdi + H_CUR]
+    mov ecx, MAXPIC
+.l:
+    cmp rsi, rdx
+    je .n
+    cmp dword [rsi + PIC_REF], 0
+    jne .n
+    cmp dword [rsi + PIC_OUTPUT], 0
+    jne .n
+    mov dword [rsi + PIC_USED], 0
+.n:
+    add rsi, PIC_SIZE
+    dec ecx
+    jnz .l
+    ret
+
+; unmark_all(rdi H)
+FN(unmark_all)
+unmark_all:
+    lea rsi, [rdi + H_PICS]
+    mov rdx, [rdi + H_CUR]
+    mov ecx, MAXPIC
+.l:
+    cmp rsi, rdx
+    je .n
+    mov dword [rsi + PIC_REF], 0
+.n:
+    add rsi, PIC_SIZE
+    dec ecx
+    jnz .l
+    ret
+
+; sliding_window(rdi H)
+FN(sliding_window)
+sliding_window:
+    xor r8d, r8d                    ; ns
+    xor r9d, r9d                    ; nl
+    xor r10d, r10d                  ; il piu' vecchio
+    lea rsi, [rdi + H_PICS]
+    mov rdx, [rdi + H_CUR]
+    mov ecx, MAXPIC
+.l:
+    cmp dword [rsi + PIC_USED], 0
+    je .n
+    cmp rsi, rdx
+    je .n
+    mov eax, [rsi + PIC_REF]
+    cmp eax, 1
+    jne .lt
+    inc r8d
+    test r10, r10
+    jz .o
+    mov eax, [rsi + PIC_FRAME_NUM_WRAP]
+    cmp eax, [r10 + PIC_FRAME_NUM_WRAP]
+    jge .n
+.o:
+    mov r10, rsi
+    jmp .n
+.lt:
+    cmp eax, 2
+    jne .n
+    inc r9d
+.n:
+    add rsi, PIC_SIZE
+    dec ecx
+    jnz .l
+    test r8d, r8d
+    jz .r
+    mov rax, [rdi + H_S]
+    mov eax, [rax + SPS_MAX_NUM_REF_FRAMES]
+    mov ecx, 1
+    cmp eax, ecx
+    cmovl eax, ecx
+    add r8d, r9d
+    cmp r8d, eax
+    jl .r
+    mov dword [r10 + PIC_REF], 0
+.r:
+    ret
+
+; calc_frame_num_wrap(rdi H, esi frame_num)
+FN(calc_frame_num_wrap)
+calc_frame_num_wrap:
+    lea rdx, [rdi + H_PICS]
+    mov ecx, MAXPIC
+.l:
+    cmp dword [rdx + PIC_USED], 0
+    je .n
+    cmp dword [rdx + PIC_REF], 1
+    jne .n
+    mov eax, [rdx + PIC_FRAME_NUM]
+    cmp eax, esi
+    jle .s
+    sub eax, [rdi + H_MAX_FRAME_NUM]
+.s:
+    mov [rdx + PIC_FRAME_NUM_WRAP], eax
+.n:
+    add rdx, PIC_SIZE
+    dec ecx
+    jnz .l
+    ret
+
+; mmco(rdi H, rsi sh): marcatura adattiva (8.2.5.4)
+FN(mmco)
+mmco:
+    PROLOG 0
+    mov rbx, rdi
+    mov r12, rsi
+    mov r13, [rbx + H_CUR]
+    xor r14d, r14d                  ; k
+.k:
+    cmp r14d, [r12 + SH_N_MMCO]
+    jge .ret
+    imul eax, r14d, 12
+    lea r15, [r12 + SH_MMCO + rax]  ; m
+    mov eax, [r15]
+    cmp eax, 1
+    je .o13
+    cmp eax, 3
+    je .o13
+    cmp eax, 2
+    je .o2
+    cmp eax, 4
+    je .o4
+    cmp eax, 5
+    je .o5
+    cmp eax, 6
+    je .o6
+    jmp .kn
+.o13:
+    mov ebp, [r12 + SH_FRAME_NUM]
+    sub ebp, [r15 + 4]
+    dec ebp                         ; pn
+    lea rsi, [rbx + H_PICS]
+    mov ecx, MAXPIC
+.o13l:
+    cmp dword [rsi + PIC_USED], 0
+    je .o13n
+    cmp rsi, r13
+    je .o13n
+    cmp dword [rsi + PIC_REF], 1
+    jne .o13n
+    cmp [rsi + PIC_FRAME_NUM_WRAP], ebp
+    jne .o13n
+    cmp dword [r15], 1
+    jne .o3
+    mov dword [rsi + PIC_REF], 0
+    jmp .o13n
+.o3:
+    mov eax, [r15 + 8]
+    call .unlt
+    mov dword [rsi + PIC_REF], 2
+    mov [rsi + PIC_LONG_TERM_IDX], eax
+.o13n:
+    add rsi, PIC_SIZE
+    dec ecx
+    jnz .o13l
+    jmp .kn
+.o2:
+    mov eax, [r15 + 4]
+    lea rsi, [rbx + H_PICS]
+    mov ecx, MAXPIC
+.o2l:
+    cmp dword [rsi + PIC_USED], 0
+    je .o2n
+    cmp rsi, r13
+    je .o2n
+    cmp dword [rsi + PIC_REF], 2
+    jne .o2n
+    cmp [rsi + PIC_LONG_TERM_IDX], eax
+    jne .o2n
+    mov dword [rsi + PIC_REF], 0
+.o2n:
+    add rsi, PIC_SIZE
+    dec ecx
+    jnz .o2l
+    jmp .kn
+.o4:
+    mov eax, [r15 + 4]
+    dec eax
+    mov [rbx + H_MAX_LONG_TERM_IDX], eax
+    lea rsi, [rbx + H_PICS]
+    mov ecx, MAXPIC
+.o4l:
+    cmp rsi, r13
+    je .o4n
+    cmp dword [rsi + PIC_REF], 2
+    jne .o4n
+    cmp [rsi + PIC_LONG_TERM_IDX], eax
+    jle .o4n
+    mov dword [rsi + PIC_REF], 0
+.o4n:
+    add rsi, PIC_SIZE
+    dec ecx
+    jnz .o4l
+    jmp .kn
+.o5:
+    mov rdi, rbx
+    call unmark_all
+    mov dword [rbx + H_MAX_LONG_TERM_IDX], -1
+    mov dword [r13 + PIC_MMCO5], 1
+    jmp .kn
+.o6:
+    mov eax, [r15 + 8]
+    call .unlt
+    mov dword [r13 + PIC_REF], 2
+    mov [r13 + PIC_LONG_TERM_IDX], eax
+.kn:
+    inc r14d
+    jmp .k
+.ret:
+    EPILOG 0
+; toglie i lungo termine con indice eax (tranne la corrente); cambia rdx, r8
+.unlt:
+    lea rdx, [rbx + H_PICS]
+    mov r8d, MAXPIC
+.ul:
+    cmp rdx, r13
+    je .un
+    cmp dword [rdx + PIC_REF], 2
+    jne .un
+    cmp [rdx + PIC_LONG_TERM_IDX], eax
+    jne .un
+    mov dword [rdx + PIC_REF], 0
+.un:
+    add rdx, PIC_SIZE
+    dec r8d
+    jnz .ul
+    ret
+
+; ordinamento per inserzione: rdi = Pic*[], esi = n, edx = scostamento del campo, ecx = 1 crescente / 0 decrescente
+isort:
+    push rbx
+    push r12
+    mov r8d, 1                      ; i
+.i:
+    cmp r8d, esi
+    jge .r
+    mov r9, [rdi + r8 * 8]          ; chiave
+    mov r10d, [r9 + rdx]
+    mov r11d, r8d                   ; j
+.j:
+    test r11d, r11d
+    jz .put
+    mov rbx, [rdi + r11 * 8 - 8]
+    mov r12d, [rbx + rdx]
+    test ecx, ecx
+    jz .desc
+    cmp r12d, r10d
+    jle .put
+    jmp .mv
+.desc:
+    cmp r12d, r10d
+    jge .put
+.mv:
+    mov [rdi + r11 * 8], rbx
+    dec r11d
+    jmp .j
+.put:
+    mov [rdi + r11 * 8], r9
+    inc r8d
+    jmp .i
+.r:
+    pop r12
+    pop rbx
+    ret
+
+; init_lists(rdi H, rsi sh): liste iniziali (8.2.4.2) e modifica (8.2.4.3)
+IL_ST equ 0                         ; st[40]
+IL_LT equ 320                       ; lt[40]
+IL_INIT equ 640                     ; init[2][80]
+IL_BEF equ 1920                     ; before[40]
+IL_AFT equ 2240                     ; after[40]
+IL_NS equ 2560
+IL_NL equ 2564
+IL_LEN equ 2568                     ; [2]
+IL_NB equ 2576
+IL_NA equ 2580
+IL_L equ 2584
+IL_N equ 2588
+IL_PRED equ 2592
+IL_IDX equ 2596
+IL_K equ 2600
+IL_SZ equ 2608
+FN(init_lists)
+init_lists:
+    PROLOG IL_SZ
+    mov rbx, rdi
+    mov r12, rsi
+    xor eax, eax
+    mov [rsp + IL_NS], eax
+    mov [rsp + IL_NL], eax
+    mov [rsp + IL_LEN], rax
+    lea rsi, [rbx + H_PICS]
+    mov ecx, MAXPIC
+.c:
+    cmp dword [rsi + PIC_USED], 0
+    je .cn
+    cmp rsi, [rbx + H_CUR]
+    je .cn
+    mov eax, [rsi + PIC_REF]
+    cmp eax, 1
+    jne .c2
+    mov edx, [rsp + IL_NS]
+    mov [rsp + IL_ST + rdx * 8], rsi
+    inc dword [rsp + IL_NS]
+    jmp .cn
+.c2:
+    cmp eax, 2
+    jne .cn
+    mov edx, [rsp + IL_NL]
+    mov [rsp + IL_LT + rdx * 8], rsi
+    inc dword [rsp + IL_NL]
+.cn:
+    add rsi, PIC_SIZE
+    dec ecx
+    jnz .c
+    lea rdi, [rsp + IL_LT]
+    mov esi, [rsp + IL_NL]
+    mov edx, PIC_LONG_TERM_IDX
+    mov ecx, 1
+    call isort
+    mov eax, [r12 + SH_SLICE_TYPE]
+    cmp eax, SL_P
+    je .p
+    cmp eax, SL_SP
+    je .p
+    cmp eax, SL_B
+    jne .lists
+    ; --- B ---
+    xor eax, eax
+    mov [rsp + IL_NB], eax
+    mov [rsp + IL_NA], eax
+    mov rax, [rbx + H_CUR]
+    mov r8d, [rax + PIC_POC]
+    xor ecx, ecx
+.bs:
+    cmp ecx, [rsp + IL_NS]
+    jge .bsd
+    mov rsi, [rsp + IL_ST + rcx * 8]
+    cmp [rsi + PIC_POC], r8d
+    jg .ba
+    mov edx, [rsp + IL_NB]
+    mov [rsp + IL_BEF + rdx * 8], rsi
+    inc dword [rsp + IL_NB]
+    jmp .bn
+.ba:
+    mov edx, [rsp + IL_NA]
+    mov [rsp + IL_AFT + rdx * 8], rsi
+    inc dword [rsp + IL_NA]
+.bn:
+    inc ecx
+    jmp .bs
+.bsd:
+    lea rdi, [rsp + IL_BEF]
+    mov esi, [rsp + IL_NB]
+    mov edx, PIC_POC
+    xor ecx, ecx
+    call isort
+    lea rdi, [rsp + IL_AFT]
+    mov esi, [rsp + IL_NA]
+    mov edx, PIC_POC
+    mov ecx, 1
+    call isort
+    lea rdi, [rsp + IL_INIT]
+    lea rsi, [rsp + IL_BEF]
+    mov ecx, [rsp + IL_NB]
+    call .app
+    lea rsi, [rsp + IL_AFT]
+    mov ecx, [rsp + IL_NA]
+    call .app
+    lea rsi, [rsp + IL_LT]
+    mov ecx, [rsp + IL_NL]
+    call .app
+    mov [rsp + IL_LEN], eax
+    lea rdi, [rsp + IL_INIT + 640]
+    lea rsi, [rsp + IL_AFT]
+    mov ecx, [rsp + IL_NA]
+    call .app
+    lea rsi, [rsp + IL_BEF]
+    mov ecx, [rsp + IL_NB]
+    call .app
+    lea rsi, [rsp + IL_LT]
+    mov ecx, [rsp + IL_NL]
+    call .app
+    mov [rsp + IL_LEN + 4], eax
+    ; liste uguali con piu' di una voce: scambia le prime due di L1
+    cmp eax, 1
+    jle .lists
+    cmp eax, [rsp + IL_LEN]
+    jne .lists
+    xor ecx, ecx
+.same:
+    mov rdx, [rsp + IL_INIT + rcx * 8]
+    cmp rdx, [rsp + IL_INIT + 640 + rcx * 8]
+    jne .lists
+    inc ecx
+    cmp ecx, eax
+    jl .same
+    mov rdx, [rsp + IL_INIT + 640]
+    mov rcx, [rsp + IL_INIT + 648]
+    mov [rsp + IL_INIT + 640], rcx
+    mov [rsp + IL_INIT + 648], rdx
+    jmp .lists
+.p:
+    lea rdi, [rsp + IL_ST]
+    mov esi, [rsp + IL_NS]
+    mov edx, PIC_FRAME_NUM_WRAP
+    xor ecx, ecx
+    call isort
+    lea rdi, [rsp + IL_INIT]
+    lea rsi, [rsp + IL_ST]
+    mov ecx, [rsp + IL_NS]
+    call .app
+    lea rsi, [rsp + IL_LT]
+    mov ecx, [rsp + IL_NL]
+    call .app
+    mov [rsp + IL_LEN], eax
+.lists:
+    mov dword [rsp + IL_L], 0
+.l:
+    mov r15d, [rsp + IL_L]
+    imul eax, r15d, MAXREF * 8
+    lea r13, [rbx + H_LIST + rax]   ; list[l]
+    mov eax, [r12 + SH_NUM_REF_IDX_ACTIVE + r15 * 4]
+    mov [rsp + IL_N], eax
+    mov r14d, eax                   ; n
+    mov rdi, r13
+    mov ecx, MAXREF * 8
+    xor eax, eax
+    rep stosb
+    xor ecx, ecx
+    imul edx, r15d, 640
+.cp:
+    cmp ecx, r14d
+    jge .cpd
+    cmp ecx, [rsp + IL_LEN + r15 * 4]
+    jge .cpd
+    lea rax, [rsp + IL_INIT + rdx]
+    mov rax, [rax + rcx * 8]
+    mov [r13 + rcx * 8], rax
+    inc ecx
+    jmp .cp
+.cpd:
+    mov [rbx + H_LIST_LEN + r15 * 4], r14d
+    ; modifica
+    mov eax, [r12 + SH_FRAME_NUM]
+    mov [rsp + IL_PRED], eax
+    xor eax, eax
+    mov [rsp + IL_IDX], eax
+    mov [rsp + IL_K], eax
+.mk:
+    mov ecx, [rsp + IL_K]
+    cmp ecx, [r12 + SH_N_MOD + r15 * 4]
+    jge .mkd
+    imul eax, r15d, 40
+    add eax, ecx
+    mov r8d, [r12 + SH_MOD + rax * 8]       ; idc
+    mov r9d, [r12 + SH_MOD + rax * 8 + 4]   ; v
+    xor ebp, ebp                    ; pic
+    cmp r8d, 2
+    jge .mlt
+    mov eax, [rsp + IL_PRED]
+    inc r9d
+    test r8d, r8d
+    jnz .madd
+    sub eax, r9d
+    jmp .mw
+.madd:
+    add eax, r9d
+.mw:
+    mov ecx, [rbx + H_MAX_FRAME_NUM]
+    test eax, eax
+    jns .mw1
+    add eax, ecx
+.mw1:
+    cmp eax, ecx
+    jl .mw2
+    sub eax, ecx
+.mw2:
+    mov [rsp + IL_PRED], eax
+    cmp eax, [r12 + SH_FRAME_NUM]
+    jle .mw3
+    sub eax, ecx                    ; pn
+.mw3:
+    xor ecx, ecx
+.ms:
+    cmp ecx, [rsp + IL_NS]
+    jge .mfound
+    mov rdx, [rsp + IL_ST + rcx * 8]
+    cmp [rdx + PIC_FRAME_NUM_WRAP], eax
+    jne .ms1
+    mov rbp, rdx
+.ms1:
+    inc ecx
+    jmp .ms
+.mlt:
+    xor ecx, ecx
+.ml:
+    cmp ecx, [rsp + IL_NL]
+    jge .mfound
+    mov rdx, [rsp + IL_LT + rcx * 8]
+    cmp [rdx + PIC_LONG_TERM_IDX], r9d
+    jne .ml1
+    mov rbp, rdx
+.ml1:
+    inc ecx
+    jmp .ml
+.mfound:
+    test rbp, rbp
+    jz .mkn
+    mov eax, [rsp + IL_IDX]
+    cmp eax, r14d
+    jge .mkn
+    ; sposta in avanti e inserisce
+    mov ecx, r14d
+.sh:
+    cmp ecx, eax
+    jle .shd
+    mov rdx, [r13 + rcx * 8 - 8]
+    mov [r13 + rcx * 8], rdx
+    dec ecx
+    jmp .sh
+.shd:
+    mov [r13 + rax * 8], rbp
+    inc eax
+    mov [rsp + IL_IDX], eax
+    mov edx, eax                    ; ni
+    mov ecx, eax
+.cmp:
+    cmp ecx, r14d
+    jg .mkn
+    mov r8, [r13 + rcx * 8]
+    cmp r8, rbp
+    je .cmn
+    mov [r13 + rdx * 8], r8
+    inc edx
+.cmn:
+    inc ecx
+    jmp .cmp
+.mkn:
+    inc dword [rsp + IL_K]
+    jmp .mk
+.mkd:
+    mov qword [r13 + r14 * 8], 0
+    ; voci mancanti: la prima presente
+    xor eax, eax
+    xor ecx, ecx
+.any:
+    cmp ecx, r14d
+    jge .any2
+    mov rax, [r13 + rcx * 8]
+    test rax, rax
+    jnz .any3
+    inc ecx
+    jmp .any
+.any2:
+    mov rax, [rbx + H_CUR]
+.any3:
+    xor ecx, ecx
+.fill:
+    cmp ecx, r14d
+    jge .ln
+    cmp qword [r13 + rcx * 8], 0
+    jne .fn
+    mov [r13 + rcx * 8], rax
+.fn:
+    inc ecx
+    jmp .fill
+.ln:
+    inc dword [rsp + IL_L]
+    cmp dword [rsp + IL_L], 2
+    jl .l
+    EPILOG IL_SZ
+; accoda ecx puntatori da rsi a rdi (rdi avanza); eax = lunghezza totale (dal primo .app della lista)
+.app:
+    test ecx, ecx
+    jz .apr
+.apl:
+    mov rdx, [rsi]
+    mov [rdi], rdx
+    add rsi, 8
+    add rdi, 8
+    dec ecx
+    jnz .apl
+.apr:
+    ; eax = (rdi - inizio della lista) / 8
+    lea rax, [rsp + 8 + IL_INIT]
+    mov rdx, rdi
+    sub rdx, rax
+    cmp rdx, 640
+    jb .ap0
+    sub rdx, 640
+.ap0:
+    shr rdx, 3
+    mov eax, edx
+    ret
+
 %include "h264dsp.asm"
