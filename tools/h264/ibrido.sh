@@ -11,6 +11,7 @@ OBJ=
 for f in h264; do
     [ -f $G/$f.asm ] || continue
     nasm -f elf64 -g -DIBRIDO -I $G/ -o $T/$f.o $G/$f.asm
+    for x in $NOASM; do objcopy --localize-symbol=$x $T/$f.o; done   # NOASM="a b": usa il C per a, b
     OBJ="$OBJ $T/$f.o"
 done
 gcc -O1 -g -w -no-pie -fno-inline -I $D -o $T/h264ib $OBJ $D/h264c.c -Wl,--allow-multiple-definition

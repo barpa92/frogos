@@ -730,4 +730,1258 @@ cabac_block:
     pop rbx
     ret
 
+; =============================================================================
+;  Residuo del macroblocco (7.3.5.3)
+; =============================================================================
+NNZ_NA equ 0x80
+%define CI(x, y) (8 * ((y) + 1) + (x) + 1)
+
+; nc_of(rdi H, esi plane, edx x, ecx y) -> eax
+FN(nc_of)
+nc_of:
+    imul esi, esi, 40
+    lea eax, [rcx * 8 + rdx + 8]    ; CI(x - 1, y)
+    add eax, esi
+    movzx r8d, byte [rdi + H_NNZ_CACHE + rax]
+    lea eax, [rcx * 8 + rdx + 1]    ; CI(x, y - 1)
+    add eax, esi
+    movzx r9d, byte [rdi + H_NNZ_CACHE + rax]
+    cmp r8d, NNZ_NA
+    je .na
+    cmp r9d, NNZ_NA
+    je .a
+    lea eax, [r8 + r9 + 1]
+    shr eax, 1
+    ret
+.a:
+    mov eax, r8d
+    ret
+.na:
+    xor eax, eax
+    cmp r9d, NNZ_NA
+    cmovne eax, r9d
+    ret
+
+; cbf_inc(rdi H, esi plane, edx x, ecx y, r8d intra) -> eax
+FN(cbf_inc)
+cbf_inc:
+    imul esi, esi, 40
+    lea eax, [rcx * 8 + rdx + 8]
+    add eax, esi
+    movzx r9d, byte [rdi + H_NNZ_CACHE + rax]
+    lea eax, [rcx * 8 + rdx + 1]
+    add eax, esi
+    movzx r10d, byte [rdi + H_NNZ_CACHE + rax]
+    mov eax, r8d
+    cmp r9d, NNZ_NA
+    je .b
+    xor eax, eax
+    test r9d, r9d
+    setnz al
+.b:
+    mov edx, r8d
+    cmp r10d, NNZ_NA
+    je .c
+    xor edx, edx
+    test r10d, r10d
+    setnz dl
+.c:
+    lea eax, [rax + rdx * 2]
+    ret
+
+; dc_inc(rdi H, esi bit, edx intra) -> eax
+FN(dc_inc)
+dc_inc:
+    mov ecx, esi
+    mov r8, [rdi + H_MA]
+    call .one
+    mov r9d, eax
+    mov r8, [rdi + H_MB]
+    call .one
+    lea eax, [r9 + rax * 2]
+    ret
+.one:
+    mov eax, edx
+    test r8, r8
+    jz .r
+    mov eax, 1
+    test dword [r8 + MBI_TYPE], 8   ; PCM
+    jnz .r
+    movzx eax, byte [r8 + MBI_DCF]
+    shr eax, cl
+    and eax, 1
+.r:
+    ret
+
+; chiama cabac_block: %1 coef (indirizzo), %2 scansione, %3 cat, %4 maxnum, %5 start; eax = cbf_inc
+%macro CABC 5
+    mov r9d, eax
+    mov rdi, rbx
+    lea rsi, %1
+    lea rdx, [%2]
+    mov ecx, %3
+    mov r8d, %4
+    sub rsp, 16
+    mov dword [rsp], %5
+    call cabac_block
+    add rsp, 16
+%endmacro
+; chiama cavlc_block: %1 coef, %2 scansione, %3 start, %4 end, %5 maxnum; eax = nc
+%macro CAVL 5
+    mov r10d, eax
+    mov rdi, rbx
+    lea rsi, %1
+    lea rdx, [%2]
+    mov ecx, %3
+    mov r8d, %4
+    mov r9d, %5
+    sub rsp, 16
+    mov [rsp], r10d
+    call cavlc_block
+    add rsp, 16
+%endmacro
+
+RS_TMP equ 0
+RS_B8 equ 32
+RS_K equ 36
+RS_BX equ 40
+RS_BY equ 44
+RS_X8 equ 48
+RS_Y8 equ 52
+RS_SZ equ 56
+; residual(rdi H, rsi m) -> eax 0 / -1
+FN(residual)
+residual:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, RS_SZ
+    mov rbx, rdi
+    mov r12, rsi
+    mov rax, [rbx + H_P]
+    mov r13d, [rax + PPS_CABAC]
+    mov eax, [r12 + MBI_TYPE]
+    xor r14d, r14d
+    test eax, 15
+    setnz r14b                      ; intra
+    mov r15d, eax
+    and r15d, 4                     ; I16
+    mov ebp, [rbx + H_CBP]
+    mov byte [r12 + MBI_DCF], 0
+    test r15d, r15d
+    jz .luma
+    test r13d, r13d
+    jz .dcv
+    mov rdi, rbx
+    xor esi, esi
+    mov edx, 1
+    call dc_inc
+    CABC [rbx + H_DC], ht_zz4, 0, 16, 0
+    jmp .dcd
+.dcv:
+    mov rdi, rbx
+    xor esi, esi
+    xor edx, edx
+    xor ecx, ecx
+    call nc_of
+    CAVL [rbx + H_DC], ht_zz4, 0, 15, 16
+.dcd:
+    test eax, eax
+    js .err
+    jz .luma
+    or byte [r12 + MBI_DCF], 1
+.luma:
+    mov dword [rsp + RS_B8], 0
+.b8:
+    mov eax, [rsp + RS_B8]
+    mov ecx, eax
+    and ecx, 1
+    add ecx, ecx
+    mov [rsp + RS_X8], ecx
+    shr eax, 1
+    add eax, eax
+    mov [rsp + RS_Y8], eax
+    lea eax, [rax * 8 + rcx + 9]    ; CI(x8, y8)
+    mov ecx, [rsp + RS_B8]
+    bt ebp, ecx
+    jc .coded
+    mov word [rbx + H_NNZ_CACHE + rax], 0
+    mov word [rbx + H_NNZ_CACHE + rax + 8], 0
+    jmp .n8
+.coded:
+    cmp dword [rbx + H_T8X8], 0
+    je .k4
+    test r13d, r13d
+    jz .k4
+    mov r11d, [rsp + RS_B8]
+    shl r11d, 7
+    lea r11, [rbx + r11 + H_COEF]
+    xor eax, eax
+    CABC [r11], ht_zz8, 5, 64, 0
+    test eax, eax
+    js .err
+    mov ecx, [rsp + RS_Y8]
+    mov edx, [rsp + RS_X8]
+    lea ecx, [rcx * 8 + rdx + 9]
+    mov ah, al
+    mov [rbx + H_NNZ_CACHE + rcx], ax
+    mov [rbx + H_NNZ_CACHE + rcx + 8], ax
+    jmp .n8
+.k4:
+    mov dword [rsp + RS_K], 0
+.k:
+    mov eax, [rsp + RS_K]
+    mov ecx, eax
+    and ecx, 1
+    add ecx, [rsp + RS_X8]
+    mov [rsp + RS_BX], ecx
+    shr eax, 1
+    add eax, [rsp + RS_Y8]
+    mov [rsp + RS_BY], eax
+    cmp dword [rbx + H_T8X8], 0
+    je .b4
+    ; CAVLC 8x8: quattro blocchi intercalati
+    pxor xmm0, xmm0
+    movdqu [rsp + RS_TMP], xmm0
+    movdqu [rsp + RS_TMP + 16], xmm0
+    mov rdi, rbx
+    xor esi, esi
+    mov edx, [rsp + RS_BX]
+    mov ecx, [rsp + RS_BY]
+    call nc_of
+    CAVL [rsp + RS_TMP], ht_ident, 0, 15, 16
+    test eax, eax
+    js .err
+    mov r8d, eax
+    mov r9d, [rsp + RS_B8]
+    shl r9d, 7
+    lea r9, [rbx + r9 + H_COEF]
+    xor ecx, ecx
+    lea r10, [ht_zz8]
+.sc:
+    movsx eax, word [rsp + RS_TMP + rcx * 2]
+    test eax, eax
+    jz .sc1
+    lea edx, [rcx * 4]
+    add edx, [rsp + RS_K]
+    movzx edx, byte [r10 + rdx]
+    mov [r9 + rdx * 2], ax
+.sc1:
+    inc ecx
+    cmp ecx, 16
+    jl .sc
+    mov eax, r8d
+    jmp .kset
+.b4:
+    mov r11d, [rsp + RS_BY]
+    shl r11d, 2
+    add r11d, [rsp + RS_BX]
+    shl r11d, 5
+    lea r11, [rbx + r11 + H_COEF]
+    mov rdi, rbx
+    xor esi, esi
+    mov edx, [rsp + RS_BX]
+    mov ecx, [rsp + RS_BY]
+    test r13d, r13d
+    jz .b4v
+    mov r8d, r14d
+    push r11
+    push r11
+    call cbf_inc
+    pop r11
+    pop r11
+    test r15d, r15d
+    jz .b4c
+    CABC [r11], ht_zz4, 1, 15, 1
+    jmp .b4d
+.b4c:
+    CABC [r11], ht_zz4, 2, 16, 0
+    jmp .b4d
+.b4v:
+    push r11
+    push r11
+    call nc_of
+    pop r11
+    pop r11
+    test r15d, r15d
+    jz .b4vc
+    CAVL [r11], ht_zz4, 1, 15, 15
+    jmp .b4d
+.b4vc:
+    CAVL [r11], ht_zz4, 0, 15, 16
+.b4d:
+    test eax, eax
+    js .err
+.kset:
+    mov ecx, [rsp + RS_BY]
+    mov edx, [rsp + RS_BX]
+    lea ecx, [rcx * 8 + rdx + 9]
+    mov [rbx + H_NNZ_CACHE + rcx], al
+    inc dword [rsp + RS_K]
+    cmp dword [rsp + RS_K], 4
+    jl .k
+.n8:
+    inc dword [rsp + RS_B8]
+    cmp dword [rsp + RS_B8], 4
+    jl .b8
+    ; --- DC del croma ---
+    mov dword [rsp + RS_K], 0       ; c
+.cdc:
+    cmp ebp, 16
+    jb .cdn
+    mov r11d, [rsp + RS_K]
+    shl r11d, 5
+    lea r11, [rbx + r11 + H_DC + 32]
+    test r13d, r13d
+    jz .cdv
+    mov rdi, rbx
+    mov esi, [rsp + RS_K]
+    inc esi
+    mov edx, r14d
+    call dc_inc
+    CABC [r11], ht_ident, 3, 4, 0
+    jmp .cdd
+.cdv:
+    mov eax, -1
+    CAVL [r11], ht_ident, 0, 3, 4
+.cdd:
+    test eax, eax
+    js .err
+    jz .cdn
+    mov ecx, [rsp + RS_K]
+    mov eax, 2
+    shl eax, cl
+    or [r12 + MBI_DCF], al
+.cdn:
+    inc dword [rsp + RS_K]
+    cmp dword [rsp + RS_K], 2
+    jl .cdc
+    ; --- AC del croma ---
+    mov dword [rsp + RS_B8], 0      ; c
+.cc:
+    mov dword [rsp + RS_K], 0
+.ck:
+    mov eax, [rsp + RS_K]
+    mov ecx, eax
+    and ecx, 1
+    mov [rsp + RS_BX], ecx
+    shr eax, 1
+    mov [rsp + RS_BY], eax
+    xor eax, eax
+    mov ecx, ebp
+    shr ecx, 4
+    cmp ecx, 2
+    jne .ckset
+    mov r11d, [rsp + RS_B8]
+    shl r11d, 2
+    add r11d, [rsp + RS_K]
+    shl r11d, 5
+    lea r11, [rbx + r11 + H_COEF + 512]
+    mov rdi, rbx
+    mov esi, [rsp + RS_B8]
+    inc esi
+    mov edx, [rsp + RS_BX]
+    mov ecx, [rsp + RS_BY]
+    test r13d, r13d
+    jz .ckv
+    mov r8d, r14d
+    push r11
+    push r11
+    call cbf_inc
+    pop r11
+    pop r11
+    CABC [r11], ht_zz4, 4, 15, 1
+    jmp .ckd
+.ckv:
+    push r11
+    push r11
+    call nc_of
+    pop r11
+    pop r11
+    CAVL [r11], ht_zz4, 1, 15, 15
+.ckd:
+    test eax, eax
+    js .err
+.ckset:
+    mov ecx, [rsp + RS_BY]
+    mov edx, [rsp + RS_BX]
+    lea ecx, [rcx * 8 + rdx + 9]
+    imul edx, [rsp + RS_B8], 40
+    add ecx, edx
+    mov [rbx + H_NNZ_CACHE + 40 + rcx], al
+    inc dword [rsp + RS_K]
+    cmp dword [rsp + RS_K], 4
+    jl .ck
+    inc dword [rsp + RS_B8]
+    cmp dword [rsp + RS_B8], 2
+    jl .cc
+    xor eax, eax
+    jmp .ret
+.err:
+    mov eax, -1
+.ret:
+    add rsp, RS_SZ
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; =============================================================================
+;  Ricostruzione
+; =============================================================================
+; ZF = 0 se i %2 byte a [%1] non sono tutti zero (cambia rax, rcx, xmm0, xmm1)
+nzblk:                              ; rdi = coef, ecx = byte (multiplo di 32) -> eax != 0 se c'e' qualcosa
+    pxor xmm0, xmm0
+.l:
+    movdqu xmm1, [rdi + rcx - 16]
+    por xmm0, xmm1
+    sub ecx, 16
+    jnz .l
+    pxor xmm1, xmm1
+    pcmpeqb xmm0, xmm1
+    pmovmskb eax, xmm0
+    xor eax, 0xffff
+    ret
+
+; intra_ok: rax = MBI o 0 -> CF... restituisce eax 0/1 (cambia eax)
+FN(intra_ok)
+intra_ok:                           ; (rdi H, rsi m)
+    xor eax, eax
+    test rsi, rsi
+    jz .r
+    mov rax, [rdi + H_P]
+    cmp dword [rax + PPS_CONSTRAINED_INTRA_PRED], 0
+    mov eax, 1
+    je .r
+    test dword [rsi + MBI_TYPE], 15
+    setnz al
+.r:
+    ret
+
+; edges: rbx = H, esi piano, edx x0, ecx y0, r8d n, r9d mbn, r10 T, r11 L
+;  -> eax bit 0 aT, 1 aL, 2 aD, 3 aC; scrive T[-1..2n-1], L[-1..n-1] (interi)
+edges:
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r14d, edx                   ; x0
+    mov r15d, ecx                   ; y0
+    ; ok di A, B, C, D in r12d
+    xor r12d, r12d
+    xor ecx, ecx
+.ok:
+    mov rdi, rbx
+    push rsi
+    mov rsi, [rbx + H_MA + rcx * 8]
+    call intra_ok
+    pop rsi
+    shl eax, cl
+    or r12d, eax
+    inc ecx
+    cmp ecx, 4
+    jl .ok
+    xor ebp, ebp                    ; risultato
+    ; aT = y0 > 0 || okB
+    test r15d, r15d
+    jnz .t1
+    test r12d, 2
+    jz .t0
+.t1:
+    or ebp, 1
+.t0:
+    test r14d, r14d
+    jnz .l1
+    test r12d, 1
+    jz .l0
+.l1:
+    or ebp, 2
+.l0:
+    ; aD
+    test r14d, r14d
+    jz .dx0
+    test r15d, r15d
+    jnz .d1
+    test r12d, 2                    ; y0 == 0, x0 > 0: okB
+    jnz .d1
+    jmp .d0
+.dx0:
+    test r15d, r15d
+    jz .dxy0
+    test r12d, 1                    ; x0 == 0, y0 > 0: okA
+    jnz .d1
+    jmp .d0
+.dxy0:
+    test r12d, 8
+    jz .d0
+.d1:
+    or ebp, 4
+.d0:
+    ; aC
+    test r15d, r15d
+    jnz .c0
+    lea eax, [r14 + r8]
+    mov edx, 4                      ; okB
+    cmp eax, r9d
+    jl .cb
+    mov edx, 8                      ; okC (bit 2)
+.cb:
+    shr edx, 1
+    test r12d, edx
+    jz .c0
+    or ebp, 8
+.c0:
+    ; puntatore
+    mov rax, [rbx + H_CUR]
+    mov rdi, [rax + PIC_Y]
+    movsxd rdx, dword [rax + PIC_STRIDE]
+    test esi, esi
+    jz .pl
+    mov rdi, [rax + PIC_U]
+    cmp esi, 1
+    je .pc
+    mov rdi, [rax + PIC_V]
+.pc:
+    movsxd rdx, dword [rax + PIC_CSTRIDE]
+.pl:
+    mov eax, [rbx + H_MB_Y]
+    imul eax, r9d
+    add eax, r15d
+    imul rax, rdx
+    add rdi, rax
+    mov eax, [rbx + H_MB_X]
+    imul eax, r9d
+    add eax, r14d
+    add rdi, rax                    ; p
+    mov rsi, rdi
+    sub rsi, rdx                    ; riga sopra
+    ; T
+    lea ecx, [r8 * 2]
+    xor eax, eax
+.tl:
+    mov r13d, 128
+    test ebp, 1
+    jz .ts
+    movzx r13d, byte [rsi + rax]
+.ts:
+    mov [r10 + rax * 4], r13d
+    inc eax
+    cmp eax, ecx
+    jl .tl
+    ; L
+    xor eax, eax
+    lea rcx, [rdi - 1]
+.ll:
+    mov r13d, 128
+    test ebp, 2
+    jz .ls
+    movzx r13d, byte [rcx]
+.ls:
+    mov [r11 + rax * 4], r13d
+    add rcx, rdx
+    inc eax
+    cmp eax, r8d
+    jl .ll
+    mov r13d, 128
+    test ebp, 4
+    jz .cs
+    movzx r13d, byte [rsi - 1]
+.cs:
+    mov [r10 - 4], r13d
+    mov [r11 - 4], r13d
+    mov eax, ebp
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    ret
+
+; recon_intra_luma(rdi H, rsi m)
+RL_T equ 4                          ; Tb[34]: T = rsp + 4
+RL_L equ 144                        ; Lb[18]: L = rsp + 144
+RL_I equ 220
+RL_F equ 224
+RL_D equ 232
+RL_SZ equ 248
+FN(recon_intra_luma)
+recon_intra_luma:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, RL_SZ
+    mov rbx, rdi
+    mov r12, rsi
+    mov rax, [rbx + H_CUR]
+    movsxd rbp, dword [rax + PIC_STRIDE]
+    mov r13, [rax + PIC_Y]
+    mov eax, [rbx + H_MB_Y]
+    shl eax, 4
+    imul rax, rbp
+    add r13, rax
+    mov eax, [rbx + H_MB_X]
+    shl eax, 4
+    add r13, rax                    ; dst del MB
+    mov eax, [r12 + MBI_TYPE]
+    test eax, 1
+    jnz .i4
+    test eax, 2
+    jnz .i8
+    ; 16x16
+    xor esi, esi
+    xor edx, edx
+    xor ecx, ecx
+    mov r8d, 16
+    mov r9d, 16
+    lea r10, [rsp + RL_T]
+    lea r11, [rsp + RL_L]
+    call edges
+    mov rdi, r13
+    mov esi, ebp
+    mov edx, [rbx + H_MB_TYPE_I16_MODE]
+    lea rcx, [rsp + RL_T]
+    lea r8, [rsp + RL_L]
+    mov r9d, eax
+    and r9d, 1
+    shr eax, 1
+    and eax, 1
+    sub rsp, 16
+    mov [rsp], eax
+    call pred_16
+    add rsp, 16
+    jmp .ret
+.i4:
+    xor r14d, r14d                  ; i
+.i4l:
+    lea rax, [ht_blk_order]
+    movzx r15d, byte [rax + r14]    ; b
+    mov edx, r15d
+    and edx, 3
+    shl edx, 2                      ; bx * 4
+    mov ecx, r15d
+    shr ecx, 2
+    shl ecx, 2                      ; by * 4
+    xor esi, esi
+    mov r8d, 4
+    mov r9d, 16
+    lea r10, [rsp + RL_T]
+    lea r11, [rsp + RL_L]
+    call edges
+    mov [rsp + RL_F], eax
+    ; by > 0: aC = bx < 3 && ordine(vicino) < i
+    cmp r15d, 4
+    jb .i4c
+    and dword [rsp + RL_F], ~8
+    mov eax, r15d
+    and eax, 3
+    cmp eax, 3
+    je .i4c
+    lea eax, [r15 - 3]              ; (by-1)*4 + bx + 1
+    lea rcx, [ht_blk_order]
+    movzx eax, byte [rcx + rax]
+    cmp eax, r14d
+    jae .i4c
+    or dword [rsp + RL_F], 8
+.i4c:
+    ; d
+    mov eax, r15d
+    shr eax, 2
+    shl eax, 2
+    imul rax, rbp
+    mov ecx, r15d
+    and ecx, 3
+    lea rax, [rax + rcx * 4]
+    add rax, r13
+    mov [rsp + RL_D], rax
+    ; T[4..7]
+    test dword [rsp + RL_F], 8
+    jz .i4n
+    mov rcx, rax
+    sub rcx, rbp
+    xor edx, edx
+.i4t:
+    movzx r8d, byte [rcx + rdx + 4]
+    mov [rsp + RL_T + 16 + rdx * 4], r8d
+    inc edx
+    cmp edx, 4
+    jl .i4t
+    jmp .i4p
+.i4n:
+    mov r8d, [rsp + RL_T + 12]
+    mov [rsp + RL_T + 16], r8d
+    mov [rsp + RL_T + 20], r8d
+    mov [rsp + RL_T + 24], r8d
+    mov [rsp + RL_T + 28], r8d
+.i4p:
+    mov rdi, [rsp + RL_D]
+    mov esi, ebp
+    mov edx, 4
+    movsx ecx, byte [r12 + MBI_IPM + r15]
+    lea r8, [rsp + RL_T]
+    lea r9, [rsp + RL_L]
+    mov eax, [rsp + RL_F]
+    mov r10d, eax
+    and r10d, 1
+    shr eax, 1
+    and eax, 1
+    sub rsp, 16
+    mov [rsp], r10d
+    mov [rsp + 8], eax
+    call pred_nxn
+    add rsp, 16
+    mov edi, r15d
+    shl edi, 5
+    lea rdi, [rbx + rdi + H_COEF]
+    mov ecx, 32
+    call nzblk
+    test eax, eax
+    jz .i4z
+    mov rdx, rdi
+    mov rdi, [rsp + RL_D]
+    mov esi, ebp
+    call idct4_add
+.i4z:
+    inc r14d
+    cmp r14d, 16
+    jl .i4l
+    jmp .ret
+.i8:
+    xor r14d, r14d                  ; b8
+.i8l:
+    mov edx, r14d
+    and edx, 1
+    shl edx, 3                      ; bx
+    mov ecx, r14d
+    shr ecx, 1
+    shl ecx, 3                      ; by
+    push rdx
+    push rcx
+    xor esi, esi
+    mov r8d, 8
+    mov r9d, 16
+    lea r10, [rsp + 16 + RL_T]
+    lea r11, [rsp + 16 + RL_L]
+    call edges
+    pop rcx
+    pop rdx
+    test ecx, ecx
+    jz .i8c
+    and eax, ~8
+    test edx, edx
+    jnz .i8c
+    or eax, 8
+.i8c:
+    mov [rsp + RL_F], eax
+    mov rax, rcx
+    imul rax, rbp
+    add rax, rdx
+    add rax, r13
+    mov [rsp + RL_D], rax
+    ; modo: ipm[(by/4)*4 + bx/4]
+    shr ecx, 2
+    shl ecx, 2
+    shr edx, 2
+    add ecx, edx
+    movsx r15d, byte [r12 + MBI_IPM + rcx]
+    test dword [rsp + RL_F], 8
+    jz .i8n
+    mov rcx, rax
+    sub rcx, rbp
+    xor edx, edx
+.i8t:
+    movzx r8d, byte [rcx + rdx + 8]
+    mov [rsp + RL_T + 32 + rdx * 4], r8d
+    inc edx
+    cmp edx, 8
+    jl .i8t
+    jmp .i8f
+.i8n:
+    mov r8d, [rsp + RL_T + 28]
+    xor edx, edx
+.i8nl:
+    mov [rsp + RL_T + 32 + rdx * 4], r8d
+    inc edx
+    cmp edx, 8
+    jl .i8nl
+.i8f:
+    lea rdi, [rsp + RL_T]
+    lea rsi, [rsp + RL_L]
+    mov eax, [rsp + RL_F]
+    mov edx, eax
+    and edx, 1
+    mov ecx, eax
+    shr ecx, 1
+    and ecx, 1
+    mov r8d, eax
+    shr r8d, 2
+    and r8d, 1
+    mov r9d, eax
+    shr r9d, 3
+    and r9d, 1
+    call filter8
+    mov rdi, [rsp + RL_D]
+    mov esi, ebp
+    mov edx, 8
+    mov ecx, r15d
+    lea r8, [rsp + RL_T]
+    lea r9, [rsp + RL_L]
+    mov eax, [rsp + RL_F]
+    mov r10d, eax
+    and r10d, 1
+    shr eax, 1
+    and eax, 1
+    sub rsp, 16
+    mov [rsp], r10d
+    mov [rsp + 8], eax
+    call pred_nxn
+    add rsp, 16
+    mov edi, r14d
+    shl edi, 7
+    lea rdi, [rbx + rdi + H_COEF]
+    mov ecx, 128
+    call nzblk
+    test eax, eax
+    jz .i8z
+    mov rdx, rdi
+    mov rdi, [rsp + RL_D]
+    mov esi, ebp
+    call idct8_add
+.i8z:
+    inc r14d
+    cmp r14d, 4
+    jl .i8l
+.ret:
+    add rsp, RL_SZ
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; recon_intra_chroma(rdi H)
+FN(recon_intra_chroma)
+recon_intra_chroma:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, RL_SZ
+    mov rbx, rdi
+    mov r14d, 1
+.pl:
+    mov esi, r14d
+    xor edx, edx
+    xor ecx, ecx
+    mov r8d, 8
+    mov r9d, 8
+    lea r10, [rsp + RL_T]
+    lea r11, [rsp + RL_L]
+    call edges
+    mov r15d, eax
+    mov rax, [rbx + H_CUR]
+    movsxd rsi, dword [rax + PIC_CSTRIDE]
+    mov rdi, [rax + PIC_U]
+    cmp r14d, 1
+    je .u
+    mov rdi, [rax + PIC_V]
+.u:
+    mov eax, [rbx + H_MB_Y]
+    shl eax, 3
+    imul rax, rsi
+    add rdi, rax
+    mov eax, [rbx + H_MB_X]
+    lea rdi, [rdi + rax * 8]
+    mov edx, [rbx + H_INTRA_CHROMA]
+    lea rcx, [rsp + RL_T]
+    lea r8, [rsp + RL_L]
+    mov r9d, r15d
+    and r9d, 1
+    shr r15d, 1
+    and r15d, 1
+    sub rsp, 16
+    mov [rsp], r15d
+    call pred_chroma
+    add rsp, 16
+    inc r14d
+    cmp r14d, 3
+    jl .pl
+    add rsp, RL_SZ
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; dequant(rdi H, rsi m)
+FN(dequant)
+dequant:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 136
+    mov rbx, rdi
+    mov r12d, [rsi + MBI_TYPE]
+    xor r13d, r13d
+    test r12d, 15
+    setnz r13b                      ; intra
+    mov r14d, [rbx + H_MB_QP]
+    test r12d, 4
+    jz .ac
+    ; DC di I16: trasformata di Hadamard 4x4
+    xor ecx, ecx
+.hr:
+    movsx eax, word [rbx + H_DC + rcx * 8]
+    movsx edx, word [rbx + H_DC + rcx * 8 + 2]
+    movsx r8d, word [rbx + H_DC + rcx * 8 + 4]
+    movsx r9d, word [rbx + H_DC + rcx * 8 + 6]
+    lea r10d, [rax + rdx]           ; a + b
+    mov r11d, eax
+    sub r11d, edx                   ; a - b
+    lea ebp, [r8 + r9]              ; d + e
+    mov r15d, r8d
+    sub r15d, r9d                   ; d - e
+    mov rdi, rcx
+    shl rdi, 4
+    lea eax, [r10 + rbp]
+    mov [rsp + rdi], eax
+    mov eax, r10d
+    sub eax, ebp
+    mov [rsp + rdi + 4], eax
+    mov eax, r11d
+    sub eax, r15d
+    mov [rsp + rdi + 8], eax
+    lea eax, [r11 + r15]
+    mov [rsp + rdi + 12], eax
+    inc ecx
+    cmp ecx, 4
+    jl .hr
+    imul eax, r14d, 64
+    mov r8d, [rbx + H_DQ4 + rax]    ; dq4[0][qp][0]
+    xor ecx, ecx
+.hc:
+    mov eax, [rsp + rcx * 4]
+    mov edx, [rsp + rcx * 4 + 16]
+    mov r9d, [rsp + rcx * 4 + 32]
+    mov r10d, [rsp + rcx * 4 + 48]
+    lea r11d, [rax + rdx]
+    sub eax, edx
+    lea ebp, [r9 + r10]
+    sub r9d, r10d
+    ; f[j] = ab+de, f[4+j] = ab-de, f[8+j] = (a-b)-(d-e), f[12+j] = (a-b)+(d-e)
+    lea edx, [r11 + rbp]
+    imul edx, r8d
+    add edx, 32
+    sar edx, 6
+    mov edi, ecx
+    shl edi, 5
+    mov [rbx + H_COEF + rdi], dx
+    mov edx, r11d
+    sub edx, ebp
+    imul edx, r8d
+    add edx, 32
+    sar edx, 6
+    mov [rbx + H_COEF + rdi + 4 * 32], dx
+    mov edx, eax
+    sub edx, r9d
+    imul edx, r8d
+    add edx, 32
+    sar edx, 6
+    mov [rbx + H_COEF + rdi + 8 * 32], dx
+    lea edx, [rax + r9]
+    imul edx, r8d
+    add edx, 32
+    sar edx, 6
+    mov [rbx + H_COEF + rdi + 12 * 32], dx
+    inc ecx
+    cmp ecx, 4
+    jl .hc
+    pxor xmm0, xmm0
+    movdqu [rbx + H_DC], xmm0
+    movdqu [rbx + H_DC + 16], xmm0
+.ac:
+    cmp dword [rbx + H_T8X8], 0
+    je .q4
+    mov eax, r13d
+    xor eax, 1
+    imul eax, eax, 52
+    add eax, r14d
+    shl eax, 8                      ; * 64 * 4
+    lea r8, [rbx + H_DQ8 + rax]
+    xor ecx, ecx
+.q8:
+    movsx eax, word [rbx + H_COEF + rcx * 2]
+    test eax, eax
+    jz .q8n
+    mov edx, ecx
+    and edx, 63
+    imul eax, [r8 + rdx * 4]
+    add eax, 32
+    sar eax, 6
+    mov [rbx + H_COEF + rcx * 2], ax
+.q8n:
+    inc ecx
+    cmp ecx, 256
+    jl .q8
+    jmp .chroma
+.q4:
+    mov eax, r13d
+    xor eax, 1
+    imul eax, eax, 3 * 52
+    add eax, r14d
+    shl eax, 6
+    lea r8, [rbx + H_DQ4 + rax]
+    xor ecx, ecx
+.q4l:
+    movsx eax, word [rbx + H_COEF + rcx * 2]
+    test eax, eax
+    jz .q4n
+    mov edx, ecx
+    and edx, 15
+    jnz .q4m
+    test r12d, 4
+    jnz .q4n
+.q4m:
+    imul eax, [r8 + rdx * 4]
+    add eax, 8
+    sar eax, 4
+    mov [rbx + H_COEF + rcx * 2], ax
+.q4n:
+    inc ecx
+    cmp ecx, 256
+    jl .q4l
+.chroma:
+    xor r15d, r15d                  ; c
+.cl:
+    mov eax, r15d
+    imul eax, eax, 52
+    add eax, r14d
+    mov eax, [rbx + H_CHROMA_QP + rax * 4]     ; qpc
+    lea edx, [r15 + 4]
+    test r13d, r13d
+    jz .cq
+    lea edx, [r15 + 1]
+.cq:
+    imul edx, edx, 52
+    add eax, edx
+    shl eax, 6
+    lea r8, [rbx + H_DQ4 + rax]     ; q
+    mov edi, r15d
+    shl edi, 5
+    lea r9, [rbx + H_DC + 32 + rdi] ; d
+    mov edi, r15d
+    shl edi, 7
+    lea r10, [rbx + H_COEF + 512 + rdi]     ; cf
+    movsx eax, word [r9]
+    movsx edx, word [r9 + 2]
+    movsx ecx, word [r9 + 4]
+    movsx r11d, word [r9 + 6]
+    mov edi, eax
+    or edi, edx
+    or edi, ecx
+    or edi, r11d
+    jz .cac
+    lea ebp, [rax + rdx]            ; d0 + d1
+    sub eax, edx                    ; d0 - d1
+    lea edx, [rcx + r11]            ; d2 + d3
+    sub ecx, r11d                   ; d2 - d3
+    mov r11d, [r8]
+    lea edi, [rbp + rdx]
+    imul edi, r11d
+    sar edi, 5
+    mov [r10], di
+    lea edi, [rax + rcx]
+    imul edi, r11d
+    sar edi, 5
+    mov [r10 + 32], di
+    mov edi, ebp
+    sub edi, edx
+    imul edi, r11d
+    sar edi, 5
+    mov [r10 + 64], di
+    mov edi, eax
+    sub edi, ecx
+    imul edi, r11d
+    sar edi, 5
+    mov [r10 + 96], di
+    mov qword [r9], 0
+.cac:
+    xor ecx, ecx
+.cal:
+    test ecx, 15
+    jz .can
+    movsx eax, word [r10 + rcx * 2]
+    test eax, eax
+    jz .can
+    mov edx, ecx
+    and edx, 15
+    imul eax, [r8 + rdx * 4]
+    add eax, 8
+    sar eax, 4
+    mov [r10 + rcx * 2], ax
+.can:
+    inc ecx
+    cmp ecx, 64
+    jl .cal
+    inc r15d
+    cmp r15d, 2
+    jl .cl
+    add rsp, 136
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; add_residual(rdi H, rsi m)
+FN(add_residual)
+add_residual:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8
+    mov rbx, rdi
+    mov rax, [rbx + H_CUR]
+    movsxd rbp, dword [rax + PIC_STRIDE]
+    test dword [rsi + MBI_TYPE], 3
+    jnz .chroma
+    mov r12, [rax + PIC_Y]
+    mov eax, [rbx + H_MB_Y]
+    shl eax, 4
+    imul rax, rbp
+    add r12, rax
+    mov eax, [rbx + H_MB_X]
+    shl eax, 4
+    add r12, rax
+    cmp dword [rbx + H_T8X8], 0
+    je .b4
+    xor r13d, r13d
+.b8:
+    mov edi, r13d
+    shl edi, 7
+    lea rdi, [rbx + H_COEF + rdi]
+    mov ecx, 128
+    call nzblk
+    test eax, eax
+    jz .b8n
+    mov rdx, rdi
+    mov eax, r13d
+    shr eax, 1
+    shl eax, 3
+    imul rax, rbp
+    mov ecx, r13d
+    and ecx, 1
+    shl ecx, 3
+    add rax, rcx
+    lea rdi, [r12 + rax]
+    mov esi, ebp
+    call idct8_add
+.b8n:
+    inc r13d
+    cmp r13d, 4
+    jl .b8
+    jmp .chroma
+.b4:
+    xor r13d, r13d
+.b4l:
+    mov edi, r13d
+    shl edi, 5
+    lea rdi, [rbx + H_COEF + rdi]
+    mov ecx, 32
+    call nzblk
+    test eax, eax
+    jz .b4n
+    mov rdx, rdi
+    mov eax, r13d
+    shr eax, 2
+    shl eax, 2
+    imul rax, rbp
+    mov ecx, r13d
+    and ecx, 3
+    lea rax, [rax + rcx * 4]
+    lea rdi, [r12 + rax]
+    mov esi, ebp
+    call idct4_add
+.b4n:
+    inc r13d
+    cmp r13d, 16
+    jl .b4l
+.chroma:
+    mov rax, [rbx + H_CUR]
+    movsxd rbp, dword [rax + PIC_CSTRIDE]
+    xor r14d, r14d                  ; piano
+.pl:
+    mov rax, [rbx + H_CUR]
+    mov r12, [rax + PIC_U]
+    test r14d, r14d
+    jz .u
+    mov r12, [rax + PIC_V]
+.u:
+    mov eax, [rbx + H_MB_Y]
+    shl eax, 3
+    imul rax, rbp
+    add r12, rax
+    mov eax, [rbx + H_MB_X]
+    lea r12, [r12 + rax * 8]
+    xor r13d, r13d
+.cb:
+    mov edi, r14d
+    shl edi, 2
+    add edi, r13d
+    shl edi, 5
+    lea rdi, [rbx + H_COEF + 512 + rdi]
+    mov ecx, 32
+    call nzblk
+    test eax, eax
+    jz .cbn
+    mov rdx, rdi
+    mov eax, r13d
+    shr eax, 1
+    shl eax, 2
+    imul rax, rbp
+    mov ecx, r13d
+    and ecx, 1
+    lea rax, [rax + rcx * 4]
+    lea rdi, [r12 + rax]
+    mov esi, ebp
+    call idct4_add
+.cbn:
+    inc r13d
+    cmp r13d, 4
+    jl .cb
+    inc r14d
+    cmp r14d, 2
+    jl .pl
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
 %include "h264dsp.asm"
