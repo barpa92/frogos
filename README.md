@@ -715,11 +715,24 @@ solo syscall e protocollo Wayland grezzo): ~128 KiB strippato.
   tolto). `media.asm` scarica il file e fa la tabella dei fotogrammi/pacchetti, un processo figlio decodifica
   da dove serve (anche dopo `currentTime = x`) e suona su `/dev/dsp` con la frequenza e i canali del file
   (la finestra resta viva). `canPlayType` dice il vero (`audio/mpeg` "maybe", con `codecs=mp3` "probably";
-  `audio/ogg; codecs=opus` "probably"; Vorbis, AAC/MP4 e FLAC ""), e `load()` prova i `<source>` in ordine
+  `audio/ogg; codecs=opus` "probably"; `audio/aac` e `audio/mp4; codecs="mp4a.40.2"` (anche .5, .29)
+  "probably", `audio/mp4` senza codec "maybe", `video/mp4` con video ""; FLAC ""), e `load()` prova i `<source>` in ordine
   passando al seguente se uno non si apre. Prove: `girino --pcm FILE > pcm` (s16le, quello che suonerebbe
   `<audio>`), `python3 tools/mp3test.py` (21 file generati con ffmpeg: identici a minimp3, stessa lunghezza
-  di ffmpeg e differenza massima 1). Mancano Ogg Vorbis (`vorbis.asm` per ora e' vuoto: `vorbis_ok = 0`),
-  AAC/M4A (contenitore MP4 e decodificatore AAC) e FLAC; il volume (`volume`) non si applica.
+  di ffmpeg e differenza massima 1). Manca FLAC; il volume (`volume`) non si applica.
+- **AAC e MP4**: `aac.asm` (AAC-LC), `aacsbr.asm` (SBR, HE-AAC) e `aacps.asm` (stereo parametrico,
+  HE-AACv2) decodificano fino a 8 canali da 8 a 96 kHz, con PCE, ADTS o pacchetti grezzi. Sono tradotti
+  funzione per funzione da un modello in C (`tools/aac/`, scritto seguendo la norma e FFmpeg, in double)
+  e danno gli stessi campioni del modello bit per bit; contro FFmpeg la differenza e' al piu' 1 (SNR
+  97-112 dB). `mp4.asm` legge MP4/M4A/MOV/3GP in memoria o dal descrittore (pread: vanno bene anche file di
+  qualche GB): tracce (avc1/avc3/hev1/hvc1/mp4a con avcC/hvcC/ASC), tabelle dei campioni, frammenti
+  (moof/trun), lista di edit (il "priming" dell'AAC), metadati iTunes (titolo, artista, album, copertina);
+  l'interfaccia e' descritta in testa al file (la usa anche Raganella). `<audio>` suona .aac e .m4a/.mp4
+  con audio AAC (5.1 e 7.1 ridotti a stereo, 88,2/96 kHz dimezzati per `/dev/dsp`); in `<video>` di un MP4
+  per ora si sente solo l'audio. Prove: `girino --aac FILE > pcm` (s16le, tutti i canali), `girino --mp4
+  FILE` (tracce, metadati, una riga per campione), `python3 tools/aactest.py [--fate CARTELLA]`
+  (modello C, ffmpeg, ffprobe). Mancano: AAC Main/LTP/SSR, CCE, fotogrammi di 960 campioni, SBR
+  "sottocampionato" (esce al doppio della frequenza), ER/LD/ELD/USAC; MediaSource con MP4 frammentato.
   `<audio controls>` e' un pulsante (clic: suona/ferma); senza controls non si vede.
 - **Video**: `<video>` con file WebM e codec VP8 (senza audio, per ora). `webm.asm` legge il contenitore
   (EBML, anche con dimensioni sconosciute) e fa la tabella dei fotogrammi; `vp8.asm` e' un decodificatore
