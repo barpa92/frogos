@@ -71,10 +71,13 @@ static const int MaxDpbMbs[][2] = {{9,396},{10,396},{11,900},{12,2376},{13,2376}
 
 /* VLC CAVLC: tabelle di ricerca costruite dai codici della specifica */
 typedef struct { uint8_t len, val; } VLC;
-static VLC ct_lut[5][1 << 16];          /* coeff_token: colonne 0..4 (nC 0-2, 2-4, 4-8, 8+, -1) */
-static VLC tz_lut[15][1 << 9];          /* total_zeros 4x4, tzVlcIndex 1..15 */
-static VLC tzc_lut[3][1 << 3];          /* total_zeros DC croma 2x2 */
-static VLC rb_lut[7][1 << 11];          /* run_before, zerosLeft 1..6, >6 */
+/* tabelle "zeri iniziali": voce [zeri * 16 + 4 bit dopo il primo 1]; 30 tabelle:
+   0..4 coeff_token (nC 0-2, 2-4, 4-8, 8+, -1), 5..19 total_zeros 4x4, 20..22 total_zeros DC croma, 23..29 run_before */
+#define T_CT 0
+#define T_TZ 5
+#define T_TZC 20
+#define T_RB 23
+VLC vlc_tab[30][256];
 static const char *tz_code[15][16] = {
  {"1","011","010","0011","0010","00011","00010","000011","000010","0000011","0000010","00000011","00000010","000000011","000000010","000000001"},
  {"111","110","101","100","011","0101","0100","0011","0010","00011","00010","000011","000010","000001","000000"},
@@ -97,34 +100,54 @@ static const char *rb_code[7][15] = {
  {"11","10","011","010","001","000"},{"11","000","001","011","010","101","100"},
  {"111","110","101","100","011","010","001","0001","00001","000001","0000001","00000001","000000001","0000000001","00000000001"}};
 
-static void vlc_add(VLC *lut, int bits, const char *code, int val)
+void vlc_add(VLC *t, const char *code, int val)
 {
-    int n = strlen(code), c = 0;
-    for (int i = 0; i < n; i++) c = c * 2 + (code[i] - '0');
-    for (int i = 0; i < (1 << (bits - n)); i++) {
-        lut[(c << (bits - n)) | i].len = n;
-        lut[(c << (bits - n)) | i].val = val;
+    int n = strlen(code), lz = 0;
+    while (lz < n && code[lz] == '0') lz++;
+    if (lz == n) {                          /* codice di soli zeri */
+        for (int z = lz; z < 16; z++) for (int i = 0; i < 16; i++) t[z * 16 + i].len = n, t[z * 16 + i].val = val;
+        return;
+    }
+    int sb = n - lz - 1, v = 0;
+    if (sb > 4) { fprintf(stderr, "vlc troppo lungo\n"); exit(1); }
+    for (int i = lz + 1; i < n; i++) v = v * 2 + (code[i] - '0');
+    for (int i = 0; i < (1 << (4 - sb)); i++) {
+        t[lz * 16 + (v << (4 - sb)) + i].len = n;
+        t[lz * 16 + (v << (4 - sb)) + i].val = val;
     }
 }
 
+static inline uint64_t br_peek64(BR *b);
+/* legge un codice con una tabella a zeri iniziali */
+static inline int vlc_read(BR *b, const VLC *t)
+{
+    uint64_t v = br_peek64(b);
+    int lz = v ? __builtin_clzll(v) : 64;
+    if (lz > 15) lz = 15;
+    VLC e = t[lz * 16 + (int)((v << (lz + 1)) >> 60)];
+    if (!e.len) return -1;
+    b->pos += e.len;
+    return e.val;
+}
+
 static int tables_ready;
-static void init_tables(void)
+void init_tables(void)
 {
     if (tables_ready) return;
     tables_ready = 1;
     for (int c = 0; c < 5; c++)
         for (int t1 = 0; t1 < 4; t1++)
             for (int tc = 0; tc < 17; tc++)
-                if (ct_code[c][t1][tc]) vlc_add(ct_lut[c], 16, ct_code[c][t1][tc], tc * 4 + t1);
+                if (c != 3 && ct_code[c][t1][tc]) vlc_add(vlc_tab[T_CT + c], ct_code[c][t1][tc], tc * 4 + t1);
     for (int t = 0; t < 15; t++)
         for (int z = 0; z < 16; z++)
-            if (tz_code[t][z]) vlc_add(tz_lut[t], 9, tz_code[t][z], z);
+            if (tz_code[t][z]) vlc_add(vlc_tab[T_TZ + t], tz_code[t][z], z);
     for (int t = 0; t < 3; t++)
         for (int z = 0; z < 4; z++)
-            if (tzc_code[t][z]) vlc_add(tzc_lut[t], 3, tzc_code[t][z], z);
+            if (tzc_code[t][z]) vlc_add(vlc_tab[T_TZC + t], tzc_code[t][z], z);
     for (int t = 0; t < 7; t++)
         for (int z = 0; z < 15; z++)
-            if (rb_code[t][z]) vlc_add(rb_lut[t], 11, rb_code[t][z], z);
+            if (rb_code[t][z]) vlc_add(vlc_tab[T_RB + t], rb_code[t][z], z);
     /* zigzag 8x8 (tabella 8-14): diagonali alternate */
     int i = 0;
     for (int s = 0; s < 15; s++)
@@ -167,7 +190,7 @@ static inline int32_t br_se(BR *b)
 static inline int br_more(BR *b) { return b->pos < b->end; }
 
 /* copia il NAL togliendo i byte di emulazione (00 00 03) e trova il bit di stop */
-static void nal_unescape(H *h, const uint8_t *d, int64_t n)
+void nal_unescape(H *h, const uint8_t *d, int64_t n)
 {
     if (h->rbsp_cap < n + 64) {
         free(h->rbsp);
@@ -188,7 +211,7 @@ static void nal_unescape(H *h, const uint8_t *d, int64_t n)
 }
 
 /* =========================================================================== SPS, PPS */
-static void scaling_list(BR *b, uint8_t *l, int n, int *present)
+void scaling_list(BR *b, uint8_t *l, int n, int *present)
 {
     int last = 8, next = 8;
     *present = 1;
@@ -202,7 +225,7 @@ static void scaling_list(BR *b, uint8_t *l, int n, int *present)
     }
 }
 
-static void hrd(BR *b)
+void hrd(BR *b)
 {
     int n = br_ue(b) + 1;
     br_bits(b, 8);
@@ -210,7 +233,7 @@ static void hrd(BR *b)
     br_bits(b, 20);
 }
 
-static int parse_sps(H *h)
+int parse_sps(H *h)
 {
     BR *b = &h->br;
     SPS s;
@@ -294,7 +317,7 @@ static int parse_sps(H *h)
     return 0;
 }
 
-static int parse_pps(H *h)
+int parse_pps(H *h)
 {
     BR *b = &h->br;
     PPS q;
@@ -341,7 +364,7 @@ static int parse_pps(H *h)
 }
 
 /* matrici di quantizzazione effettive (regole di ripiego A e B, tabella 7-2) e tabelle di scala */
-static void setup_dequant(H *h)
+void setup_dequant(H *h)
 {
     SPS *s = h->s;
     PPS *q = h->p;
@@ -397,7 +420,7 @@ static void setup_dequant(H *h)
 }
 
 /* =========================================================================== intestazione della fetta */
-static int parse_slice_header(H *h, SH *sh, int nut, int nri)
+int parse_slice_header(H *h, SH *sh, int nut, int nri)
 {
     BR *b = &h->br;
     memset(sh, 0, offsetof(SH, mmco));
@@ -517,21 +540,21 @@ static int parse_slice_header(H *h, SH *sh, int nut, int nri)
 }
 
 /* =========================================================================== figure e riferimenti */
-static void *zalloc(size_t n)
+void *zalloc(size_t n)
 {
     void *p = calloc(1, n);
     if (!p) { fprintf(stderr, "h264: memoria esaurita\n"); exit(1); }
     return p;
 }
 
-static void pic_release_mem(Pic *p)
+void pic_release_mem(Pic *p)
 {
     free(p->mem);
     free(p->mv[0]); free(p->mv[1]); free(p->refi[0]); free(p->refi[1]); free(p->refid[0]); free(p->refid[1]);
     memset(p, 0, sizeof *p);
 }
 
-static Pic *pic_alloc(H *h)
+Pic *pic_alloc(H *h)
 {
     Pic *p = 0;
     for (int i = 0; i < MAXPIC; i++)
@@ -571,7 +594,7 @@ static Pic *pic_alloc(H *h)
 }
 
 /* consegna un fotogramma al chiamante */
-static void output_pic(H *h, Pic *p)
+void output_pic(H *h, Pic *p)
 {
     p->output = 0;
     p->held = 1;
@@ -579,7 +602,7 @@ static void output_pic(H *h, Pic *p)
     if (!p->ref) p->used = 0;
 }
 
-static int dpb_fullness(H *h)
+int dpb_fullness(H *h)
 {
     int n = 0;
     for (int i = 0; i < MAXPIC; i++)
@@ -588,7 +611,7 @@ static int dpb_fullness(H *h)
 }
 
 /* "bumping" (C.4.5.3): mostra il fotogramma con il POC piu' piccolo; 0 se non c'e' */
-static int bump(H *h)
+int bump(H *h)
 {
     Pic *best = 0;
     for (int i = 0; i < MAXPIC; i++) {
@@ -600,7 +623,7 @@ static int bump(H *h)
     return 1;
 }
 
-static void free_unused(H *h)
+void free_unused(H *h)
 {
     for (int i = 0; i < MAXPIC; i++) {
         Pic *p = &h->pics[i];
@@ -608,14 +631,14 @@ static void free_unused(H *h)
     }
 }
 
-static void unmark_all(H *h)
+void unmark_all(H *h)
 {
     for (int i = 0; i < MAXPIC; i++)
         if (&h->pics[i] != h->cur) h->pics[i].ref = 0;
 }
 
 /* finestra scorrevole (8.2.5.3) */
-static void sliding_window(H *h)
+void sliding_window(H *h)
 {
     int ns = 0, nl = 0;
     Pic *old = 0;
@@ -630,7 +653,7 @@ static void sliding_window(H *h)
     if (ns + nl >= MAX(h->s->max_num_ref_frames, 1) && ns > 0) old->ref = 0;
 }
 
-static void calc_frame_num_wrap(H *h, int frame_num)
+void calc_frame_num_wrap(H *h, int frame_num)
 {
     for (int i = 0; i < MAXPIC; i++) {
         Pic *p = &h->pics[i];
@@ -640,7 +663,7 @@ static void calc_frame_num_wrap(H *h, int frame_num)
 }
 
 /* marcatura adattiva (8.2.5.4) */
-static void mmco(H *h, SH *sh)
+void mmco(H *h, SH *sh)
 {
     Pic *cur = h->cur;
     int curnum = sh->frame_num;
@@ -695,12 +718,12 @@ static void mmco(H *h, SH *sh)
 }
 
 /* liste iniziali (8.2.4.2) e modifica (8.2.4.3) per i fotogrammi */
-static int cmp_picnum_desc(const void *a, const void *b) { return (*(Pic **)b)->frame_num_wrap - (*(Pic **)a)->frame_num_wrap; }
-static int cmp_lt_asc(const void *a, const void *b) { return (*(Pic **)a)->long_term_idx - (*(Pic **)b)->long_term_idx; }
-static int cmp_poc_desc(const void *a, const void *b) { return (*(Pic **)b)->poc - (*(Pic **)a)->poc; }
-static int cmp_poc_asc(const void *a, const void *b) { return (*(Pic **)a)->poc - (*(Pic **)b)->poc; }
+int cmp_picnum_desc(const void *a, const void *b) { return (*(Pic **)b)->frame_num_wrap - (*(Pic **)a)->frame_num_wrap; }
+int cmp_lt_asc(const void *a, const void *b) { return (*(Pic **)a)->long_term_idx - (*(Pic **)b)->long_term_idx; }
+int cmp_poc_desc(const void *a, const void *b) { return (*(Pic **)b)->poc - (*(Pic **)a)->poc; }
+int cmp_poc_asc(const void *a, const void *b) { return (*(Pic **)a)->poc - (*(Pic **)b)->poc; }
 
-static void init_lists(H *h, SH *sh)
+void init_lists(H *h, SH *sh)
 {
     Pic *st[MAXPIC], *lt[MAXPIC];
     int ns = 0, nl = 0;
@@ -775,16 +798,16 @@ static void init_lists(H *h, SH *sh)
 }
 
 /* =========================================================================== inizio e fine di una figura */
-static void deblock_picture(H *h);
-static void pad_picture(H *h, Pic *p);
+void deblock_picture(H *h);
+void pad_picture(H *h, Pic *p);
 
-static void flush_all(H *h)
+void flush_all(H *h)
 {
     while (bump(h)) {}
     for (int i = 0; i < MAXPIC; i++) if (&h->pics[i] != h->cur) h->pics[i].used = 0, h->pics[i].ref = 0;
 }
 
-static int activate_sps(H *h, int id)
+int activate_sps(H *h, int id)
 {
     SPS *s = &h->sps[id];
     int w = s->mb_width * 16, ht = s->mb_height * 16;
@@ -815,7 +838,7 @@ static int activate_sps(H *h, int id)
 }
 
 /* POC (8.2.1) */
-static void compute_poc(H *h, SH *sh, Pic *p)
+void compute_poc(H *h, SH *sh, Pic *p)
 {
     SPS *s = h->s;
     int fno = 0;
@@ -861,7 +884,7 @@ static void compute_poc(H *h, SH *sh, Pic *p)
 }
 
 /* fotogrammi "non esistenti" per i salti di frame_num (8.2.5.2) */
-static void fill_gap(H *h, SH *sh)
+void fill_gap(H *h, SH *sh)
 {
     if (sh->idr || sh->frame_num == h->prev_ref_frame_num) return;
     int unused = (h->prev_ref_frame_num + 1) % h->max_frame_num;
@@ -894,7 +917,7 @@ static void fill_gap(H *h, SH *sh)
     }
 }
 
-static void start_picture(H *h, SH *sh)
+void start_picture(H *h, SH *sh)
 {
     activate_sps(h, h->pps[sh->pps_id].sps_id);
     if (!sh->idr && h->prev_ref_frame_num >= 0) fill_gap(h, sh);
@@ -917,7 +940,7 @@ static void start_picture(H *h, SH *sh)
     if (getenv("H264DBG")) fprintf(stderr, "pic fn %d poc %d type %d ref %d idr %d\n", sh->frame_num, p->poc, sh->slice_type, sh->nal_ref_idc, sh->idr);
 }
 
-static void finish_picture(H *h)
+void finish_picture(H *h)
 {
     if (!h->pic_started) return;
     h->pic_started = 0;
@@ -986,7 +1009,7 @@ static void finish_picture(H *h)
 }
 
 /* =========================================================================== CABAC (9.3) */
-static void cabac_init_ctx(H *h)
+void cabac_init_ctx(H *h)
 {
     int k = h->sh.slice_type == SL_I || h->sh.slice_type == SL_SI ? 0 : h->sh.cabac_init_idc + 1;
     int qp = clip3(0, 51, h->p->pic_init_qp + h->sh.qp_delta);
@@ -997,7 +1020,7 @@ static void cabac_init_ctx(H *h)
     }
 }
 
-static void cabac_init_engine(H *h)
+void cabac_init_engine(H *h)
 {
     BR *b = &h->br;
     b->pos = (b->pos + 7) & ~7;
@@ -1049,7 +1072,7 @@ static inline int cabac_terminate(H *h)
 }
 
 /* =========================================================================== CAVLC (9.2) */
-static int cavlc_block(H *h, int16_t *coef, const uint8_t *scan, int start, int end, int maxnum, int nc)
+int cavlc_block(H *h, int16_t *coef, const uint8_t *scan, int start, int end, int maxnum, int nc)
 {
     BR *b = &h->br;
     int col = nc < 0 ? 4 : nc < 2 ? 0 : nc < 4 ? 1 : nc < 8 ? 2 : 3;
@@ -1061,11 +1084,10 @@ static int cavlc_block(H *h, int16_t *coef, const uint8_t *scan, int start, int 
         if (v == 3) total = 0, t1 = 0;
         else if (total > 16) return -1;
     } else {
-        VLC e = ct_lut[col][br_peek(b, 16)];
-        if (!e.len) return -1;
-        b->pos += e.len;
-        total = e.val >> 2;
-        t1 = e.val & 3;
+        int e = vlc_read(b, vlc_tab[T_CT + col]);
+        if (e < 0) return -1;
+        total = e >> 2;
+        t1 = e & 3;
     }
     if (total == 0) return 0;
     if (total > maxnum) return -1;
@@ -1087,22 +1109,17 @@ static int cavlc_block(H *h, int16_t *coef, const uint8_t *scan, int start, int 
     int zeros = 0;
     if (total < end - start + 1) {
         if (maxnum == 4) {
-            VLC e = tzc_lut[total - 1][br_peek(b, 3)];
-            b->pos += e.len;
-            zeros = e.val;
+            zeros = vlc_read(b, vlc_tab[T_TZC + total - 1]);
+            if (zeros < 0) return -1;
         } else {
-            VLC e = tz_lut[total - 1][br_peek(b, 9)];
-            if (!e.len) return -1;
-            b->pos += e.len;
-            zeros = e.val;
+            zeros = vlc_read(b, vlc_tab[T_TZ + total - 1]);
+            if (zeros < 0) return -1;
         }
     }
     for (int i = 0; i < total - 1; i++) {
         if (zeros > 0) {
-            VLC e = rb_lut[MIN(zeros, 7) - 1][br_peek(b, 11)];
-            if (!e.len) return -1;
-            b->pos += e.len;
-            run[i] = e.val;
+            run[i] = vlc_read(b, vlc_tab[T_RB + MIN(zeros, 7) - 1]);
+            if (run[i] < 0) return -1;
             zeros -= run[i];
             if (zeros < 0) return -1;
         } else run[i] = 0;
@@ -1123,7 +1140,7 @@ static const int sig_base[6] = {105, 120, 134, 149, 152, 402};
 static const int last_base[6] = {166, 181, 195, 210, 213, 417};
 static const int abs_base[6] = {227, 237, 247, 257, 266, 426};
 
-static int cabac_block(H *h, int16_t *coef, const uint8_t *scan, int cat, int maxnum, int cbf_inc, int start)
+int cabac_block(H *h, int16_t *coef, const uint8_t *scan, int cat, int maxnum, int cbf_inc, int start)
 {
     if (cat != 5 && !cabac_decision(h, cbf_base[cat] + cbf_inc)) return 0;
     int sig[64], n = 0;
@@ -1159,7 +1176,7 @@ static int cabac_block(H *h, int16_t *coef, const uint8_t *scan, int cat, int ma
 }
 
 /* =========================================================================== trasformate inverse (8.5.12, 8.5.13) */
-static void idct4_add(uint8_t *dst, int stride, int16_t *c)
+void idct4_add(uint8_t *dst, int stride, int16_t *c)
 {
     int t[16];
     for (int i = 0; i < 4; i++) {           /* righe */
@@ -1176,7 +1193,7 @@ static void idct4_add(uint8_t *dst, int stride, int16_t *c)
     memset(c, 0, 16 * sizeof *c);
 }
 
-static void idct8_1d(int *d, int s)     /* s = passo fra gli elementi */
+void idct8_1d(int *d, int s)     /* s = passo fra gli elementi */
 {
     int d0 = d[0], d1 = d[s], d2 = d[2 * s], d3 = d[3 * s], d4 = d[4 * s], d5 = d[5 * s], d6 = d[6 * s], d7 = d[7 * s];
     int e0 = d0 + d4, e1 = -d3 + d5 - d7 - (d7 >> 1), e2 = d0 - d4, e3 = d1 + d7 - d3 - (d3 >> 1);
@@ -1187,7 +1204,7 @@ static void idct8_1d(int *d, int s)     /* s = passo fra gli elementi */
     d[4 * s] = f6 - f1; d[5 * s] = f4 - f3; d[6 * s] = f2 - f5; d[7 * s] = f0 - f7;
 }
 
-static void idct8_add(uint8_t *dst, int stride, int16_t *c)
+void idct8_add(uint8_t *dst, int stride, int16_t *c)
 {
     int t[64];
     for (int i = 0; i < 64; i++) t[i] = c[i];
@@ -1200,7 +1217,7 @@ static void idct8_add(uint8_t *dst, int stride, int16_t *c)
 
 /* =========================================================================== predizione intra (8.3) */
 /* T[-1..15]: riga sopra (T[-1] = angolo), L[-1..15]: colonna a sinistra (L[-1] = angolo) */
-static void pred_nxn(uint8_t *dst, int stride, int n, int mode, const int *T, const int *L, int availT, int availL)
+void pred_nxn(uint8_t *dst, int stride, int n, int mode, const int *T, const int *L, int availT, int availL)
 {
 #define P(x, y) dst[(y) * stride + (x)]
     for (int y = 0; y < n; y++)
@@ -1261,7 +1278,7 @@ static void pred_nxn(uint8_t *dst, int stride, int n, int mode, const int *T, co
 }
 
 /* 16x16 luma (n = 16) e croma 8x8 (n = 8); modi luma: 0 V, 1 H, 2 DC, 3 piano */
-static void pred_16(uint8_t *dst, int stride, int mode, const int *T, const int *L, int availT, int availL)
+void pred_16(uint8_t *dst, int stride, int mode, const int *T, const int *L, int availT, int availL)
 {
     int v = 128, s = 0;
     if (mode == 2) {
@@ -1283,7 +1300,7 @@ static void pred_16(uint8_t *dst, int stride, int mode, const int *T, const int 
 }
 
 /* croma 8x8: 0 DC, 1 H, 2 V, 3 piano */
-static void pred_chroma(uint8_t *dst, int stride, int mode, const int *T, const int *L, int availT, int availL)
+void pred_chroma(uint8_t *dst, int stride, int mode, const int *T, const int *L, int availT, int availL)
 {
     if (mode == 0) {
         for (int by = 0; by < 2; by++)
@@ -1319,7 +1336,7 @@ static void pred_chroma(uint8_t *dst, int stride, int mode, const int *T, const 
 }
 
 /* filtro dei campioni di riferimento per l'intra 8x8 (8.3.2.2.1) */
-static void filter8(int *T, int *L, int availT, int availL, int availD, int availC)
+void filter8(int *T, int *L, int availT, int availL, int availD, int availC)
 {
     int t[17], l[9];
     (void)availC;
@@ -1345,21 +1362,24 @@ static void filter8(int *T, int *L, int availT, int availL, int availD, int avai
 }
 
 /* =========================================================================== predizione inter (8.4.2) */
-static inline int refpix(const uint8_t *pl, int stride, int w, int h, int x, int y)
-{
-    return pl[clip3(0, h - 1, y) * stride + clip3(0, w - 1, x)];
-}
 #define TAP6(a, b, c, d, e, f) ((a) - 5 * (b) + 20 * (c) + 20 * (d) - 5 * (e) + (f))
 
-static void mc_luma(Pic *r, uint8_t *dst, int ds, int x0, int y0, int bw, int bh, int mvx, int mvy)
+/* copia un blocco w x h che parte da (x, y) limitando le coordinate al piano (pw x ph) */
+void emu_edge(uint8_t *dst, int ds, const uint8_t *pl, int ps, int pw, int ph, int x, int y, int w, int h)
 {
-    int W = r->w, Hh = r->h, s = r->stride;
-    const uint8_t *pl = r->y;
-    int xf = mvx & 3, yf = mvy & 3;
-    for (int y = 0; y < bh; y++)
-        for (int x = 0; x < bw; x++) {
-            int xi = x0 + x + (mvx >> 2), yi = y0 + y + (mvy >> 2);
-#define G(dx, dy) refpix(pl, s, W, Hh, xi + (dx), yi + (dy))
+    for (int j = 0; j < h; j++) {
+        const uint8_t *row = pl + clip3(0, ph - 1, y + j) * ps;
+        for (int i = 0; i < w; i++) dst[j * ds + i] = row[clip3(0, pw - 1, x + i)];
+    }
+}
+
+/* interpolazione del luma (8.4.2.2.1): src = campione intero, servono 2 campioni prima e 3 dopo */
+void mc_luma_blk(uint8_t *dst, int ds, const uint8_t *src, int ss, int w, int h, int xf, int yf)
+{
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            const uint8_t *g = src + y * ss + x;
+#define G(dx, dy) g[(dy) * ss + (dx)]
 #define B1(dx, dy) TAP6(G(dx - 2, dy), G(dx - 1, dy), G(dx, dy), G(dx + 1, dy), G(dx + 2, dy), G(dx + 3, dy))
 #define H1(dx, dy) TAP6(G(dx, dy - 2), G(dx, dy - 1), G(dx, dy), G(dx, dy + 1), G(dx, dy + 2), G(dx, dy + 3))
 #define J1(dx, dy) TAP6(B1(dx, dy - 2), B1(dx, dy - 1), B1(dx, dy), B1(dx, dy + 1), B1(dx, dy + 2), B1(dx, dy + 3))
@@ -1389,71 +1409,91 @@ static void mc_luma(Pic *r, uint8_t *dst, int ds, int x0, int y0, int bw, int bh
         }
 }
 
-static void mc_chroma(Pic *r, int pl_i, uint8_t *dst, int ds, int x0, int y0, int bw, int bh, int mvx, int mvy)
+/* croma bilineare (8.4.2.2.2): src = campione intero, serve un campione dopo */
+void mc_chroma_blk(uint8_t *dst, int ds, const uint8_t *src, int ss, int w, int h, int xf, int yf)
 {
-    int W = r->w / 2, Hh = r->h / 2, s = r->cstride;
-    const uint8_t *pl = pl_i ? r->v : r->u;
-    int xf = mvx & 7, yf = mvy & 7;
-    for (int y = 0; y < bh; y++)
-        for (int x = 0; x < bw; x++) {
-            int xi = x0 + x + (mvx >> 3), yi = y0 + y + (mvy >> 3);
-            int A = refpix(pl, s, W, Hh, xi, yi), B = refpix(pl, s, W, Hh, xi + 1, yi);
-            int C = refpix(pl, s, W, Hh, xi, yi + 1), D = refpix(pl, s, W, Hh, xi + 1, yi + 1);
-            dst[y * ds + x] = ((8 - xf) * (8 - yf) * A + xf * (8 - yf) * B + (8 - xf) * yf * C + xf * yf * D + 32) >> 6;
+    int a = (8 - xf) * (8 - yf), b = xf * (8 - yf), c = (8 - xf) * yf, d = xf * yf;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            const uint8_t *g = src + y * ss + x;
+            dst[y * ds + x] = (a * g[0] + b * g[1] + c * g[ss] + d * g[ss + 1] + 32) >> 6;
+        }
+}
+
+/* combina le predizioni (8.4.2.3): wm 0 predefinita, 1 pesata; l0, l1 = blocchi (passo 16) o 0 */
+void put_pred(uint8_t *dst, int ds, const uint8_t *p0, const uint8_t *p1, int w, int h,
+              int logwd, int w0, int w1, int o0, int o1, int wm)
+{
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++) {
+            int v;
+            if (p0 && p1) {
+                int a = p0[y * 16 + x], b = p1[y * 16 + x];
+                if (!wm) v = (a + b + 1) >> 1;
+                else v = clip1(((a * w0 + b * w1 + (1 << logwd)) >> (logwd + 1)) + ((o0 + o1 + 1) >> 1));
+            } else {
+                int s = p0 ? p0[y * 16 + x] : p1[y * 16 + x], ww = p0 ? w0 : w1, oo = p0 ? o0 : o1;
+                if (!wm) v = s;
+                else if (logwd >= 1) v = clip1(((s * ww + (1 << (logwd - 1))) >> logwd) + oo);
+                else v = clip1(s * ww + oo);
+            }
+            dst[y * ds + x] = v;
         }
 }
 
 /* predice una partizione (x, y, w, h in campioni di luma dentro il MB) e scrive nella figura */
-static void mc_part(H *h, int x, int y, int w, int ht, int ref0, int ref1, const int16_t *mv0, const int16_t *mv1)
+void mc_part(H *h, int x, int y, int w, int ht, int ref0, int ref1, const int16_t *mv0, const int16_t *mv1)
 {
     Pic *cur = h->cur;
-    int X = h->mb_x * 16 + x, Y = h->mb_y * 16 + ht * 0 + h->mb_y * 0 + y;
-    Y = h->mb_y * 16 + y;
-    uint8_t *dY = cur->y + Y * cur->stride + X;
-    uint8_t *dC[2] = {cur->u + (Y / 2) * cur->cstride + X / 2, cur->v + (Y / 2) * cur->cstride + X / 2};
-    uint8_t p[2][3][256];
-    int use[2] = {ref0 >= 0, ref1 >= 0};
+    int X = h->mb_x * 16 + x, Y = h->mb_y * 16 + y;
+    uint8_t p[2][3][256], emu[32 * 24];
     int refi[2] = {ref0, ref1};
     const int16_t *mv[2] = {mv0, mv1};
     for (int l = 0; l < 2; l++) {
-        if (!use[l]) continue;
+        if (refi[l] < 0) continue;
         Pic *r = h->list[l][refi[l]];
-        mc_luma(r, p[l][0], 16, X, Y, w, ht, mv[l][0], mv[l][1]);
-        mc_chroma(r, 0, p[l][1], 16, X / 2, Y / 2, w / 2, ht / 2, mv[l][0], mv[l][1]);
-        mc_chroma(r, 1, p[l][2], 16, X / 2, Y / 2, w / 2, ht / 2, mv[l][0], mv[l][1]);
+        int mx = mv[l][0], my = mv[l][1];
+        int sx = X + (mx >> 2) - 2, sy = Y + (my >> 2) - 2;
+        const uint8_t *src;
+        int ss = r->stride;
+        if (sx >= -PADY && sy >= -PADY && sx + w + 5 <= r->w + PADY && sy + ht + 5 <= r->h + PADY)
+            src = r->y + (sy + 2) * ss + sx + 2;
+        else {
+            emu_edge(emu, 32, r->y, ss, r->w, r->h, sx, sy, w + 5, ht + 5);
+            src = emu + 2 * 32 + 2;
+            ss = 32;
+        }
+        mc_luma_blk(p[l][0], 16, src, ss, w, ht, mx & 3, my & 3);
+        int cx = X / 2 + (mx >> 3), cy = Y / 2 + (my >> 3), cw = w / 2, ch = ht / 2;
+        for (int c = 0; c < 2; c++) {
+            const uint8_t *pl = c ? r->v : r->u;
+            int cs = r->cstride;
+            if (cx >= -PADY / 2 && cy >= -PADY / 2 && cx + cw + 1 <= r->w / 2 + PADY / 2 && cy + ch + 1 <= r->h / 2 + PADY / 2)
+                src = pl + cy * cs + cx;
+            else {
+                emu_edge(emu, 32, pl, cs, r->w / 2, r->h / 2, cx, cy, cw + 1, ch + 1);
+                src = emu;
+                cs = 32;
+            }
+            mc_chroma_blk(p[l][1 + c], 16, src, cs, cw, ch, mx & 7, my & 7);
+        }
     }
-    int wmode = 0;              /* 0 predefinita, 1 esplicita, 2 implicita */
-    if (h->sh.slice_type == SL_B) wmode = h->p->weighted_bipred_idc;
-    else wmode = h->p->weighted_pred;
-    if (wmode == 2 && !(use[0] && use[1])) wmode = 0;
+    int wmode = h->sh.slice_type == SL_B ? h->p->weighted_bipred_idc : h->p->weighted_pred;
+    if (wmode == 2 && !(ref0 >= 0 && ref1 >= 0)) wmode = 0;
     for (int c = 0; c < 3; c++) {
-        int bw = c ? w / 2 : w, bh = c ? ht / 2 : ht;
-        uint8_t *d = c ? dC[c - 1] : dY;
-        int ds = c ? cur->cstride : cur->stride;
         int logwd = 0, w0 = 1, w1 = 1, o0 = 0, o1 = 0;
         if (wmode == 1) {
             logwd = c ? h->sh.chroma_log2_wd : h->sh.luma_log2_wd;
-            if (use[0]) { w0 = h->sh.wt[0][ref0][c][0]; o0 = h->sh.wt[0][ref0][c][1]; }
-            if (use[1]) { w1 = h->sh.wt[1][ref1][c][0]; o1 = h->sh.wt[1][ref1][c][1]; }
+            if (ref0 >= 0) { w0 = h->sh.wt[0][ref0][c][0]; o0 = h->sh.wt[0][ref0][c][1]; }
+            if (ref1 >= 0) { w1 = h->sh.wt[1][ref1][c][0]; o1 = h->sh.wt[1][ref1][c][1]; }
         } else if (wmode == 2) {
             logwd = 5;
             w0 = h->implicit_w[ref0][ref1];
             w1 = 64 - w0;
         }
-        for (int yy = 0; yy < bh; yy++)
-            for (int xx = 0; xx < bw; xx++) {
-                int a = p[0][c][yy * 16 + xx], b = p[1][c][yy * 16 + xx], v;
-                if (use[0] && use[1]) {
-                    if (wmode == 0) v = (a + b + 1) >> 1;
-                    else v = clip1(((a * w0 + b * w1 + (1 << logwd)) >> (logwd + 1)) + ((o0 + o1 + 1) >> 1));
-                } else {
-                    int s = use[0] ? a : b, ww = use[0] ? w0 : w1, oo = use[0] ? o0 : o1;
-                    if (wmode == 0) v = s;
-                    else if (logwd >= 1) v = clip1(((s * ww + (1 << (logwd - 1))) >> logwd) + oo);
-                    else v = clip1(s * ww + oo);
-                }
-                d[yy * ds + xx] = v;
-            }
+        uint8_t *d = c == 0 ? cur->y + Y * cur->stride + X : (c == 1 ? cur->u : cur->v) + (Y / 2) * cur->cstride + X / 2;
+        put_pred(d, c ? cur->cstride : cur->stride, ref0 >= 0 ? p[0][c] : 0, ref1 >= 0 ? p[1][c] : 0,
+                 c ? w / 2 : w, c ? ht / 2 : ht, logwd, w0, w1, o0, o1, wmode != 0);
     }
 }
 
@@ -1462,7 +1502,7 @@ static void mc_part(H *h, int x, int y, int w, int ht, int ref0, int ref1, const
 #define NA (-2)                 /* non disponibile */
 #define NNZ_NA 0x80
 
-static void fill_caches(H *h)
+void fill_caches(H *h)
 {
     int a = h->mb_addr, w = h->mb_w, sl = h->slice_num;
     MBI *mbi = h->mbi;
@@ -1536,15 +1576,15 @@ static void fill_caches(H *h)
     }
 }
 
-static void fill_rect8(int8_t *c, int x, int y, int w, int ht, int v)
+void fill_rect8(int8_t *c, int x, int y, int w, int ht, int v)
 {
     for (int j = 0; j < ht; j++) for (int i = 0; i < w; i++) c[CI(x + i, y + j)] = v;
 }
-static void fill_mv(int16_t (*c)[2], int x, int y, int w, int ht, int mx, int my)
+void fill_mv(int16_t (*c)[2], int x, int y, int w, int ht, int mx, int my)
 {
     for (int j = 0; j < ht; j++) for (int i = 0; i < w; i++) c[CI(x + i, y + j)][0] = mx, c[CI(x + i, y + j)][1] = my;
 }
-static void fill_mvd(uint8_t (*c)[2], int x, int y, int w, int ht, int mx, int my)
+void fill_mvd(uint8_t (*c)[2], int x, int y, int w, int ht, int mx, int my)
 {
     mx = MIN(iabs(mx), 255);
     my = MIN(iabs(my), 255);
@@ -1552,7 +1592,7 @@ static void fill_mvd(uint8_t (*c)[2], int x, int y, int w, int ht, int mx, int m
 }
 
 /* predizione del vettore (8.4.1.3); shape: 0 mediana, 1 16x8 sopra, 2 16x8 sotto, 3 8x16 sinistra, 4 8x16 destra */
-static void pred_mv(H *h, int l, int ref, int x, int y, int w, int shape, int *mx, int *my)
+void pred_mv(H *h, int l, int ref, int x, int y, int w, int shape, int *mx, int *my)
 {
     int8_t *rc = h->ref_cache[l];
     int16_t (*mc)[2] = h->mv_cache[l];
@@ -1576,7 +1616,7 @@ static void pred_mv(H *h, int l, int ref, int x, int y, int w, int shape, int *m
     *my = median(mA[1], mB[1], mC[1]);
 }
 
-static void pred_pskip(H *h, int *mx, int *my)
+void pred_pskip(H *h, int *mx, int *my)
 {
     int8_t *rc = h->ref_cache[0];
     int16_t (*mc)[2] = h->mv_cache[0];
@@ -1590,7 +1630,7 @@ static void pred_pskip(H *h, int *mx, int *my)
 static inline int min_pos(int a, int b) { return a >= 0 && b >= 0 ? MIN(a, b) : MAX(a, b); }
 
 /* moto del blocco co-locato: blocco 4x4 raster b */
-static void colocated(H *h, int b, int *ref, int *mx, int *my, int *refid)
+void colocated(H *h, int b, int *ref, int *mx, int *my, int *refid)
 {
     Pic *c = h->list[1][0];
     int m = h->mb_addr, b8 = (b >> 3) * 2 + ((b & 3) >> 1);
@@ -1603,7 +1643,7 @@ static void colocated(H *h, int b, int *ref, int *mx, int *my, int *refid)
 }
 
 /* calcola il moto diretto dei blocchi 8x8 indicati da mask e lo scrive nella cache */
-static void pred_direct(H *h, int mask)
+void pred_direct(H *h, int mask)
 {
     int inf = h->s->direct_8x8_inference;
     if (h->sh.direct_spatial) {
@@ -1674,7 +1714,7 @@ static void pred_direct(H *h, int mask)
 }
 
 /* =========================================================================== elementi sintattici */
-static int cabac_intra_type(H *h, int base, int islice)
+int cabac_intra_type(H *h, int base, int islice)
 {
     if (islice) {
         int inc = (h->mA && !(h->mA->type & (MB_I4 | MB_I8))) + (h->mB && !(h->mB->type & (MB_I4 | MB_I8)));
@@ -1697,7 +1737,7 @@ static int cabac_intra_type(H *h, int base, int islice)
 }
 
 /* mb_type: I 0..25; P 0..4, intra 5..30; B 0..22, intra 23..48 */
-static int read_mb_type(H *h)
+int read_mb_type(H *h)
 {
     int st = h->sh.slice_type;
     if (!h->p->cabac) return br_ue(&h->br);
@@ -1724,7 +1764,7 @@ static int read_mb_type(H *h)
     return bits - 4;
 }
 
-static int read_sub_type(H *h)
+int read_sub_type(H *h)
 {
     if (!h->p->cabac) return br_ue(&h->br);
     if (h->sh.slice_type == SL_P) {
@@ -1745,7 +1785,7 @@ static int read_sub_type(H *h)
     return t;
 }
 
-static int read_ref(H *h, int l, int x, int y)
+int read_ref(H *h, int l, int x, int y)
 {
     int n = h->sh.num_ref_idx_active[l];
     if (!h->p->cabac) {
@@ -1764,7 +1804,7 @@ static int read_ref(H *h, int l, int x, int y)
     return r;
 }
 
-static int read_mvd(H *h, int l, int comp, int x, int y)
+int read_mvd(H *h, int l, int comp, int x, int y)
 {
     if (!h->p->cabac) return br_se(&h->br);
     int base = comp ? 47 : 40;
@@ -1782,7 +1822,7 @@ static int read_mvd(H *h, int l, int comp, int x, int y)
     return cabac_bypass(h) ? -v : v;
 }
 
-static int read_cbp(H *h, int intra)
+int read_cbp(H *h, int intra)
 {
     if (!h->p->cabac) {
         int k = br_ue(&h->br);
@@ -1813,7 +1853,7 @@ static int read_cbp(H *h, int intra)
     return cbp;
 }
 
-static int read_dqp(H *h)
+int read_dqp(H *h)
 {
     if (!h->p->cabac) return br_se(&h->br);
     if (!cabac_decision(h, 60 + (h->last_dqp != 0))) return 0;
@@ -1822,14 +1862,14 @@ static int read_dqp(H *h)
     return k & 1 ? (k + 1) >> 1 : -(k >> 1);
 }
 
-static int read_t8x8(H *h)
+int read_t8x8(H *h)
 {
     if (!h->p->cabac) return br_bit(&h->br);
     int inc = (h->mA && h->mA->t8x8) + (h->mB && h->mB->t8x8);
     return cabac_decision(h, 399 + inc);
 }
 
-static int read_chroma_mode(H *h)
+int read_chroma_mode(H *h)
 {
     if (!h->p->cabac) return br_ue(&h->br);
     int inc = (h->mA && (h->mA->type & MB_INTRA) && !(h->mA->type & MB_PCM) && h->mA->cpm) +
@@ -1840,7 +1880,7 @@ static int read_chroma_mode(H *h)
     return 3;
 }
 
-static int read_ipm(H *h, int pred)
+int read_ipm(H *h, int pred)
 {
     int flag, rem;
     if (!h->p->cabac) {
@@ -1861,7 +1901,7 @@ static int read_ipm(H *h, int pred)
 /* =========================================================================== residuo (7.3.5.3) */
 static const uint8_t ident[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
 
-static int nc_of(H *h, int plane, int x, int y)
+int nc_of(H *h, int plane, int x, int y)
 {
     int a = h->nnz_cache[plane][CI(x - 1, y)], b = h->nnz_cache[plane][CI(x, y - 1)];
     if (a != NNZ_NA && b != NNZ_NA) return (a + b + 1) >> 1;
@@ -1870,21 +1910,21 @@ static int nc_of(H *h, int plane, int x, int y)
     return 0;
 }
 
-static int cbf_inc(H *h, int plane, int x, int y, int intra)
+int cbf_inc(H *h, int plane, int x, int y, int intra)
 {
     int a = h->nnz_cache[plane][CI(x - 1, y)], b = h->nnz_cache[plane][CI(x, y - 1)];
     int ca = a == NNZ_NA ? intra : a != 0, cb = b == NNZ_NA ? intra : b != 0;
     return ca + 2 * cb;
 }
 
-static int dc_inc(H *h, int bit, int intra)
+int dc_inc(H *h, int bit, int intra)
 {
     int ca = h->mA ? (h->mA->type & MB_PCM ? 1 : (h->mA->dcf >> bit) & 1) : intra;
     int cb = h->mB ? (h->mB->type & MB_PCM ? 1 : (h->mB->dcf >> bit) & 1) : intra;
     return ca + 2 * cb;
 }
 
-static int residual(H *h, MBI *m)
+int residual(H *h, MBI *m)
 {
     int cabac = h->p->cabac, intra = (m->type & MB_INTRA) != 0, i16 = m->type & MB_I16;
     int cbp = h->cbp, n;
@@ -1956,11 +1996,11 @@ static int residual(H *h, MBI *m)
 }
 
 /* =========================================================================== ricostruzione */
-static int intra_ok(H *h, MBI *m) { return m && (!h->p->constrained_intra_pred || (m->type & MB_INTRA)); }
+int intra_ok(H *h, MBI *m) { return m && (!h->p->constrained_intra_pred || (m->type & MB_INTRA)); }
 
 static const uint8_t blk_order[16] = {0, 1, 4, 5, 2, 3, 6, 7, 8, 9, 12, 13, 10, 11, 14, 15}; /* indice -> raster */
 
-static void get_edges(H *h, int plane, int x0, int y0, int n, int *T, int *L, int *aT, int *aL, int *aD, int *aC, int mbn)
+void get_edges(H *h, int plane, int x0, int y0, int n, int *T, int *L, int *aT, int *aL, int *aD, int *aC, int mbn)
 {
     /* x0, y0 dentro il MB; mbn = larghezza del MB nel piano (16 o 8) */
     Pic *c = h->cur;
@@ -1979,7 +2019,7 @@ static void get_edges(H *h, int plane, int x0, int y0, int n, int *T, int *L, in
     T[-1] = L[-1] = *aD ? p[-st - 1] : 128;
 }
 
-static void recon_intra_luma(H *h, MBI *m)
+void recon_intra_luma(H *h, MBI *m)
 {
     Pic *c = h->cur;
     int st = c->stride;
@@ -2020,7 +2060,7 @@ static void recon_intra_luma(H *h, MBI *m)
     }
 }
 
-static void dequant(H *h, MBI *m)
+void dequant(H *h, MBI *m)
 {
     int intra = (m->type & MB_INTRA) != 0, qp = h->mb_qp;
     if (m->type & MB_I16) {
@@ -2061,7 +2101,7 @@ static void dequant(H *h, MBI *m)
     }
 }
 
-static void add_residual(H *h, MBI *m)
+void add_residual(H *h, MBI *m)
 {
     Pic *c = h->cur;
     int st = c->stride, cs = c->cstride;
@@ -2091,7 +2131,7 @@ static void add_residual(H *h, MBI *m)
     }
 }
 
-static void recon_intra_chroma(H *h)
+void recon_intra_chroma(H *h)
 {
     Pic *c = h->cur;
     int Tb[34], Lb[18], *T = Tb + 1, *L = Lb + 1, aT, aL, aD, aC;
@@ -2103,7 +2143,7 @@ static void recon_intra_chroma(H *h)
 }
 
 /* scrive il macroblocco nelle strutture della figura */
-static void store_mb(H *h, MBI *m)
+void store_mb(H *h, MBI *m)
 {
     Pic *c = h->cur;
     int a = h->mb_addr;
@@ -2150,9 +2190,9 @@ static void store_mb(H *h, MBI *m)
 }
 
 /* =========================================================================== macroblocco (7.3.5) */
-static void inter_pred_mb(H *h, MBI *m);
+void inter_pred_mb(H *h, MBI *m);
 
-static int decode_mb(H *h, int skip)
+int decode_mb(H *h, int skip)
 {
     MBI *m = &h->mbi[h->mb_addr];
     int st = h->sh.slice_type;
@@ -2367,20 +2407,39 @@ static int decode_mb(H *h, int skip)
     return 0;
 }
 
-static void inter_pred_mb(H *h, MBI *m)
+void mc_cache(H *h, int x, int y, int w, int ht)    /* x, y, w, h in blocchi 4x4 */
 {
-    (void)m;
-    /* blocchi 4x4 uguali vicini si potrebbero unire; il risultato non cambia */
-    for (int y = 0; y < 4; y++)
-        for (int x = 0; x < 4; x++) {
-            int i = CI(x, y);
-            int r0 = h->ref_cache[0][i], r1 = h->ref_cache[1][i];
-            mc_part(h, x * 4, y * 4, 4, 4, r0, r1, h->mv_cache[0][i], h->mv_cache[1][i]);
+    int i = CI(x, y);
+    mc_part(h, x * 4, y * 4, w * 4, ht * 4, h->ref_cache[0][i], h->ref_cache[1][i], h->mv_cache[0][i], h->mv_cache[1][i]);
+}
+
+void inter_pred_mb(H *h, MBI *m)
+{
+    int st = h->sh.slice_type, inf = h->s->direct_8x8_inference;
+    if (m->type & MB_DIRECT) {
+        for (int b8 = 0; b8 < 4; b8++) {
+            int x = (b8 & 1) * 2, y = (b8 >> 1) * 2;
+            if (inf) mc_cache(h, x, y, 2, 2);
+            else for (int k = 0; k < 4; k++) mc_cache(h, x + (k & 1), y + (k >> 1), 1, 1);
+        }
+    } else if (m->type & MB_16x16) mc_cache(h, 0, 0, 4, 4);
+    else if (m->type & MB_16x8) { mc_cache(h, 0, 0, 4, 2); mc_cache(h, 0, 2, 4, 2); }
+    else if (m->type & MB_8x16) { mc_cache(h, 0, 0, 2, 4); mc_cache(h, 2, 0, 2, 4); }
+    else
+        for (int b8 = 0; b8 < 4; b8++) {
+            int x = (b8 & 1) * 2, y = (b8 >> 1) * 2;
+            int t = h->sub_type[b8];
+            int sub = st == SL_B ? b_sub[t][0] : p_sub[t][0];
+            if (st == SL_B && t == 0) sub = inf ? 0 : 3;
+            if (sub == 0) mc_cache(h, x, y, 2, 2);
+            else if (sub == 1) { mc_cache(h, x, y, 2, 1); mc_cache(h, x, y + 1, 2, 1); }
+            else if (sub == 2) { mc_cache(h, x, y, 1, 2); mc_cache(h, x + 1, y, 1, 2); }
+            else for (int k = 0; k < 4; k++) mc_cache(h, x + (k & 1), y + (k >> 1), 1, 1);
         }
 }
 
 /* =========================================================================== deblocking (8.7) */
-static int mv_bs(H *h, int mp, int bp, int mq, int bq)
+int mv_bs(H *h, int mp, int bp, int mq, int bq)
 {
     Pic *c = h->cur;
     int b8p = (bp >> 3) * 2 + ((bp & 3) >> 1), b8q = (bq >> 3) * 2 + ((bq & 3) >> 1);
@@ -2407,7 +2466,7 @@ static int mv_bs(H *h, int mp, int bp, int mq, int bq)
 #undef DIFF
 }
 
-static void filter_line(uint8_t *p, int step, int bs, int alpha, int beta, int ia, int chroma)
+void filter_line(uint8_t *p, int step, int bs, int alpha, int beta, int ia, int chroma)
 {
     int p0 = p[-step], p1 = p[-2 * step], q0 = p[0], q1 = p[step];
     if (!(iabs(p0 - q0) < alpha && iabs(p1 - p0) < beta && iabs(q1 - q0) < beta)) return;
@@ -2444,7 +2503,7 @@ static void filter_line(uint8_t *p, int step, int bs, int alpha, int beta, int i
     }
 }
 
-static void deblock_mb(H *h, int mb)
+void deblock_mb(H *h, int mb)
 {
     MBI *m = &h->mbi[mb];
     if (m->dbidc == 1 || m->slice < 0) return;
@@ -2509,16 +2568,35 @@ static void deblock_mb(H *h, int mb)
     }
 }
 
-static void deblock_picture(H *h)
+void deblock_picture(H *h)
 {
     for (int mb = 0; mb < h->mbs; mb++) deblock_mb(h, mb);
 }
 
-/* bordo per la compensazione del moto (il C la fa con le coordinate limitate: qui serve solo all'assembly) */
-static void pad_picture(H *h, Pic *p) { (void)h; (void)p; }
+/* bordo per la compensazione del moto: ripete i campioni dei lati (PADY luma, PADY/2 croma) */
+void pad_plane(uint8_t *pl, int st, int w, int h, int pad)
+{
+    for (int y = 0; y < h; y++) {
+        uint8_t *r = pl + y * st;
+        memset(r - pad, r[0], pad);
+        memset(r + w, r[w - 1], pad);
+    }
+    for (int y = 1; y <= pad; y++) {
+        memcpy(pl - y * st - pad, pl - pad, w + 2 * pad);
+        memcpy(pl + (h - 1 + y) * st - pad, pl + (h - 1) * st - pad, w + 2 * pad);
+    }
+}
+
+void pad_picture(H *h, Pic *p)
+{
+    (void)h;
+    pad_plane(p->y, p->stride, p->w, p->h, PADY);
+    pad_plane(p->u, p->cstride, p->w / 2, p->h / 2, PADY / 2);
+    pad_plane(p->v, p->cstride, p->w / 2, p->h / 2, PADY / 2);
+}
 
 /* =========================================================================== fetta */
-static int decode_slice(H *h)
+int decode_slice(H *h)
 {
     SH *sh = &h->sh;
     h->p = &h->pps[sh->pps_id];
@@ -2584,7 +2662,7 @@ static int decode_slice(H *h)
 }
 
 /* stesso fotogramma della fetta precedente? (7.4.1.2.4) */
-static int new_picture(H *h, SH *a)
+int new_picture(H *h, SH *a)
 {
     if (!h->pic_started) return 1;
     SH *b = &h->sh0;
@@ -2598,7 +2676,7 @@ static int new_picture(H *h, SH *a)
     return 0;
 }
 
-static int decode_nal(H *h, const uint8_t *d, int64_t n)
+int decode_nal(H *h, const uint8_t *d, int64_t n)
 {
     if (n < 1) return 0;
     int nri = (d[0] >> 5) & 3, nut = d[0] & 31;
@@ -2641,7 +2719,7 @@ H *h264_new(void)
     return h;
 }
 
-static void release_held(H *h)
+void release_held(H *h)
 {
     for (int i = 0; i < MAXPIC; i++) if (h->pics[i].held == 2) h->pics[i].held = 0;
 }
@@ -2707,7 +2785,7 @@ void h264_free(H *h)
 
 #ifndef NOMAIN
 /* h264c in.h264 out.yuv: scrive i fotogrammi in I420 (ritagliati) nell'ordine di uscita */
-static void write_frames(H *h, FILE *o, int *n)
+void write_frames(H *h, FILE *o, int *n)
 {
     Pic *p;
     while ((p = h264_frame(h))) {
