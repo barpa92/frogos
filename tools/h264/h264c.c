@@ -914,6 +914,7 @@ static void start_picture(H *h, SH *sh)
     h->slice_num = 0;
     h->sh0 = *sh;
     h->pic_started = 1;
+    if (getenv("H264DBG")) fprintf(stderr, "pic fn %d poc %d type %d ref %d idr %d\n", sh->frame_num, p->poc, sh->slice_type, sh->nal_ref_idc, sh->idr);
 }
 
 static void finish_picture(H *h)
@@ -942,6 +943,7 @@ static void finish_picture(H *h)
         cur->top_poc -= t;
         cur->bottom_poc -= t;
         cur->poc = 0;
+        cur->frame_num = 0;     /* dopo mmco 5 frame_num vale 0 (7.4.3) */
     }
     /* memoria del POC e di frame_num per la figura seguente */
     h->prev_mmco5 = cur->mmco5;
@@ -955,21 +957,17 @@ static void finish_picture(H *h)
         h->prev_ref_top_poc = cur->top_poc;
         if (cur->mmco5) h->poc_msb_prev = 0, h->poc_lsb_prev = cur->top_poc;
     }
-    /* memorizzazione nel DPB (C.4.4, C.4.5) */
-    h->cur = 0;
+    /* memorizzazione nel DPB (C.4.4, C.4.5); h->cur resta escluso dal conteggio */
     if (sh->idr && sh->no_output_of_prior_pics) {
         for (int i = 0; i < MAXPIC; i++)
             if (&h->pics[i] != cur) h->pics[i].used = 0, h->pics[i].output = 0;
     }
     free_unused(h);
     if (sh->idr || cur->mmco5) {
-        h->cur = cur;
         while (bump(h)) {}
         free_unused(h);
-        h->cur = 0;
     }
     cur->output = 1;
-    h->cur = cur;
     if (cur->ref) {
         while (dpb_fullness(h) >= h->dpb_size && bump(h)) {}
     } else {
