@@ -33,6 +33,7 @@ extern read_file, page_reset, cstr_len, parse_uint, img_decode, img_free
 extern out_str, out_cstr, out_num, out_char, out_flush
 extern pl_open, pl_stream, pl_video, pl_err_msg, pl_cname
 extern pl_acodec, pl_rate, pl_ch, pl_srcch, pl_an, pl_dur, pl_vcodec, pl_vw, pl_vh, pl_vn, pl_vpix
+extern pl_warn
 extern pl_title, pl_tlen, pl_artist, pl_arlen, pl_album, pl_allen, pl_cover, pl_covlen
 extern flac_scan, flac_frame, flac_raw, vorbis_raw, pl_rawch
 
@@ -74,11 +75,13 @@ s_appid:    db "raganella", 0
 s_sfx:      db " - Raganella", 0
 s_dsp:      db "/dev/dsp", 0
 s_none:     db "Nessun brano", 0
-s_hint:     db "raganella FILE o CARTELLA: MP3, Ogg Vorbis e Opus, FLAC, WAV, WebM", 0
+s_hint:     db "raganella FILE o CARTELLA: MP3, AAC/M4A, Ogg Vorbis e Opus, FLAC, WAV, WebM, MP4", 0
 s_nodsp:    db "  (senza scheda audio)", 0
 s_khz:      db " Hz  ", 0
 s_ch1:      db "mono", 0
 s_ch2:      db "stereo", 0
+s_chn:      db " canali", 0
+s_i_warn:   db "avviso ", 0
 s_sl:       db " / ", 0
 s_i_codec:  db "audio ", 0
 s_i_rate:   db " Hz, canali ", 0
@@ -427,6 +430,17 @@ print_info:
     mov al, 10
     call out_char
 .nv0:
+    mov rsi, [pl_warn]
+    test rsi, rsi
+    jz .nw
+    push rsi
+    lea rsi, [s_i_warn]
+    call out_cstr
+    pop rsi
+    call out_cstr
+    mov al, 10
+    call out_char
+.nw:
     lea rsi, [s_i_dur]
     call out_cstr
     mov eax, [pl_dur]
@@ -1552,6 +1566,11 @@ fmt_info:
     cmp dword [pl_srcch], 1
     je .c
     lea rsi, [s_ch2]
+    cmp dword [pl_srcch], 2
+    je .c
+    mov eax, [pl_srcch]         ; 5.1, 7.1...: "6 canali" (si sentono mescolati in stereo)
+    call tnum
+    lea rsi, [s_chn]
 .c:
     call tput
 .v:
@@ -1562,6 +1581,17 @@ fmt_info:
     call vname
     call tput
 .d:
+    mov rsi, [pl_warn]          ; per esempio: video H.264 non ancora supportato
+    test rsi, rsi
+    jz .d1
+    push rsi
+    mov al, ' '
+    call tchar
+    mov al, ' '
+    call tchar
+    pop rsi
+    call tput
+.d1:
     cmp dword [nodsp], 0
     je .r
     lea rsi, [s_nodsp]

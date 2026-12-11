@@ -22,22 +22,19 @@
 ;        pl_vcodec (VC_*), pl_vw, pl_vh, pl_vtab/pl_vn (16 byte: puntatore, byte, tempo in ms;
 ;        in ordine di decodifica), pl_vhdr/pl_vhlen (avcC per H.264); i metadati con pl_meta_*.
 ;
-;  MP4 (girino/mp4.asm, ramo aac-mp4): nella tabella c'e' gia' il posto ("ftyp" a +4) con
-;      mp4_probe/mp4_open qui sotto, che oggi rifiutano. Firma attesa del demuxer:
-;        mp4_parse(rdi = file, rsi = byte, rdx = tabella video o 0, rcx = tabella audio o 0)
-;          -> eax = campioni video, mp4_na = campioni audio, mp4_vw/mp4_vh, mp4_dur (ms),
-;             mp4_rate/mp4_ch (audio), mp4_asc/mp4_asclen (AudioSpecificConfig),
-;             mp4_avcc/mp4_avcclen (avcC), mp4_vcodec (1 = H.264), mp4_acodec (1 = AAC);
-;          tabelle come webm_parse: video in ms (presentazione), audio in campioni a mp4_rate.
-;      mp4_open allora: due passate di mp4_parse (conta, palloc, riempi) e copia nei campi pl_*.
+;  MP4 (girino/mp4.asm): open_mp4 apre il file in memoria con mp4_open (contesto pl_mp4,
+;      chiuso al file seguente), prende la prima traccia AAC e la prima video e copia la tabella
+;      dei campioni (mp4_sample) in pl_atab con l'inizio dts * frequenza / scala; il "priming"
+;      della lista di edit diventa pl_preskip; titolo, artista, album e copertina da MP_*.
+;  ADTS (.aac): open_adts conta i fotogrammi con aac_adts_len (anche dopo un ID3).
 ;
 ;  acodec_tab: per ogni AC_*: (inizia, decodifica, pre-rollio in campioni)
 ;      inizia() -> eax = 0 se pronto (legge pl_ahdr se serve);
 ;      decodifica(rdi = pacchetto, esi = byte, rdx = uscita s16) -> eax = campioni per canale
 ;      (0 = niente), ecx = canali; l'uscita ha posto per 65536 x 2 campioni.
-;      AAC (girino/aac.asm): aac_init(rdi = AudioSpecificConfig, esi = byte) -> eax = 0 se va,
-;        aac_frame(rdi = pacchetto, esi = byte, rdx = uscita s16) -> eax = campioni, ecx = canali:
-;        oggi aac_start/aac_packet qui sotto rendono 0 (non supportato).
+;      AAC (girino/aac.asm): aac_init/aac_decode con lo stato in aac_st; frequenza, canali e
+;        campioni per pacchetto (raddoppiati dall'SBR) dal primo pacchetto decodificato.
+;      Oltre 2 canali: dmix li mescola in stereo (pesi in dm_w), per tutti i codec.
 ;
 ;  vcodec_tab: per ogni VC_*: (e' chiave?, decodifica, piani, azzera)
 ;      chiave(rdi = pacchetto, esi = byte) -> eax = 1 se e' un fotogramma chiave;
@@ -56,9 +53,12 @@ default rel
 global pl_open, pl_stream, pl_video, pl_err_msg, pl_rawch
 global pl_acodec, pl_rate, pl_ch, pl_srcch, pl_atab, pl_an, pl_preskip, pl_end, pl_dur
 global pl_ahdr, pl_ahlen, pl_vcodec, pl_vw, pl_vh, pl_vtab, pl_vn, pl_vhdr, pl_vhlen, pl_vpix
+global pl_warn
 global pl_title, pl_tlen, pl_artist, pl_arlen, pl_album, pl_allen, pl_cover, pl_covlen, pl_cname
 
 extern palloc, read_file
+extern mp4_ctx_size, mp4_open, mp4_track, mp4_sample, mp4_close
+extern aac_state_size, aac_init, aac_decode, aac_adts_len
 extern mp3_scan, mp3_reset, mp3_frame, mp3_ch, mp3_hz, mp3_spf, mp3_skip, mp3_total
 extern ogg_scan, ogg_codec, ogg_ch, ogg_rate, ogg_preskip, ogg_end, ogg_join, ogg_hdr
 extern vorbis_ok, vorbis_start, vorbis_packet
@@ -85,6 +85,7 @@ VC_N        equ 4
 PE_OPEN     equ 1               ; errori di pl_open
 PE_FORMAT   equ 2
 PE_CODEC    equ 3
+PE_H264     equ 4
 WAV_CHUNK   equ 4096            ; campioni per "pacchetto" di un WAV
 
 section .rodata
@@ -94,7 +95,8 @@ demux_tab:
     dq is_flac, open_flac
     dq is_ogg, open_ogg
     dq is_webm, open_webm
-    dq mp4_probe, mp4_open
+    dq mp4_probe, open_mp4
+    dq is_adts, open_adts
     dq is_mp3, open_mp3         ; l'ultimo: l'MP3 non ha una firma sicura
     dq 0
 acodec_tab:                     ; inizia, decodifica, pre-rollio
@@ -104,7 +106,7 @@ acodec_tab:                     ; inizia, decodifica, pre-rollio
     dq opus_start, opus_packet, 3840
     dq vorb_start, vorb_packet, 0
     dq ac_ok, flac_packet, 0
-    dq aac_start, aac_packet, 2048
+    dq aac_start, aac_packet, 8192    ; AAC: due o piu' pacchetti prima (finestre, SBR)
 vcodec_tab:                     ; chiave, decodifica, piani, azzera
     dq vc_no, vc_no, vc_no, vc_nop
     dq vp8_key, vp8_dec, vp8_planes, vc_nop
@@ -119,10 +121,23 @@ s_opus:     db "Opus", 0
 s_vorbis:   db "Vorbis", 0
 s_flac:     db "FLAC", 0
 s_aac:      db "AAC", 0
-pl_err_msg: dq s_none, s_eopen, s_eformat, s_ecodec
+pl_err_msg: dq s_none, s_eopen, s_eformat, s_ecodec, s_eh264
 s_eopen:    db "non riesco ad aprire il file", 0
 s_eformat:  db "formato non riconosciuto", 0
 s_ecodec:   db "codifica non ancora supportata", 0
+align 4
+; pesi (sinistro, destro) x1024 per 3..8 canali, poi l'AAC a 4 (FL FR FC BC); e i divisori
+dm_w:       dw 1024,0, 0,1024, 724,724, 0,0, 0,0, 0,0, 0,0, 0,0          ; FL FR FC
+            dw 1024,0, 0,1024, 724,0, 0,724, 0,0, 0,0, 0,0, 0,0          ; FL FR BL BR
+            dw 1024,0, 0,1024, 724,724, 724,0, 0,724, 0,0, 0,0, 0,0      ; FL FR FC BL BR
+            dw 1024,0, 0,1024, 724,724, 0,0, 724,0, 0,724, 0,0, 0,0      ; 5.1
+            dw 1024,0, 0,1024, 724,724, 0,0, 512,512, 724,0, 0,724, 0,0  ; 6.1
+            dw 1024,0, 0,1024, 724,724, 0,0, 724,0, 0,724, 724,0, 0,724  ; 7.1
+            dw 1024,0, 0,1024, 724,724, 724,724, 0,0, 0,0, 0,0, 0,0      ; AAC 4.0
+dm_div:     dd 1748, 1748, 2472, 2472, 2984, 3196, 2472
+asc_rates:  dd 96000, 88200, 64000, 48000, 44100, 32000, 24000, 22050, 16000, 12000, 11025, 8000, 7350
+s_eh264:    db "video H.264 non ancora supportato", 0
+s_wvideo:   db "video non supportato (solo l'audio)", 0
 k_title:    db "TITLE=", 0
 k_artist:   db "ARTIST=", 0
 k_album:    db "ALBUM=", 0
@@ -130,6 +145,7 @@ k_pic:      db "METADATA_BLOCK_PICTURE=", 0
 
 section .data
 pl_rawch:   db 0                ; prove (--pcmraw): tutti i canali in uscita
+h264_ok:    db 0                ; 1 quando c'e' il decodificatore H.264 (h264.asm)
 section .bss
 alignb 8
 pl_data:    resq 1
@@ -165,6 +181,11 @@ pl_arlen:   resd 1
 pl_allen:   resd 1
 pl_covlen:  resd 1
 pl_spf:     resd 1
+pl_warn:    resq 1              ; avviso da mostrare (stringa C) o 0
+pl_mp4:     resb 2048           ; contesto di mp4.asm (mp4_ctx_size e' minore)
+pl_mp4on:   resd 1              ; 1 = pl_mp4 aperto (da chiudere col prossimo file)
+aac_st:     resq 1              ; stato del decodificatore AAC (mmap, una volta sola)
+aac_asc:    resb 2              ; AudioSpecificConfig fatto da frequenza e canali (senza esds)
 alignb 8
 vplanes:    resq 7
 mbuf:       resb 1536           ; titolo, artista, album in UTF-8
@@ -195,6 +216,13 @@ pl_open:
     pop qword [pl_vpix]
     mov dword [mbuf_n], 0
     mov dword [pl_vcur], -1
+    mov qword [pl_warn], 0
+    cmp dword [pl_mp4on], 0     ; un MP4 di prima: via le sue tabelle
+    je .nm
+    mov dword [pl_mp4on], 0
+    lea rdi, [pl_mp4]
+    call mp4_close
+.nm:
     mov [pl_data], r12
     mov [pl_len], r13
     mov eax, PE_FORMAT
@@ -252,6 +280,11 @@ pl_open:
     cmp dword [pl_an], 0
     jne .ok
     mov eax, PE_CODEC
+    mov rcx, [pl_warn]          ; solo un video H.264: lo si dice
+    lea rdx, [s_eh264]
+    cmp rcx, rdx
+    jne .out
+    mov eax, PE_H264
     jmp .out
 .ok:
     xor eax, eax
@@ -781,14 +814,555 @@ open_webm:
     pop rbx
     ret
 
-; ---------------------------------------------------------------- MP4 (posto per mp4.asm)
-mp4_probe:
+; ---------------------------------------------------------------- MP4 (mp4.asm) e AAC ADTS
+; Costanti di mp4.asm (vedi la sua intestazione)
+MP_MEM      equ 8
+MP_TITLE    equ 48
+MP_TITLEL   equ 56
+MP_ARTIST   equ 64
+MP_ARTISTL  equ 72
+MP_ALBUM    equ 80
+MP_ALBUML   equ 88
+MP_COVER    equ 96
+MP_COVERL   equ 104
+TK_TYPE     equ 4
+TK_CODEC    equ 8
+TK_SCALE    equ 12
+TK_DUR      equ 16
+TK_W        equ 24
+TK_H        equ 28
+TK_CH       equ 32
+TK_RATE     equ 36
+TK_OTI      equ 40
+TK_EXTRA    equ 48
+TK_EXTRAL   equ 56
+TK_NS       equ 60
+TK_ELST     equ 88
+S_OFF       equ 0
+S_DTS       equ 8
+S_SIZE      equ 16
+S_CTO       equ 20
+MS_FLAGS    equ 24
+
+mp4_probe:                      ; "ftyp" (o una scatola d'inizio dei MOV vecchi) a +4
     xor eax, eax
-    cmp dword [rdi + 4], 'ftyp'
-    sete al
+    mov ecx, [rdi + 4]
+    cmp ecx, 'ftyp'
+    je .y
+    cmp ecx, 'moov'
+    je .y
+    cmp ecx, 'wide'
+    je .y
+    cmp ecx, 'free'
+    je .y
+    cmp ecx, 'mdat'
+    jne .r
+.y:
+    mov eax, 1
+.r:
     ret
-mp4_open:                       ; vedi l'intestazione: da agganciare a mp4_parse
+
+; open_mp4: il file e' in memoria (resta li'): mp4.asm fa le tabelle, qui si copiano in pl_*
+open_mp4:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8
+    mov r12, rdi
+    mov r13, rsi
+    lea rdi, [pl_mp4]
+    mov esi, -1
+    mov rdx, r12
+    mov rcx, r13
+    call mp4_open
+    test eax, eax
+    jle .bad
+    mov dword [pl_mp4on], 1
+    mov ebp, eax                ; tracce
+    ; metadati iTunes: puntatori dentro il file
+    mov rax, [pl_mp4 + MP_TITLE]
+    mov [pl_title], rax
+    mov eax, [pl_mp4 + MP_TITLEL]
+    mov [pl_tlen], eax
+    mov rax, [pl_mp4 + MP_ARTIST]
+    mov [pl_artist], rax
+    mov eax, [pl_mp4 + MP_ARTISTL]
+    mov [pl_arlen], eax
+    mov rax, [pl_mp4 + MP_ALBUM]
+    mov [pl_album], rax
+    mov eax, [pl_mp4 + MP_ALBUML]
+    mov [pl_allen], eax
+    mov rax, [pl_mp4 + MP_COVER]
+    mov [pl_cover], rax
+    mov eax, [pl_mp4 + MP_COVERL]
+    mov [pl_covlen], eax
+    ; tracce: la prima AAC e il primo video
+    mov r14d, -1                ; audio
+    mov r15d, -1                ; video
+    xor ebx, ebx
+.t:
+    cmp ebx, ebp
+    jae .td
+    lea rdi, [pl_mp4]
+    mov esi, ebx
+    call mp4_track
+    test rax, rax
+    jz .tn
+    cmp dword [rax + TK_TYPE], 1
+    je .tv
+    cmp dword [rax + TK_TYPE], 2
+    jne .tn
+    test r14d, r14d
+    jns .tn
+    cmp dword [rax + TK_CODEC], 'mp4a'
+    jne .tn
+    mov ecx, [rax + TK_OTI]     ; 0x40 MPEG-4 AAC, 0x66-0x68 MPEG-2 AAC
+    cmp ecx, 0x40
+    je .ta
+    cmp ecx, 0x66
+    jb .tn
+    cmp ecx, 0x68
+    ja .tn
+.ta:
+    mov r14d, ebx
+    jmp .tn
+.tv:
+    test r15d, r15d
+    jns .tn
+    mov r15d, ebx
+.tn:
+    inc ebx
+    jmp .t
+.td:
+    test r14d, r14d
+    js .noa
+    mov edi, r14d
+    call mp4_audio
+.noa:
+    test r15d, r15d
+    js .ok
+    mov edi, r15d
+    call mp4_video
+.ok:
+    cmp dword [pl_an], 0
+    jne .ok1
+    cmp dword [pl_vn], 0
+    jne .ok1
+    cmp qword [pl_warn], 0      ; niente da suonare ne' da mostrare: pl_open dira' perche'
+    je .bad
+.ok1:
+    clc
+    jmp .out
+.bad:
     stc
+.out:
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
+    ret
+
+; mp4_audio: edi = traccia AAC -> pl_atab/pl_an e il resto (pl_an resta 0 se non si decodifica)
+mp4_audio:
+    push rbx
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r15d, edi
+    lea rdi, [pl_mp4]
+    mov esi, r15d
+    call mp4_track
+    mov rbx, rax
+    mov rax, [rbx + TK_EXTRA]   ; AudioSpecificConfig dall'esds
+    mov [pl_ahdr], rax
+    mov eax, [rbx + TK_EXTRAL]
+    mov [pl_ahlen], eax
+    test eax, eax
+    jnz .asc
+    call make_asc               ; senza esds: AAC-LC con frequenza e canali di stsd (come FFmpeg)
+    test eax, eax
+    jnz .r
+.asc:
+    mov r12d, [rbx + TK_NS]
+    test r12d, r12d
+    jz .r
+    mov dword [pl_acodec], AC_AAC
+    ; frequenza, canali e campioni per pacchetto in uscita: dal primo pacchetto con audio
+    ; (l'SBR raddoppia la frequenza, l'HE-AAC mono esce stereo)
+    call aac_start
+    test eax, eax
+    jnz .r
+    xor r13d, r13d
+.p:
+    cmp r13d, r12d
+    jae .r
+    cmp r13d, 16
+    jae .r
+    lea rdi, [pl_mp4]
+    mov esi, r15d
+    mov edx, r13d
+    call mp4_sample
+    inc r13d
+    test rax, rax
+    jz .p
+    mov rdi, [rax + S_OFF]
+    mov esi, [rax + S_SIZE]
+    lea rcx, [rdi + rsi]
+    cmp rcx, [pl_len]
+    ja .p
+    add rdi, [pl_data]
+    call aac_trial
+    jc .p
+    ; tabella dei pacchetti: inizio = dts * frequenza / scala
+    mov [pl_an], r12d
+    mov edi, r12d
+    shl rdi, 4
+    add rdi, 16
+    call palloc
+    mov [pl_atab], rax
+    mov r14, rax
+    xor r13d, r13d
+.f:
+    cmp r13d, r12d
+    jae .fd
+    lea rdi, [pl_mp4]
+    mov esi, r15d
+    mov edx, r13d
+    call mp4_sample
+    mov ecx, r13d
+    shl rcx, 4
+    add rcx, r14
+    mov qword [rcx], 0
+    mov dword [rcx + 8], 0
+    mov dword [rcx + 12], -1
+    test rax, rax
+    jz .fn
+    mov rdi, [rax + S_OFF]
+    mov esi, [rax + S_SIZE]
+    lea rdx, [rdi + rsi]
+    cmp rdx, [pl_len]
+    ja .fn
+    add rdi, [pl_data]
+    mov [rcx], rdi
+    mov [rcx + 8], esi
+    mov rax, [rax + S_DTS]
+    call to_rate
+    mov [rcx + 12], eax
+.fn:
+    inc r13d
+    jmp .f
+.fd:
+    mov rax, [rbx + TK_ELST]    ; "priming" dalla lista di edit
+    test rax, rax
+    jns .e
+    xor eax, eax
+.e:
+    call to_rate
+    mov [pl_preskip], eax
+    lea eax, [r12 - 1]          ; fine: l'ultimo pacchetto intero
+    shl rax, 4
+    mov eax, [r14 + rax + 12]
+    cmp eax, -1
+    jne .e1
+    mov eax, r12d
+    dec eax
+    imul eax, [pl_spf]
+.e1:
+    add eax, [pl_spf]
+    mov [pl_end], eax
+    call set_dur
+.r:
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+; to_rate: rax = tempo nella scala della traccia rbx -> eax = campioni a pl_rate (rcx conservato)
+to_rate:
+    push rcx
+    mov ecx, [pl_rate]
+    mul rcx
+    mov ecx, [rbx + TK_SCALE]
+    test ecx, ecx
+    jnz .d
+    mov ecx, [pl_rate]
+.d:
+    cmp rdx, rcx
+    jae .big
+    div rcx
+    cmp rax, 0x7FFFFFFF
+    jbe .r
+.big:
+    mov eax, 0x7FFFFFFF
+.r:
+    pop rcx
+    ret
+
+; make_asc: rbx = traccia -> eax = 0 e pl_ahdr/pl_ahlen su un ASC di 2 byte (AAC-LC), -1 se no
+make_asc:
+    mov eax, [rbx + TK_RATE]
+    lea rcx, [asc_rates]
+    xor edx, edx
+.l:
+    cmp eax, [rcx + rdx * 4]
+    je .f
+    inc edx
+    cmp edx, 13
+    jb .l
+    mov eax, -1
+    ret
+.f:
+    mov eax, [rbx + TK_CH]
+    cmp eax, 8
+    jne .c
+    mov eax, 7
+.c:
+    cmp eax, 1
+    jb .no
+    cmp eax, 7
+    ja .no
+    shl eax, 3                  ; 5 bit tipo (2) | 4 frequenza | 4 canali | 3 zeri
+    shl edx, 7
+    or eax, edx
+    or eax, 2 << 11
+    xchg al, ah
+    mov [aac_asc], ax
+    lea rax, [aac_asc]
+    mov [pl_ahdr], rax
+    mov dword [pl_ahlen], 2
+    xor eax, eax
+    ret
+.no:
+    mov eax, -1
+    ret
+
+; aac_trial: rdi = pacchetto, esi = byte -> pl_rate, pl_srcch, pl_spf dall'uscita; CF se niente
+aac_trial:
+    lea rcx, [pcm]
+    mov edx, esi
+    mov rsi, rdi
+    mov rdi, [aac_st]
+    call aac_decode
+    test eax, eax
+    jle .no
+    mov [pl_spf], eax
+    mov [pl_srcch], ecx
+    mov [pl_rate], edx
+    clc
+    ret
+.no:
+    stc
+    ret
+
+; mp4_video: edi = traccia video -> per ora solo l'avviso (H.264 non c'e' ancora)
+mp4_video:
+    lea rdi, [pl_mp4]
+    mov esi, edi
+    call mp4_track
+    lea rcx, [s_wvideo]
+    test rax, rax
+    jz .w
+    mov edx, [rax + TK_CODEC]
+    cmp edx, 'avc1'
+    je .h
+    cmp edx, 'avc3'
+    jne .w
+.h:
+    lea rcx, [s_eh264]
+.w:
+    mov [pl_warn], rcx
+    ret
+
+; ADTS: fotogrammi AAC con intestazione (.aac), anche dopo un'etichetta ID3
+adts_start:                     ; rdi = file, rsi = byte -> rax = primo fotogramma (scostamento)
+    xor eax, eax
+    cmp rsi, 10
+    jb .r
+    mov ecx, [rdi]
+    and ecx, 0xFFFFFF
+    cmp ecx, 'ID3'
+    jne .r
+    push rsi
+    call id3_size
+    pop rsi
+    cmp rax, rsi
+    jbe .r
+    mov rax, rsi
+.r:
+    ret
+
+is_adts:                        ; due intestazioni ADTS di fila
+    push rbx
+    push r12
+    push r13
+    mov r12, rdi
+    mov r13, rsi
+    call adts_start
+    mov rbx, rax
+    lea rdi, [r12 + rbx]
+    mov rsi, r13
+    sub rsi, rbx
+    call aac_adts_len
+    test eax, eax
+    jz .no
+    add rbx, rax
+    cmp rbx, r13
+    je .y                       ; un fotogramma solo
+    ja .no
+    lea rdi, [r12 + rbx]
+    mov rsi, r13
+    sub rsi, rbx
+    call aac_adts_len
+    test eax, eax
+    jz .no
+.y:
+    mov eax, 1
+    jmp .r
+.no:
+    xor eax, eax
+.r:
+    pop r13
+    pop r12
+    pop rbx
+    ret
+
+open_adts:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    sub rsp, 8
+    mov r12, rdi
+    mov r13, rsi
+    mov ecx, [rdi]
+    and ecx, 0xFFFFFF
+    cmp ecx, 'ID3'
+    jne .n
+    call id3_meta
+.n:
+    mov dword [pl_acodec], AC_AAC
+    mov qword [pl_ahdr], 0      ; la configurazione viene da ogni intestazione
+    mov dword [pl_ahlen], 0
+    call aac_start
+    test eax, eax
+    jnz .nocod
+    xor r14d, r14d              ; 0 conta, poi riempie
+.pass:
+    mov rdi, r12
+    mov rsi, r13
+    call adts_start
+    mov rbx, rax
+    xor ebp, ebp                ; fotogrammi
+.fr:
+    mov rsi, r13
+    sub rsi, rbx
+    jbe .fe
+    lea rdi, [r12 + rbx]
+    call aac_adts_len
+    test eax, eax
+    jnz .got
+    lea rdi, [r12 + rbx]        ; spazzatura o un'altra etichetta ID3: si cerca la prossima
+    mov ecx, [rdi]
+    and ecx, 0xFFFFFF
+    mov eax, 1
+    cmp ecx, 'ID3'
+    jne .sk
+    mov rsi, r13
+    sub rsi, rbx
+    cmp rsi, 10
+    jb .sk
+    call id3_size
+.sk:
+    add rbx, rax
+    jmp .fr
+.got:
+    mov ecx, eax
+    lea rdx, [rbx + rcx]
+    cmp rdx, r13
+    ja .fe
+    test r14, r14
+    jz .cnt
+    mov edx, ebp
+    shl rdx, 4
+    lea rdi, [r12 + rbx]
+    mov [r14 + rdx], rdi
+    mov [r14 + rdx + 8], ecx
+    mov dword [r14 + rdx + 12], -1
+.cnt:
+    add rbx, rcx
+    inc ebp
+    jmp .fr
+.fe:
+    test ebp, ebp
+    jz .bad
+    test r14, r14
+    jnz .filled
+    mov edi, ebp
+    shl rdi, 4
+    add rdi, 16
+    call palloc
+    mov r14, rax
+    jmp .pass
+.filled:
+    mov [pl_atab], r14
+    mov [pl_an], ebp
+    xor ebx, ebx                ; frequenza e canali dai primi fotogrammi
+.tr:
+    cmp ebx, ebp
+    jae .nocod
+    cmp ebx, 16
+    jae .nocod
+    mov eax, ebx
+    shl rax, 4
+    mov rdi, [r14 + rax]
+    mov esi, [r14 + rax + 8]
+    inc ebx
+    call aac_trial
+    jc .tr
+    xor ecx, ecx                ; inizio di ogni fotogramma: indice * campioni
+.st:
+    cmp ecx, ebp
+    jae .std
+    mov eax, ecx
+    imul eax, [pl_spf]
+    mov edx, ecx
+    shl rdx, 4
+    mov [r14 + rdx + 12], eax
+    inc ecx
+    jmp .st
+.std:
+    mov eax, ebp
+    imul eax, [pl_spf]
+    mov [pl_end], eax
+    call set_dur
+    clc
+    jmp .out
+.nocod:                         ; e' ADTS, ma un AAC che non si sa decodificare (Main, LTP...)
+    mov dword [pl_an], 0
+    clc
+    jmp .out
+.bad:
+    mov dword [pl_an], 0
+    stc
+.out:
+    add rsp, 8
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
     ret
 
 ; ---------------------------------------------------------------- MP3
@@ -1594,12 +2168,48 @@ flac_packet:
     call flac_frame
     ret
 
-aac_start:                      ; posto per aac.asm: aac_init(pl_ahdr, pl_ahlen)
+aac_start:                      ; aac_init(stato, pl_ahdr, pl_ahlen); lo stato si alloca una volta
+    mov rax, [aac_st]
+    test rax, rax
+    jnz .i
+    mov rsi, [aac_state_size]
+    add rsi, 4095
+    and rsi, -4096
+    xor edi, edi
+    mov edx, 3
+    mov r10d, 0x22
+    mov r8, -1
+    xor r9d, r9d
+    SYS 9
+    cmp rax, -4096
+    jae .no
+    mov [aac_st], rax
+.i:
+    mov rdi, rax
+    mov rsi, [pl_ahdr]
+    mov edx, [pl_ahlen]
+    jmp aac_init
+.no:
     mov eax, 1
     ret
-aac_packet:                     ; posto per aac.asm: aac_frame(rdi, esi, rdx)
+aac_packet:                     ; aac_decode(stato, pacchetto, byte, uscita); rotto: silenzio
+    mov rcx, rdx
+    mov edx, esi
+    mov rsi, rdi
+    mov rdi, [aac_st]
+    call aac_decode
+    test eax, eax
+    jns .r
+    mov eax, [pl_spf]
+    mov ecx, eax
+    imul ecx, [pl_srcch]
+    lea rdi, [pcm]
+    push rax
     xor eax, eax
-    xor ecx, ecx
+    rep stosw
+    pop rax
+    mov ecx, [pl_srcch]
+.r:
     ret
 
 ; chconv: eax = campioni per canale in pcm, ecx = canali -> nei canali di pl_ch (1 o 2)
@@ -1617,7 +2227,12 @@ chconv:
     mov [rdi + rcx * 4], dx
     mov [rdi + rcx * 4 + 2], dx
     jmp .m
-.down:                          ; piu' canali -> i primi pl_ch
+.down:
+    cmp ecx, 8                  ; 3-8 canali -> stereo, mescolati (ordine FL FR FC LFE BL BR SL SR)
+    ja .first
+    cmp dword [pl_ch], 2
+    je dmix
+.first:                         ; altrimenti: i primi pl_ch
     push rbx
     mov r8d, ecx
     mov r9d, [pl_ch]
@@ -1646,6 +2261,73 @@ chconv:
 .dd:
     pop rbx
 .r:
+    ret
+
+; dmix: eax = campioni per canale in pcm, ecx = canali (3-8) -> stereo in pcm (sul posto:
+;   ogni uscita sta prima del suo ingresso). Pesi x1024: davanti 1, centro e dietro 0,707, LFE no;
+;   divisi per la somma, cosi' non si satura mai.
+dmix:
+    push rbx
+    push rbp
+    push r12
+    push r13
+    push r14
+    push r15
+    mov r15d, eax
+    mov r13d, ecx
+    lea ebx, [rcx - 3]
+    cmp ecx, 4                  ; AAC a 4 canali: FL FR FC BC (WAV e FLAC: FL FR BL BR)
+    jne .rw
+    cmp dword [pl_acodec], AC_AAC
+    jne .rw
+    mov ebx, 6
+.rw:
+    lea rax, [dm_div]
+    mov ebp, [rax + rbx * 4]
+    shl ebx, 5
+    lea r12, [dm_w]
+    add r12, rbx
+    lea rsi, [pcm]
+    xor r8d, r8d
+.s:
+    cmp r8d, r15d
+    jae .e
+    mov r9d, r8d
+    imul r9d, r13d
+    lea r9, [rsi + r9 * 2]
+    xor r10d, r10d
+    xor r11d, r11d
+    xor ecx, ecx
+.c:
+    movsx edi, word [r9 + rcx * 2]
+    movsx r14d, word [r12 + rcx * 4]
+    imul r14d, edi
+    add r10d, r14d
+    movsx r14d, word [r12 + rcx * 4 + 2]
+    imul r14d, edi
+    add r11d, r14d
+    inc ecx
+    cmp ecx, r13d
+    jb .c
+    mov eax, r10d
+    cdq
+    idiv ebp
+    mov [rsi + r8 * 4], ax
+    mov eax, r11d
+    cdq
+    idiv ebp
+    mov [rsi + r8 * 4 + 2], ax
+    inc r8d
+    jmp .s
+.e:
+    mov eax, r15d
+    mov ecx, 2
+    pop r15
+    pop r14
+    pop r13
+    pop r12
+    pop rbp
+    pop rbx
     ret
 
 ; ============================================================================
