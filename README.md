@@ -1,6 +1,8 @@
-# Frog OS
+# Frog OS 0.17
 
 Kernel Unix-like per x86-64 scritto in NASM, con obiettivo di compatibilità binaria con Linux.
+Con il sistema: il browser Girino, il file manager Stagno, l'editor Ninfea, Loto (immagini),
+Raganella (musica e video) e Libellula (posta), tutti in assembly.
 
 ## Requisiti
 `nasm`, `binutils` (ld, objcopy), `gcc` con glibc statica (`libc6-dev`),
@@ -1183,3 +1185,6 @@ niente Outlook/Hotmail personali (Microsoft accetta solo OAuth2) e per Gmail ser
 (si controlla ogni 60 s), niente conteggi dei non letti per cartella, niente cache delle
 intestazioni su disco, niente filtri, firme o rubrica; le immagini remote, se le chiedi, si scaricano nella finestra
 stessa (che intanto aspetta); una bozza alla volta.
+
+## Licenza
+Apache 2.0 (`LICENSE`). Le parti derivate da opere di terzi e le loro licenze sono in `NOTICE`.

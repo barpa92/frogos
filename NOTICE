@@ -1,0 +1,20 @@
+Frog OS
+Copyright 2026 gli autori di Frog OS
+
+Distribuito con la licenza Apache 2.0 (vedi LICENSE).
+
+Parti derivate da opere di terzi, con le loro licenze:
+
+- girino/mp3.asm: traduzione di minimp3 (https://github.com/lieff/minimp3), CC0 1.0.
+- girino/vp8.asm: tradotto dal decodificatore di riferimento dell'RFC 6386
+  (Google, licenza BSD a 3 clausole indicata nell'RFC).
+- girino/opus.asm, girino/silk.asm: tradotti dal codice di riferimento dell'RFC 6716
+  (libopus; Xiph.Org, Skype, Microsoft e altri; licenza BSD a 3 clausole).
+- girino/brotlidict.bin: dizionario di Brotli (RFC 7932, Google), licenza MIT.
+- rootfs/etc/ssl/certs/ca-certificates.crt: radici di Mozilla (pacchetto certifi),
+  Mozilla Public License 2.0.
+- src/keymap_it.xkb, src/keymap_us.xkb: mappe di tastiera ricavate da xkeyboard-config,
+  licenza MIT/X11.
+
+BusyBox (GPL-2.0) non fa parte di questo repository: lo scarica e lo compila
+tools/build-busybox.sh.

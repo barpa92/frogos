@@ -577,8 +577,8 @@ st_noret:   db ") = ?", 10, 0
 ; Linux perche' glibc e altri programmi la leggono come tale.
 uts_sys:    db "Frog", 0
 uts_node:   db "frog", 0
-uts_rel:    db "6.1.0-frog-0.15", 0
-uts_ver:    db "#15 Frog OS 0.15", 0
+uts_rel:    db "6.1.0-frog-0.17", 0
+uts_ver:    db "#17 Frog OS 0.17", 0
 uts_mach:   db "x86_64", 0
 uts_dom:    db "(none)", 0
 align 8
