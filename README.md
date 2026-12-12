@@ -4,6 +4,48 @@ Kernel Unix-like per x86-64 scritto in NASM, con obiettivo di compatibilità bin
 Con il sistema: il browser Girino, il file manager Stagno, l'editor Ninfea, Loto (immagini),
 Raganella (musica e video) e Libellula (posta), tutti in assembly.
 
+## Schermate
+
+| | |
+|---|---|
+| ![Girino su Wikipedia](docs/img/girino.png) | ![Libellula, la posta](docs/img/libellula.png) |
+| **Girino**, il browser (HTML, CSS, JavaScript, TLS 1.3) | **Libellula**, la posta (IMAP/SMTP, mail HTML) |
+| ![Raganella, musica](docs/img/musica.png) | ![Raganella, video H.264](docs/img/video.jpg) |
+| **Raganella**, musica: copertina, titolo, elenco | **Raganella**, video: MP4 H.264 + AAC a 720p |
+| ![Loto](docs/img/loto.jpg) | ![Stagno](docs/img/stagno.png) |
+| **Loto**, le immagini (PNG, JPEG, GIF, WebP, SVG) | **Stagno**, il file manager |
+
+![Le applicazioni (tasto Super)](docs/img/applicazioni.png)
+
+Le schermate vengono da FrogOS in QEMU (1024x768); la posta e' quella del server di prova
+`tools/mailtest/`, l'immagine, il brano e il video sono frattali generati con ffmpeg.
+
+## Progetti in sviluppo
+
+- **Compilatori nativi**, scritti da zero in assembly, per compilare dentro FrogOS:
+  **Gracida**, assemblatore compatibile con NASM con linker ELF64 (branch `assemblatore`:
+  preprocessore, passate, uscita ELF64), e **Rospo**, compilatore C17 con la libc musl di Alpine
+  (branch `compilatore-c`: preprocessore, tipi, parser di dichiarazioni, espressioni e istruzioni;
+  manca la generazione del codice).
+- **Lettore PDF**: struttura e flussi compressi (inflate c'e' gia'), testo, linee e riempimenti,
+  immagini JPEG/Flate; poi i font incorporati (TrueType, CFF/Type 1).
+- **Multiprocessore (SMP)**: oggi il kernel usa un solo core. Servono l'avvio degli altri
+  processori (APIC locale, INIT/SIPI), uno scheduler con una coda per CPU, lock nel kernel,
+  TLB shootdown e i thread dei programmi su piu' core.
+- **Finestre flottanti come in Windows o Pop!_OS** (col tiling spento): trascinare una finestra
+  sul bordo sinistro o destro dello schermo la mette su meta' schermo, in alto la massimizza,
+  negli angoli su un quarto (con l'anteprima dell'area); ridimensionamento da tutti i lati e
+  gli angoli (oggi solo destro e basso); staccarla dal bordo la riporta alla misura di prima.
+- **Miglioramenti di Girino**:
+  - impaginazione dei siti grandi: su Wikipedia l'indice laterale spinge giu' il testo e le icone
+    fatte con `mask-image` sono quadrati neri;
+  - TLS 1.2 (oggi i server solo 1.2 non si aprono), certificati RSA-PSS ed Ed25519, revoca
+    (OCSP/CRL);
+  - MSE con MP4 frammentati (H.264/AAC in streaming), H.264 interlacciato e a 10 bit, VP9 a 10 bit;
+  - emoji e caratteri fuori dal font (oggi un quadratino);
+  - JavaScript: BigInt a precisione arbitraria, regex piu' veloci su testi grandi, interprete e
+    GC piu' rapidi (YouTube impiega ancora ~14 s di CPU per arrivare a riposo).
+
 ## Requisiti
 `nasm`, `binutils` (ld, objcopy), `gcc` con glibc statica (`libc6-dev`),
 `python3`, `qemu-system-x86_64`, `make`.
